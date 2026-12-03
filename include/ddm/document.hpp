@@ -45,7 +45,8 @@ enum class Profile { standard = 1, schema = 2, packed = 3, container = 0x14 };
 
 enum class RootKind { fields, list, sections, mixed };
 
-enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6,
+enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, floating = 4, string = 5, bytes = 6,
+    decimal = 7, timestamp = 8, duration = 9,
     record = 0x10, list = 0x11, tuple = 0x14, reference = 0x15, union_value = 0x19 };
 
 struct FormatVersion {
@@ -79,6 +80,11 @@ struct FieldValue {
     std::vector<std::byte> bytes;
 };
 
+struct DecimalParts {
+    std::span<const std::byte> coefficient;
+    std::span<const std::byte> exponent;
+};
+
 class DocumentReader {
 public:
     // Memory input must remain alive and unchanged for every copy of the reader.
@@ -109,6 +115,8 @@ public:
     nested_at(const FieldValue& value, std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     nested_field(const FieldValue& value, std::uint64_t id) const;
+    // Returned parts borrow the supplied field's storage.
+    [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
 

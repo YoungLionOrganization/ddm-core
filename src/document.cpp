@@ -241,6 +241,33 @@ struct DocumentReader::State {
         }
     }
 
+    DecimalParts split_decimal(std::span<const Byte> bytes, std::uint64_t offset) const {
+        BinaryReader reader(bytes);
+        const auto component = [&]() {
+            const auto start = offset + reader.position();
+            std::uint64_t length = 0;
+            if (reader.read_uint_le(length_width, length) != BinaryError::none) {
+                fail(Code::truncated_input, start);
+            }
+            const auto payload = offset + reader.position();
+            std::span<const Byte> value;
+            if (length == 0) {
+                fail(Code::invalid_structure, payload);
+            }
+            if (length > bytes.size() - reader.position() ||
+                reader.read_bytes(static_cast<std::size_t>(length), value) != BinaryError::none) {
+                fail(Code::truncated_input, payload);
+            }
+            return value;
+        };
+        const auto coefficient = component();
+        const auto exponent = component();
+        if (reader.position() != bytes.size()) {
+            fail(Code::invalid_structure, offset + reader.position());
+        }
+        return {coefficient, exponent};
+    }
+
     void validate_value(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
                         std::size_t depth, std::uint64_t& nodes) const {
         if (composite(type)) {
@@ -260,7 +287,19 @@ struct DocumentReader::State {
             return;
         }
 
+        if (version.minor == 0 && (type == ValueType::floating || type == ValueType::decimal ||
+                                   type == ValueType::timestamp || type == ValueType::duration)) {
+            fail(Code::unsupported_feature, offset);
+        }
         switch (type) {
+            case ValueType::floating:
+                if (bytes.size() != 4 && bytes.size() != 8) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::decimal:
+                static_cast<void>(split_decimal(bytes, offset));
+                return;
             case ValueType::null:
                 if (!bytes.empty()) {
                     fail(Code::invalid_structure, offset);
@@ -273,6 +312,8 @@ struct DocumentReader::State {
                 return;
             case ValueType::integer:
             case ValueType::unsigned_integer:
+            case ValueType::timestamp:
+            case ValueType::duration:
                 if (bytes.empty()) {
                     fail(Code::invalid_structure, offset);
                 }
@@ -1070,6 +1111,20 @@ DocumentResult<std::optional<FieldValue>>
 DocumentReader::nested_field(const FieldValue& value, std::uint64_t id) const {
     try {
         return state_->nested_lookup(value, id, true);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<DecimalParts> DocumentReader::decimal_parts(const FieldValue& value) const {
+    try {
+        if (value.type != ValueType::decimal) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (value.bytes.size() > state_->limits.max_value_bytes) {
+            fail(Code::resource_limit, 0);
+        }
+        return state_->split_decimal(value.bytes, 0);
     } catch (const DocumentError& error) {
         return error;
     }

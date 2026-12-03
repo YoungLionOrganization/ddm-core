@@ -26,6 +26,10 @@ std::string_view error_name(ddm::DocumentErrorCode code) {
 
 std::string_view type_name(ddm::ValueType type) {
     switch (type) {
+        case ddm::ValueType::floating: return "FLOAT";
+        case ddm::ValueType::decimal: return "DECIMAL";
+        case ddm::ValueType::timestamp: return "TIMESTAMP";
+        case ddm::ValueType::duration: return "DURATION";
         case ddm::ValueType::record: return "RECORD";
         case ddm::ValueType::list: return "LIST";
         case ddm::ValueType::tuple: return "TUPLE";

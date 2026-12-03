@@ -211,6 +211,25 @@ void test_atomic_publication(const std::filesystem::path& path) {
           "open new document after replacement");
 }
 
+void test_additional_scalars() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 33, 0,
+        4, 1, 4, 1, 0x66, 2, 7, 1, 0x64, 3, 8, 1, 0x74, 4, 9, 1, 0x6e,
+        4, 1, 4, 0, 0, 0x80, 0x3f, 2, 5, 2, 0x39, 0x30, 1, 0xfd, 3, 1, 0xff, 4, 1, 1,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(!reader.validate_all(), "validate new scalar payloads");
+    const auto decimal = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
+    const auto parts = std::get<ddm::DecimalParts>(reader.decimal_parts(*decimal));
+    check(parts.coefficient.size() == 2 && parts.coefficient.front() == B{0x39} &&
+          parts.exponent.size() == 1 && parts.exponent.front() == B{0xfd}, "read exact decimal parts");
+    bytes[45] = 0;
+    const auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
+    check(invalid && invalid->code == DocumentErrorCode::invalid_structure &&
+              invalid->field_id == 2, "reject zero-width exponent");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -220,6 +239,7 @@ int main(int argc, char** argv) {
     test_standard_writer();
     test_format_features();
     test_nested_values();
+    test_additional_scalars();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
