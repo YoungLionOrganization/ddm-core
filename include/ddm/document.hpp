@@ -46,6 +46,18 @@ enum class RootKind { fields, list, sections, mixed };
 
 enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6, reference = 0x15 };
 
+struct FormatVersion {
+    std::uint8_t major;
+    std::uint8_t minor;
+    bool operator==(const FormatVersion&) const = default;
+};
+
+struct FeatureEnvelope {
+    std::uint16_t id;
+    bool required;
+    std::vector<std::byte> payload;
+};
+
 struct DocumentInfo {
     Profile profile;
     RootKind root;
@@ -76,6 +88,9 @@ public:
 
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;
+    [[nodiscard]] FormatVersion version() const noexcept;
+    // The view borrows storage from this reader and its copies.
+    [[nodiscard]] std::span<const FeatureEnvelope> features() const noexcept;
     [[nodiscard]] DocumentInfo info() const noexcept;
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;

@@ -71,6 +71,8 @@ struct DocumentReader::State {
     explicit State(ReadLimits requested) : limits(requested) {}
 
     ReadLimits limits;
+    FormatVersion version{1, 0};
+    std::vector<FeatureEnvelope> features;
     std::shared_ptr<const State> parent;
     std::uint64_t parent_offset = 0;
     std::size_t depth = 0;
@@ -568,9 +570,10 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (!std::ranges::equal(magic, std::span{prefix}.first<4>())) {
             fail(Code::invalid_magic, 0);
         }
-        if (prefix[4] != Byte{1} || prefix[5] != Byte{0}) {
+        if (prefix[4] != Byte{1} || prefix[5] > Byte{1}) {
             fail(Code::unsupported_feature, 4);
         }
+        state->version.minor = std::to_integer<std::uint8_t>(prefix[5]);
         if ((prefix[6] < Byte{1} || prefix[6] > Byte{3}) && prefix[6] != Byte{0x14}) {
             fail(Code::unsupported_feature, 6);
         }
@@ -637,6 +640,29 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             validate_utf8(name, name_offset);
             if (!state->types.emplace(id, type).second) {
                 fail(Code::invalid_structure, entry);
+            }
+        }
+        if (state->version.minor == 1) {
+            std::unordered_set<std::uint64_t> ids;
+            while (cursor.position() < registry.size()) {
+                const auto start = prefix.size() + cursor.position();
+                const auto id = next(2);
+                const auto flags = next(1);
+                const auto length = next(4);
+                const auto payload_offset = prefix.size() + cursor.position();
+                std::span<const Byte> payload;
+                if (length > registry.size() - cursor.position() ||
+                    cursor.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
+                    fail(Code::truncated_input, payload_offset);
+                }
+                if (id == 0 || !ids.insert(id).second) {
+                    fail(Code::invalid_structure, start);
+                }
+                if (flags != 0) {
+                    fail(Code::unsupported_feature, start);
+                }
+                state->features.push_back(FeatureEnvelope{
+                    static_cast<std::uint16_t>(id), false, {payload.begin(), payload.end()}});
             }
         }
         if (prefix.size() + cursor.position() != header) {
@@ -759,6 +785,14 @@ DocumentResult<DocumentReader> DocumentReader::resolve_reference(const FieldValu
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+FormatVersion DocumentReader::version() const noexcept {
+    return state_->version;
+}
+
+std::span<const FeatureEnvelope> DocumentReader::features() const noexcept {
+    return state_->features;
 }
 
 DocumentInfo DocumentReader::info() const noexcept {

@@ -130,6 +130,39 @@ void test_standard_writer() {
               DocumentErrorCode::resource_limit, "writer enforces output budget");
 }
 
+void test_format_features() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 26, 0,
+        0, 1, 2, 0, 2, 0, 0, 0, 0xaa, 0xbb, 0,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(reader.version() == ddm::FormatVersion{1, 1}, "read 1.1 format version");
+    check(!reader.validate_all(), "validate 1.1 feature envelope fixture");
+    const auto features = reader.features();
+    check(features.size() == 1 && features.front().id == 0x201 &&
+              features.front().payload == std::vector{B{0xaa}, B{0xbb}}, "preserve opaque feature");
+    const auto output = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1({}, features));
+    check(output == std::vector(input.begin(), input.end()), "re-encode complete optional envelope");
+
+    bytes[19] = 1;
+    auto error = std::get<DocumentError>(DocumentReader::open_memory(input));
+    check(error.code == DocumentErrorCode::unsupported_feature && error.offset == 17,
+          "reject unknown required feature");
+    bytes[19] = 0;
+    bytes[20] = 3;
+    error = std::get<DocumentError>(DocumentReader::open_memory(input));
+    check(error.code == DocumentErrorCode::truncated_input && error.offset == 24,
+          "envelope cannot consume body bytes");
+    bytes[20] = 2;
+    bytes[5] = 0;
+    check(std::get<DocumentError>(DocumentReader::open_memory(input)).code ==
+              DocumentErrorCode::invalid_structure, "reject 1.1 envelope in legacy file");
+    bytes[5] = 2;
+    check(std::get<DocumentError>(DocumentReader::open_memory(input)).code ==
+              DocumentErrorCode::unsupported_feature, "reject unknown format version");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -137,6 +170,7 @@ int main(int argc, char** argv) {
     test_packed_record_array();
     test_nullable_schema();
     test_standard_writer();
+    test_format_features();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));

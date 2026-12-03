@@ -15,10 +15,9 @@ std::size_t metadata_width(std::uint64_t value) {
     return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
 }
 
-}  // namespace
-
-DocumentResult<std::vector<std::byte>> encode_standard_fields(
-    std::span<const StandardField> fields, std::size_t max_output_bytes) {
+DocumentResult<std::vector<std::byte>> encode_fields(
+    std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
+    unsigned minor, std::size_t max_output_bytes) {
     std::uint64_t max_id = 0;
     std::uint64_t max_length = fields.size();
     for (const auto& field : fields) {
@@ -46,6 +45,11 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields(
             return limited();
         }
     }
+    for (const auto& feature : features) {
+        if (!add(7) || !add(feature.payload.size())) {
+            return limited();
+        }
+    }
     const auto header = total;
     if (header > std::numeric_limits<std::uint16_t>::max() || !add(length_width)) {
         return limited();
@@ -65,9 +69,9 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields(
     const auto put = [&](std::size_t width, std::uint64_t value) {
         return writer.write_uint_le(width, value) == BinaryError::none;
     };
-    constexpr std::array prefix{
+    const std::array prefix{
         std::byte{0x44}, std::byte{0x44}, std::byte{0x4d}, std::byte{0},
-        std::byte{1}, std::byte{0}, std::byte{1}, std::byte{0},
+        std::byte{1}, static_cast<std::byte>(minor), std::byte{1}, std::byte{0},
     };
     if (writer.write_bytes(prefix) != BinaryError::none || !put(1, id_width) ||
         !put(1, 1) || !put(1, length_width) || !put(1, id_width) || !put(1, length_width) ||
@@ -78,6 +82,12 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields(
         const auto name = std::as_bytes(std::span(field.name.data(), field.name.size()));
         if (!put(id_width, field.id) || !put(1, static_cast<unsigned>(field.type)) ||
             !put(length_width, name.size()) || writer.write_bytes(name) != BinaryError::none) {
+            return limited();
+        }
+    }
+    for (const auto& feature : features) {
+        if (!put(2, feature.id) || !put(1, feature.required) || !put(4, feature.payload.size()) ||
+            writer.write_bytes(feature.payload) != BinaryError::none) {
             return limited();
         }
     }
@@ -102,6 +112,19 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields(
         return *error;
     }
     return output;
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> encode_standard_fields(
+    std::span<const StandardField> fields, std::size_t max_output_bytes) {
+    return encode_fields(fields, {}, 0, max_output_bytes);
+}
+
+DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
+    std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
+    std::size_t max_output_bytes) {
+    return encode_fields(fields, features, 1, max_output_bytes);
 }
 
 }  // namespace ddm
