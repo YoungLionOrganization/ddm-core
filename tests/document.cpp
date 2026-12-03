@@ -224,6 +224,15 @@ void test_additional_scalars() {
     const auto parts = std::get<ddm::DecimalParts>(reader.decimal_parts(*decimal));
     check(parts.coefficient.size() == 2 && parts.coefficient.front() == B{0x39} &&
           parts.exponent.size() == 1 && parts.exponent.front() == B{0xfd}, "read exact decimal parts");
+    const std::array fields{ddm::StandardField{2, "d", ddm::ValueType::decimal, decimal->bytes}};
+    check(std::get<DocumentError>(ddm::encode_standard_fields_v1_1(fields)).code ==
+              DocumentErrorCode::invalid_width, "require explicit decimal framing widths");
+    const auto encoded = std::get<std::vector<B>>(
+        ddm::encode_standard_fields_v1_1(fields, {}, ddm::MetadataWidths{1, 1, 1, 1, 1}));
+    const auto roundtrip = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    const auto rewritten = std::get<std::optional<ddm::FieldValue>>(roundtrip.field(2));
+    check(rewritten && rewritten->bytes == decimal->bytes, "preserve framed scalar payload");
+
     bytes[45] = 0;
     const auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
     check(invalid && invalid->code == DocumentErrorCode::invalid_structure &&

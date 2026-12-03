@@ -17,15 +17,31 @@ std::size_t metadata_width(std::uint64_t value) {
 
 DocumentResult<std::vector<std::byte>> encode_fields(
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
-    unsigned minor, std::size_t max_output_bytes) {
+    unsigned minor, std::size_t max_output_bytes, std::optional<MetadataWidths> requested = std::nullopt) {
     std::uint64_t max_id = 0;
     std::uint64_t max_length = fields.size();
     for (const auto& field : fields) {
+        if (minor == 1 && !requested &&
+            (field.type == ValueType::decimal || field.type == ValueType::record ||
+             field.type == ValueType::list || field.type == ValueType::tuple ||
+             field.type == ValueType::union_value)) {
+            return DocumentError{DocumentErrorCode::invalid_width, 0, field.id};
+        }
         max_id = std::max(max_id, field.id);
         max_length = std::max<std::uint64_t>({max_length, field.name.size(), field.bytes.size()});
     }
-    const auto id_width = metadata_width(max_id);
-    const auto length_width = metadata_width(max_length);
+    const auto natural_id = metadata_width(max_id);
+    const auto natural_length = metadata_width(max_length);
+    const auto widths = requested.value_or(MetadataWidths{natural_id, 1, natural_length,
+                                                           natural_id, natural_length});
+    const auto valid = [](std::size_t width) { return width >= 1 && width <= 8; };
+    if (widths.id < natural_id || widths.length < natural_length ||
+        !valid(widths.id) || !valid(widths.type) || !valid(widths.length) ||
+        !valid(widths.reference) || !valid(widths.offset)) {
+        return DocumentError{DocumentErrorCode::invalid_width, 8, std::nullopt};
+    }
+    const auto id_width = widths.id;
+    const auto length_width = widths.length;
     auto total = std::size_t{0};
     const auto add = [&](std::size_t bytes) {
         if (bytes > max_output_bytes - total) {
@@ -41,7 +57,7 @@ DocumentResult<std::vector<std::byte>> encode_fields(
         return limited();
     }
     for (const auto& field : fields) {
-        if (!add(id_width + 1 + length_width) || !add(field.name.size())) {
+        if (!add(id_width + widths.type + length_width) || !add(field.name.size())) {
             return limited();
         }
     }
@@ -74,13 +90,13 @@ DocumentResult<std::vector<std::byte>> encode_fields(
         std::byte{1}, static_cast<std::byte>(minor), std::byte{1}, std::byte{0},
     };
     if (writer.write_bytes(prefix) != BinaryError::none || !put(1, id_width) ||
-        !put(1, 1) || !put(1, length_width) || !put(1, id_width) || !put(1, length_width) ||
+        !put(1, widths.type) || !put(1, length_width) || !put(1, widths.reference) || !put(1, widths.offset) ||
         !put(1, 0) || !put(2, header) || !put(length_width, fields.size())) {
         return limited();
     }
     for (const auto& field : fields) {
         const auto name = std::as_bytes(std::span(field.name.data(), field.name.size()));
-        if (!put(id_width, field.id) || !put(1, static_cast<unsigned>(field.type)) ||
+        if (!put(id_width, field.id) || !put(widths.type, static_cast<unsigned>(field.type)) ||
             !put(length_width, name.size()) || writer.write_bytes(name) != BinaryError::none) {
             return limited();
         }
@@ -125,6 +141,12 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
     std::size_t max_output_bytes) {
     return encode_fields(fields, features, 1, max_output_bytes);
+}
+
+DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
+    std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
+    MetadataWidths widths, std::size_t max_output_bytes) {
+    return encode_fields(fields, features, 1, max_output_bytes, widths);
 }
 
 }  // namespace ddm
