@@ -130,6 +130,7 @@ struct DocumentReader::State {
     std::uint64_t mode = 0;
     std::uint64_t common_type = 0;
     std::uint64_t stride = 0;
+    std::uint64_t bit_width = 0;
     std::uint64_t body = 0;
     std::uint64_t field_count = 0;
     std::unordered_map<std::uint64_t, std::uint64_t> types;
@@ -696,6 +697,55 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
+    void read_bit_descriptor() {
+        if (common_type != static_cast<unsigned>(ValueType::unsigned_integer)) {
+            fail(Code::invalid_structure, body - type_width);
+        }
+        bit_width = read_uint(body, 1);
+        if (bit_width == 0 || bit_width > 64) {
+            fail(Code::invalid_width, body - 1);
+        }
+        if (field_count > std::numeric_limits<std::uint64_t>::max() / bit_width) {
+            fail(Code::resource_limit, body);
+        }
+        const auto bits = field_count * bit_width;
+        const auto extra = bits % 8;
+        const auto length = bits / 8 + (extra != 0);
+        check_range(body, length);
+        if (length != size - body) {
+            fail(Code::invalid_structure, body + length);
+        }
+        if (extra != 0) {
+            auto last = size - 1;
+            if ((read_uint(last, 1) >> extra) != 0) {
+                fail(Code::invalid_structure, size - 1);
+            }
+        }
+    }
+
+    FieldValue bit_value(std::uint64_t index) const {
+        const auto start = index * bit_width;
+        const auto shift = start % 8;
+        const auto width = static_cast<std::size_t>((shift + bit_width + 7) / 8);
+        std::array<Byte, 9> input{};
+        read(body + start / 8, std::span{input}.first(width));
+        std::uint64_t value{};
+        for (std::uint64_t i = 0; i < bit_width; ++i) {
+            const auto bit = shift + i;
+            const auto byte = std::to_integer<std::uint64_t>(input[static_cast<std::size_t>(bit / 8)]);
+            value |= ((byte >> (bit % 8)) & 1) << i;
+        }
+        FieldValue result{ValueType::unsigned_integer, {}};
+        do {
+            if (result.bytes.size() == limits.max_value_bytes) {
+                fail(Code::resource_limit, body + start / 8);
+            }
+            result.bytes.push_back(static_cast<Byte>(value & 0xff));
+            value >>= 8;
+        } while (value != 0);
+        return result;
+    }
+
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
         if (index && *index >= field_count) {
             return std::nullopt;
@@ -714,6 +764,17 @@ struct DocumentReader::State {
         }
         if (mode == 7) {
             return scan_runs(index);
+        }
+        if (mode == 8) {
+            if (index) {
+                return bit_value(*index);
+            }
+            if (limits.max_value_bytes < (bit_width + 7) / 8) {
+                for (std::uint64_t i = 0; i < field_count; ++i) {
+                    static_cast<void>(bit_value(i));
+                }
+            }
+            return std::nullopt;
         }
         if (index && mode == 2) {
             // Opening the descriptor already checked count times stride.
@@ -888,7 +949,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
-                      (state->version.minor == 1 && state->mode == 7);
+                      (state->version.minor == 1 && (state->mode == 7 || state->mode == 8));
             if (!supported) {
                 fail(Code::unsupported_feature, header);
             }
@@ -923,6 +984,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         if (state->mode == 7) {
             state->read_runs();
+        }
+        if (state->mode == 8) {
+            state->read_bit_descriptor();
         }
         if (state->record_mode()) {
             state->read_schema();

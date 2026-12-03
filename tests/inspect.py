@@ -163,5 +163,18 @@ def main():
         assert "truncated_input" in run("validate", path).stderr
 
 
+        bits = bytearray.fromhex("44 44 4D 00 01 01 03 00 01 01 02 01 02 01 12 00 00 00"
+                                 " 08 04 00 03 03 D1 09")
+        path.write_bytes(bits)
+        assert run("validate", path).returncode == 0
+        assert run("element", path, 2).stdout == "UINT 1 bytes 07\n"
+        assert run("element", path, 3).stdout == "UINT 1 bytes 04\n"
+        bits[-1] |= 0x80
+        path.write_bytes(bits)
+        assert "invalid_structure" in run("validate", path).stderr
+        path.write_bytes(bits[:-1])
+        assert "truncated_input" in run("validate", path).stderr
+
+
 if __name__ == "__main__":
     main()
