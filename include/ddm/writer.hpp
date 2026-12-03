@@ -104,4 +104,19 @@ enum class SchemaLayout { inline_fields = 5, presence = 7, offset_tail = 8 };
     SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+enum class SequenceLayout {
+    heterogeneous = 0, variable = 1, fixed = 2, adaptive = 3, offsets = 4,
+    run_length = 7, dictionary = 9,
+};
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_sequence(
+    Profile profile, SequenceLayout layout, ValueType element_type,
+    std::span<const RecordValueInput> values, MetadataWidths widths,
+    std::size_t max_output_bytes = 64 * 1024 * 1024);
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_record_sequence(
+    Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields,
+    std::span<const RecordInput> records, SchemaLayout layout, MetadataWidths widths,
+    std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 }  // namespace ddm

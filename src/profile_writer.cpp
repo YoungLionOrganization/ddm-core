@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <map>
 
 namespace ddm {
 namespace {
@@ -204,8 +205,8 @@ DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInpu
     }
 }
 
-DocumentResult<std::vector<std::byte>> encode_schema_records(
-    SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
+DocumentResult<std::vector<std::byte>> encode_record_sequence(
+    Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
     try {
         ProfileOutput output(max_output_bytes);
@@ -213,7 +214,12 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
             layout != SchemaLayout::offset_tail) {
             output.fail(DocumentErrorCode::unsupported_feature);
         }
-        output.bootstrap(Profile::schema, RootKind::list, widths);
+        if (profile != Profile::schema &&
+            ((profile != Profile::standard && profile != Profile::packed) ||
+             layout != SchemaLayout::inline_fields)) {
+            output.fail(DocumentErrorCode::unsupported_feature);
+        }
+        output.bootstrap(profile, RootKind::list, widths);
         output.number(1, static_cast<unsigned>(layout));
         output.number(widths.length, records.size());
         output.number(widths.id, schema.id);
@@ -224,7 +230,7 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
         const bool variable = std::ranges::any_of(fields, [](const SchemaFieldInput& field) {
             return field.fixed_width == 0;
         });
-        if (fields.empty() || (offset_tail && !variable)) {
+        if (fields.empty() || (offset_tail && !variable) || (profile == Profile::packed && variable)) {
             output.fail(DocumentErrorCode::invalid_structure);
         }
         for (const auto& field : fields) {
@@ -325,6 +331,155 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
             }
             if (envelope) {
                 output.patch_number(length_offset, widths.length, output.position() - record_start);
+            }
+        }
+        return output.finish();
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::vector<std::byte>> encode_schema_records(
+    SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
+    return encode_record_sequence(Profile::schema, schema, fields, records, layout, widths, max_output_bytes);
+}
+
+DocumentResult<std::vector<std::byte>> encode_sequence(
+    Profile profile, SequenceLayout layout, ValueType element_type,
+    std::span<const RecordValueInput> values, MetadataWidths widths, std::size_t max_output_bytes) {
+    try {
+        ProfileOutput output(max_output_bytes);
+        const bool heterogeneous = layout == SequenceLayout::heterogeneous;
+        const bool offsets = layout == SequenceLayout::offsets;
+        const bool plain = layout == SequenceLayout::variable || layout == SequenceLayout::fixed ||
+                           layout == SequenceLayout::adaptive;
+        if (!((profile == Profile::standard && (plain || heterogeneous || offsets)) ||
+              (profile == Profile::packed && (plain || layout == SequenceLayout::run_length ||
+                                               layout == SequenceLayout::dictionary)))) {
+            output.fail(DocumentErrorCode::unsupported_feature);
+        }
+
+        const auto null = [&](const RecordValueInput& value) {
+            return offsets && element_type != ValueType::null && value.type == ValueType::null;
+        };
+        output.bootstrap(profile, RootKind::list, widths);
+        output.number(1, static_cast<unsigned>(layout));
+        output.number(widths.length, values.size());
+        if (!heterogeneous) {
+            output.number(widths.type, static_cast<unsigned>(element_type));
+            for (const auto& value : values) {
+                if (null(value) ? !value.bytes.empty() : value.type != element_type) {
+                    output.fail(DocumentErrorCode::invalid_structure);
+                }
+            }
+        }
+
+        const auto length = widths.length;
+        switch (layout) {
+            case SequenceLayout::heterogeneous:
+            case SequenceLayout::variable:
+                for (const auto& value : values) {
+                    if (heterogeneous) {
+                        output.number(widths.type, static_cast<unsigned>(value.type));
+                    }
+                    output.number(length, value.bytes.size());
+                    output.append(value.bytes);
+                }
+                break;
+            case SequenceLayout::fixed: {
+                const auto stride = values.empty() ? std::size_t{1} : values.front().bytes.size();
+                if (stride == 0) {
+                    output.fail(DocumentErrorCode::invalid_width);
+                }
+                output.number(length, stride);
+                for (const auto& value : values) {
+                    if (value.bytes.size() != stride) {
+                        output.fail(DocumentErrorCode::invalid_width);
+                    }
+                    output.append(value.bytes);
+                }
+                break;
+            }
+            case SequenceLayout::adaptive:
+            case SequenceLayout::run_length: {
+                const bool adaptive = layout == SequenceLayout::adaptive;
+                const auto count_offset = output.position();
+                output.number(length, 0);
+                std::size_t count = 0;
+                for (std::size_t first = 0; first < values.size();) {
+                    const auto bytes = values[first].bytes;
+                    auto end = first + 1;
+                    while (end < values.size() &&
+                           (adaptive ? values[end].bytes.size() == bytes.size()
+                                     : std::ranges::equal(values[end].bytes, bytes))) {
+                        ++end;
+                    }
+                    if (adaptive && bytes.empty()) {
+                        output.fail(DocumentErrorCode::invalid_width);
+                    }
+                    output.number(length, end - first);
+                    output.number(length, bytes.size());
+                    if (adaptive) {
+                        for (; first < end; ++first) {
+                            output.append(values[first].bytes);
+                        }
+                    } else {
+                        output.append(bytes);
+                        first = end;
+                    }
+                    ++count;
+                }
+                output.patch_number(count_offset, length, count);
+                break;
+            }
+            case SequenceLayout::offsets: {
+                const bool nullable = std::ranges::any_of(values, null);
+                output.number(1, nullable);
+                if (nullable) {
+                    for (std::size_t first = 0; first < values.size();) {
+                        const auto count = std::min<std::size_t>(8, values.size() - first);
+                        unsigned bitmap = 0;
+                        for (std::size_t i = 0; i < count; ++i) {
+                            bitmap |= static_cast<unsigned>(!null(values[first + i])) << i;
+                        }
+                        output.number(1, bitmap);
+                        first += count;
+                    }
+                }
+                std::size_t offset = 0;
+                output.number(widths.offset, 0);
+                for (const auto& value : values) {
+                    if (value.bytes.size() > std::numeric_limits<std::size_t>::max() - offset) {
+                        output.fail(DocumentErrorCode::resource_limit);
+                    }
+                    offset += value.bytes.size();
+                    output.number(widths.offset, offset);
+                }
+                for (const auto& value : values) {
+                    output.append(value.bytes);
+                }
+                break;
+            }
+            case SequenceLayout::dictionary: {
+                using Bytes = std::span<const std::byte>;
+                const auto compare = [](Bytes left, Bytes right) {
+                    return std::ranges::lexicographical_compare(left, right);
+                };
+                std::map<Bytes, std::size_t, decltype(compare)> indices(compare);
+                const auto count_offset = output.position();
+                output.number(length, 0);
+                for (const auto& value : values) {
+                    if (indices.emplace(value.bytes, indices.size()).second) {
+                        output.number(length, value.bytes.size());
+                        output.append(value.bytes);
+                    }
+                }
+                output.patch_number(count_offset, length, indices.size());
+                for (const auto& value : values) {
+                    output.number(widths.id, indices.at(value.bytes));
+                }
+                break;
             }
         }
         return output.finish();

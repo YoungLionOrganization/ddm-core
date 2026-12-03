@@ -622,6 +622,30 @@ void test_dynamic_and_opaque() {
           "reject recursive dynamic discriminator");
 }
 
+void test_general_sequence_writer() {
+    constexpr std::array a{B{0x41}};
+    constexpr std::array bc{B{0x42}, B{0x43}};
+    constexpr ddm::MetadataWidths widths{1, 1, 2, 1, 2};
+    const std::array values{ddm::RecordValueInput{ddm::ValueType::string, a},
+                            ddm::RecordValueInput{ddm::ValueType::string, bc},
+                            ddm::RecordValueInput{ddm::ValueType::string, bc}};
+    for (const auto layout : {ddm::SequenceLayout::adaptive, ddm::SequenceLayout::variable,
+                              ddm::SequenceLayout::run_length, ddm::SequenceLayout::dictionary}) {
+        const auto bytes = std::get<std::vector<B>>(ddm::encode_sequence(
+            ddm::Profile::packed, layout, ddm::ValueType::string, values, widths));
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+        check(!reader.validate_all(), "validate encoded homogeneous sequence");
+        const auto item = std::get<std::optional<ddm::FieldValue>>(reader.at(2));
+        check(item && item->bytes == std::vector(bc.begin(), bc.end()), "read encoded homogeneous item");
+    }
+    const std::array nullable{values[0], ddm::RecordValueInput{ddm::ValueType::null, {}}, values[1]};
+    const auto bytes = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::offsets, ddm::ValueType::string, nullable, widths));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const auto item = std::get<std::optional<ddm::FieldValue>>(reader.at(1));
+    check(item && item->type == ddm::ValueType::null, "write nullable offset sequence");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -644,6 +668,7 @@ int main(int argc, char** argv) {
     test_encrypted_container();
     test_canonical_values();
     test_dynamic_and_opaque();
+    test_general_sequence_writer();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
