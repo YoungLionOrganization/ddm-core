@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/document.hpp"
+#include "ddm/writer.hpp"
 
 #include <array>
 #include <cstdio>
@@ -108,12 +109,34 @@ void test_nullable_schema() {
     check(invalid.validate_all().has_value(), "reject inconsistent presence and validity");
 }
 
+void test_standard_writer() {
+    constexpr std::array bytes{B{0}, B{1}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{1}};
+    const std::array fields{
+        ddm::StandardField{256, "wide", ddm::ValueType::unsigned_integer, bytes},
+        ddm::StandardField{2, "null", ddm::ValueType::null, {}},
+    };
+    const auto result = ddm::encode_standard_fields(fields);
+    const auto& encoded = std::get<std::vector<B>>(result);
+    check(encoded[8] == B{2}, "writer selects two-byte IDs");
+    const auto reader = std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(encoded));
+    const auto value = std::get<std::optional<ddm::FieldValue>>(reader.field(256));
+    check(value && value->bytes == std::vector(bytes.begin(), bytes.end()), "wide integer round trip");
+    check(!reader.validate_all(), "validate generated document");
+    auto duplicate = fields;
+    duplicate[1].id = duplicate[0].id;
+    check(std::get<DocumentError>(ddm::encode_standard_fields(duplicate)).code ==
+              DocumentErrorCode::invalid_structure, "reject duplicate field IDs");
+    check(std::get<DocumentError>(ddm::encode_standard_fields(fields, 16)).code ==
+              DocumentErrorCode::resource_limit, "writer enforces output budget");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     test_schema_records();
     test_packed_record_array();
     test_nullable_schema();
+    test_standard_writer();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));

@@ -8,7 +8,7 @@ test:
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp tests/document.cpp $(LDFLAGS) -o "$$scratch/test"; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/writer.cpp tests/document.cpp $(LDFLAGS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/standard.ddm"
 
 .PHONY: all
