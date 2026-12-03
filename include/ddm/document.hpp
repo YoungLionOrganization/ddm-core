@@ -87,6 +87,11 @@ public:
     // File contents must remain unchanged while the reader is in use.
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_file(const std::filesystem::path& path, ReadLimits limits = {});
+    // Map a stable file read-only, falling back to bounded file I/O when
+    // the platform cannot map it. Do not mutate or truncate mapped bytes.
+    [[nodiscard]] static DocumentResult<DocumentReader>
+    open_mapped(const std::filesystem::path& path, ReadLimits limits = {});
+    [[nodiscard]] bool is_mapped() const noexcept;
 
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;

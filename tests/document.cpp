@@ -197,6 +197,12 @@ void test_atomic_publication(const std::filesystem::path& path) {
     const auto failed = ddm::publish_document(path, invalid);
     check(failed && failed->code == DocumentErrorCode::invalid_utf8, "reject invalid replacement");
     check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_mapped(path));
+        check(reader.is_mapped(), "map a regular fixture file");
+        const auto copy = reader;
+        check_document(copy);
+    }
 
     const auto updated = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1({}));
     check(!ddm::publish_document(path, updated), "replace original with validated file");
@@ -224,6 +230,12 @@ int main(int argc, char** argv) {
         check(static_cast<bool>(output), "write fixture file");
     }
     check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_mapped(path));
+        check(reader.is_mapped(), "map a regular fixture file");
+        const auto copy = reader;
+        check_document(copy);
+    }
 
     for (std::size_t length = 0; length < fixture.size(); ++length) {
         auto result = DocumentReader::open_memory(std::span{fixture}.first(length));

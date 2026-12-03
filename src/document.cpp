@@ -11,6 +11,17 @@
 #include <unordered_map>
 #include <unordered_set>
 
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace ddm {
 namespace {
 
@@ -86,6 +97,7 @@ struct DocumentReader::State {
     std::vector<Section> sections;
     std::unordered_map<std::uint64_t, std::size_t> section_index;
     std::span<const Byte> memory;
+    std::shared_ptr<const void> mapping;
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
     std::uint64_t size = 0;
@@ -851,6 +863,69 @@ DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::
     }
     state->size = static_cast<std::uint64_t>(end);
     return open(std::move(state));
+}
+
+DocumentResult<DocumentReader>
+DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits) {
+    auto state = std::make_shared<State>(limits);
+    std::size_t length = 0;
+#ifdef _WIN32
+    const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return open_file(path, limits);
+    }
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 &&
+        static_cast<std::uint64_t>(size.QuadPart) <= std::numeric_limits<std::size_t>::max()) {
+        length = static_cast<std::size_t>(size.QuadPart);
+    }
+    const auto mapping = length != 0 ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+    CloseHandle(file);
+    if (mapping != nullptr) {
+        const auto view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length);
+        CloseHandle(mapping);
+        if (view != nullptr) {
+            state->mapping = std::shared_ptr<const void>(view, [](const void* ptr) {
+                UnmapViewOfFile(ptr);
+            });
+        }
+    }
+#else
+    const auto file = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+    if (file < 0) {
+        return open_file(path, limits);
+    }
+    struct stat status {};
+    if (fstat(file, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0 &&
+        static_cast<std::uintmax_t>(status.st_size) <= std::numeric_limits<std::size_t>::max()) {
+        length = static_cast<std::size_t>(status.st_size);
+    }
+    auto* view = length != 0 ? mmap(nullptr, length, PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
+    close(file);
+    if (view != MAP_FAILED) {
+        state->mapping = std::shared_ptr<const void>(view, [length](const void* ptr) {
+            munmap(const_cast<void*>(ptr), length);
+        });
+    } else if (length == 0 && status.st_mode != 0 && !S_ISREG(status.st_mode)) {
+        return DocumentError{Code::io_error, 0, std::nullopt};
+    }
+#endif
+    if (!state->mapping) {
+        return open_file(path, limits);
+    }
+    state->size = length;
+    state->memory = std::span(static_cast<const Byte*>(state->mapping.get()), length);
+    return open(std::move(state));
+}
+
+bool DocumentReader::is_mapped() const noexcept {
+    for (auto* state = state_.get(); state != nullptr; state = state->parent.get()) {
+        if (state->mapping) {
+            return true;
+        }
+    }
+    return false;
 }
 
 DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
