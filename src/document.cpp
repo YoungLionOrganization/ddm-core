@@ -78,6 +78,10 @@ struct DocumentReader::State {
     std::size_t id_width = 0;
     std::size_t length_width = 0;
     std::size_t type_width = 0;
+    std::size_t offset_width = 0;
+    std::uint64_t bitmap = 0;
+    std::uint64_t offsets = 0;
+    bool nullable = false;
     struct Block {
         std::uint64_t first;
         std::uint64_t offset;
@@ -133,13 +137,14 @@ struct DocumentReader::State {
     }
 
     FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
-        if (type < 2 || type > 6 || type == 4) {
+        if (type > 6 || type == 4) {
             fail(Code::unsupported_feature, offset);
         }
         if (length > limits.max_value_bytes) {
             fail(Code::resource_limit, offset);
         }
-        if ((type == 2 || type == 3) && length == 0) {
+        if ((type == 0 && length != 0) || (type == 1 && length != 1) ||
+            ((type == 2 || type == 3) && length == 0)) {
             fail(Code::invalid_structure, offset);
         }
 
@@ -149,6 +154,9 @@ struct DocumentReader::State {
         }
         value.bytes.resize(static_cast<std::size_t>(length));
         read(offset, value.bytes);
+        if (value.type == ValueType::boolean && value.bytes.front() > Byte{1}) {
+            fail(Code::invalid_structure, offset);
+        }
         if (value.type == ValueType::string) {
             validate_utf8(value.bytes, offset);
         }
@@ -199,8 +207,69 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
+    void read_offset_table() {
+        const auto flag = read_uint(body, 1);
+        if (flag > 1) {
+            fail(Code::unsupported_feature, body - 1);
+        }
+        nullable = flag == 1;
+        bitmap = body;
+        if (nullable) {
+            const auto length = field_count / 8 + (field_count % 8 != 0);
+            check_range(body, length);
+            body += length;
+        }
+        offsets = body;
+        if (field_count >= (size - offsets) / offset_width) {
+            fail(Code::truncated_input, offsets);
+        }
+        body += (field_count + 1) * offset_width;
+        auto cursor = offsets;
+        auto previous = read_uint(cursor, offset_width);
+        if (previous != 0) {
+            fail(Code::invalid_structure, offsets);
+        }
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            const auto start = cursor;
+            const auto next = read_uint(cursor, offset_width);
+            if (next < previous || next > size - body) {
+                fail(Code::invalid_structure, start);
+            }
+            previous = next;
+        }
+        if (previous != size - body) {
+            fail(Code::invalid_structure, cursor - offset_width);
+        }
+    }
+
+    FieldValue read_offset_element(std::uint64_t index) const {
+        auto entry = offsets + index * offset_width;
+        const auto first = read_uint(entry, offset_width);
+        const auto last = read_uint(entry, offset_width);
+        if (nullable) {
+            auto flags_offset = bitmap + index / 8;
+            const auto flags = read_uint(flags_offset, 1);
+            if ((flags & (std::uint64_t{1} << (index % 8))) == 0) {
+                if (first != last) {
+                    fail(Code::invalid_structure, body + first);
+                }
+                return FieldValue{ValueType::null, {}};
+            }
+        }
+        return read_value(common_type, body + first, last - first);
+    }
+
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
         if (index && *index >= field_count) {
+            return std::nullopt;
+        }
+        if (mode == 4) {
+            if (index) {
+                return read_offset_element(*index);
+            }
+            for (std::uint64_t i = 0; i < field_count; ++i) {
+                static_cast<void>(read_offset_element(i));
+            }
             return std::nullopt;
         }
         if (mode == 3) {
@@ -294,6 +363,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         state->root = prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
         state->type_width = std::to_integer<std::size_t>(prefix[9]);
         state->length_width = std::to_integer<std::size_t>(prefix[10]);
+        state->offset_width = std::to_integer<std::size_t>(prefix[12]);
         const auto header = std::to_integer<std::size_t>(prefix[14]) |
                             (std::to_integer<std::size_t>(prefix[15]) << 8);
         if (header < prefix.size()) {
@@ -345,7 +415,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->mode = state->read_uint(state->body, 1);
             const bool packed = state->profile == Profile::packed;
             if ((packed && (state->mode == 0 || state->mode > 3)) ||
-                (!packed && state->mode > 2)) {
+                (!packed && state->mode != 4 && state->mode > 2)) {
                 fail(Code::unsupported_feature, header);
             }
         }
@@ -373,6 +443,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         if (state->mode == 3) {
             state->read_blocks();
+        }
+        if (state->mode == 4) {
+            state->read_offset_table();
         }
         return DocumentReader(std::move(state));
     } catch (const DocumentError& error) {

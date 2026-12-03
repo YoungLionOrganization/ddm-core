@@ -43,7 +43,7 @@ enum class Profile { standard = 1, packed = 3 };
 
 enum class RootKind { fields, list };
 
-enum class ValueType { integer = 2, unsigned_integer = 3, string = 5, bytes = 6 };
+enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6 };
 
 struct FieldValue {
     ValueType type;

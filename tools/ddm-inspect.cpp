@@ -26,6 +26,8 @@ std::string_view error_name(ddm::DocumentErrorCode code) {
 
 std::string_view type_name(ddm::ValueType type) {
     switch (type) {
+        case ddm::ValueType::null: return "NULL";
+        case ddm::ValueType::boolean: return "BOOL";
         case ddm::ValueType::integer: return "INT";
         case ddm::ValueType::unsigned_integer: return "UINT";
         case ddm::ValueType::string: return "STRING";

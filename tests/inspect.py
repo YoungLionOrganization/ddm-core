@@ -53,6 +53,18 @@ def main():
             assert broken.returncode == 1 and "truncated_input" in broken.stderr, broken
 
 
+        # Three strings with offsets 0, 0, 0, 1 and the middle value null.
+        indexed = bytes.fromhex(prefix + " 04 03 00 05 01 05 00 00 00 00 00 00 01 00 41")
+        path.write_bytes(indexed)
+        assert run("validate", path).returncode == 0
+        assert run("element", path, 0).stdout == "STRING 0 bytes\n"
+        assert run("element", path, 1).stdout == "NULL 0 bytes\n"
+        assert run("element", path, 2).stdout == "STRING 1 bytes 41\n"
+        damaged = bytearray(indexed)
+        damaged[26] = 1
+        path.write_bytes(damaged)
+        assert "invalid_structure" in run("validate", path).stderr
+
         packed_header = "44 44 4D 00 01 00 03 00 01 01 02 01 02 01 12 00 00 00"
         for body, width in (
             ("01 02 00 03 01 00 FF 03 00 00 00 01", 3),
