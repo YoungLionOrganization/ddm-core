@@ -176,5 +176,19 @@ def main():
         assert "truncated_input" in run("validate", path).stderr
 
 
+        dictionary = bytearray.fromhex(
+            "44 44 4D 00 01 01 03 00 01 01 02 01 02 01 12 00 00 00"
+            " 09 03 00 05 02 00 01 00 41 02 00 42 43 01 00 01"
+        )
+        path.write_bytes(dictionary)
+        assert run("validate", path).returncode == 0
+        assert run("element", path, 0).stdout == "STRING 2 bytes 42 43\n"
+        assert run("element", path, 1).stdout == "STRING 1 bytes 41\n"
+        dictionary[-1] = 2
+        path.write_bytes(dictionary)
+        assert run("element", path, 0).returncode == 0
+        assert "invalid_structure at byte 33" in run("validate", path).stderr
+
+
 if __name__ == "__main__":
     main()

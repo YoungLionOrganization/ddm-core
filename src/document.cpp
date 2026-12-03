@@ -117,6 +117,11 @@ struct DocumentReader::State {
     };
     std::vector<Block> blocks;
     std::vector<Block> runs;
+    struct Extent {
+        std::uint64_t offset;
+        std::uint64_t length;
+    };
+    std::vector<Extent> dictionary;
     struct RecordField {
         std::uint64_t id;
         std::uint64_t type;
@@ -746,6 +751,50 @@ struct DocumentReader::State {
         return result;
     }
 
+    void read_dictionary() {
+        const auto count = read_uint(body, length_width);
+        if (count > limits.max_fields) {
+            fail(Code::resource_limit, body - length_width);
+        }
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto length = read_uint(body, length_width);
+            check_range(body, length);
+            dictionary.push_back({body, length});
+            body += length;
+        }
+        const auto remaining = size - body;
+        if (field_count > remaining / id_width) {
+            fail(Code::truncated_input, body);
+        }
+        if (field_count * id_width != remaining) {
+            fail(Code::invalid_structure, body + field_count * id_width);
+        }
+    }
+
+    std::size_t dictionary_index(std::uint64_t ordinal) const {
+        const auto start = body + ordinal * id_width;
+        auto offset = start;
+        const auto index = read_uint(offset, id_width);
+        if (index >= dictionary.size()) {
+            fail(Code::invalid_structure, start);
+        }
+        return static_cast<std::size_t>(index);
+    }
+
+    std::optional<FieldValue> scan_dictionary(std::optional<std::uint64_t> index) const {
+        if (index) {
+            const auto entry = dictionary[dictionary_index(*index)];
+            return read_value(common_type, entry.offset, entry.length);
+        }
+        for (const auto& entry : dictionary) {
+            static_cast<void>(read_value(common_type, entry.offset, entry.length));
+        }
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            static_cast<void>(dictionary_index(i));
+        }
+        return std::nullopt;
+    }
+
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
         if (index && *index >= field_count) {
             return std::nullopt;
@@ -775,6 +824,9 @@ struct DocumentReader::State {
                 }
             }
             return std::nullopt;
+        }
+        if (mode == 9) {
+            return scan_dictionary(index);
         }
         if (index && mode == 2) {
             // Opening the descriptor already checked count times stride.
@@ -949,7 +1001,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
-                      (state->version.minor == 1 && (state->mode == 7 || state->mode == 8));
+                      (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9));
             if (!supported) {
                 fail(Code::unsupported_feature, header);
             }
@@ -987,6 +1039,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         if (state->mode == 8) {
             state->read_bit_descriptor();
+        }
+        if (state->mode == 9) {
+            state->read_dictionary();
         }
         if (state->record_mode()) {
             state->read_schema();
