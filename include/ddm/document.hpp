@@ -38,13 +38,15 @@ struct ReadLimits {
     std::uint64_t max_fields = 100'000;
     std::size_t max_container_depth = 16;
     std::size_t max_value_bytes = 16 * 1024 * 1024;
+    std::size_t max_value_depth = 64;
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, container = 0x14 };
 
 enum class RootKind { fields, list, sections, mixed };
 
-enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6, reference = 0x15 };
+enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6,
+    record = 0x10, list = 0x11, tuple = 0x14, reference = 0x15, union_value = 0x19 };
 
 struct FormatVersion {
     std::uint8_t major;
@@ -98,6 +100,10 @@ public:
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     record_field(std::uint64_t index, std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>>
+    nested_at(const FieldValue& value, std::uint64_t index) const;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>>
+    nested_field(const FieldValue& value, std::uint64_t id) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
 

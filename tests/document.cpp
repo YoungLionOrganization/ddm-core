@@ -163,6 +163,32 @@ void test_format_features() {
               DocumentErrorCode::unsupported_feature, "reject unknown format version");
 }
 
+void test_nested_values() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 21, 0,
+        1, 1, 0x11, 1, 0x78, 1, 1, 10,
+        2, 3, 1, 0x2a, 0x14, 4, 1, 5, 1, 0x41,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto list = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+    check(list && list->type == ddm::ValueType::list, "nested list type");
+    const auto tuple = std::get<std::optional<ddm::FieldValue>>(reader.nested_at(*list, 1));
+    check(tuple && tuple->type == ddm::ValueType::tuple, "nested tuple type");
+    const auto text = std::get<std::optional<ddm::FieldValue>>(reader.nested_at(*tuple, 0));
+    check(text && text->bytes == std::vector{B{0x41}}, "read nested string");
+    ddm::ReadLimits limits;
+    limits.max_value_depth = 1;
+    const auto limited = std::get<DocumentReader>(DocumentReader::open_memory(input, limits));
+    check(limited.validate_all()->code == DocumentErrorCode::resource_limit, "nested depth limit");
+
+    bytes[32] = 2;
+    const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto error = damaged.validate_all();
+    check(error && error->code == DocumentErrorCode::truncated_input && error->offset == 33,
+          "nested value cannot cross enclosing boundary");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -171,6 +197,7 @@ int main(int argc, char** argv) {
     test_nullable_schema();
     test_standard_writer();
     test_format_features();
+    test_nested_values();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));

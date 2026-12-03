@@ -169,34 +169,150 @@ struct DocumentReader::State {
         return value;
     }
 
+    struct ChildValue {
+        std::uint64_t key;
+        ValueType type;
+        std::uint64_t offset;
+        std::span<const Byte> bytes;
+    };
+
+    static bool composite(ValueType type) noexcept {
+        return type == ValueType::record || type == ValueType::list ||
+               type == ValueType::tuple || type == ValueType::union_value;
+    }
+
+    template<class Visitor>
+    void visit_children(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
+                        Visitor visit) const {
+        BinaryReader cursor(bytes);
+        const auto next = [&](std::size_t width) {
+            const auto start = offset + cursor.position();
+            std::uint64_t value{};
+            if (cursor.read_uint_le(width, value) != BinaryError::none) {
+                fail(Code::truncated_input, start);
+            }
+            return value;
+        };
+        const auto count = type == ValueType::union_value ? 1 : next(length_width);
+        if (count > limits.max_fields) {
+            fail(Code::resource_limit, offset);
+        }
+        std::unordered_set<std::uint64_t> seen;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto start = offset + cursor.position();
+            auto key = i;
+            std::uint64_t raw_type;
+            if (type == ValueType::record) {
+                key = next(id_width);
+                const auto entry = types.find(key);
+                if (entry == types.end() || !seen.insert(key).second) {
+                    fail(Code::invalid_structure, start);
+                }
+                raw_type = entry->second;
+            } else {
+                raw_type = next(type_width);
+            }
+            const auto length = next(length_width);
+            const auto payload_offset = offset + cursor.position();
+            std::span<const Byte> payload;
+            if (length > bytes.size() - cursor.position() ||
+                cursor.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
+                fail(Code::truncated_input, payload_offset);
+            }
+            if (raw_type > 0xff) {
+                fail(Code::unsupported_feature, payload_offset);
+            }
+            visit(ChildValue{key, static_cast<ValueType>(raw_type), payload_offset, payload});
+        }
+        if (cursor.position() != bytes.size()) {
+            fail(Code::invalid_structure, offset + cursor.position());
+        }
+    }
+
+    void validate_value(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
+                        std::size_t depth, std::uint64_t& nodes) const {
+        if (composite(type)) {
+            if (version.minor == 0) {
+                fail(Code::unsupported_feature, offset);
+            }
+            if (depth >= std::min<std::size_t>(limits.max_value_depth, 256)) {
+                fail(Code::resource_limit, offset);
+            }
+            visit_children(type, bytes, offset, [&](const ChildValue& item) {
+                if (nodes == limits.max_fields) {
+                    fail(Code::resource_limit, item.offset);
+                }
+                ++nodes;
+                validate_value(item.type, item.bytes, item.offset, depth + 1, nodes);
+            });
+            return;
+        }
+
+        switch (type) {
+            case ValueType::null:
+                if (!bytes.empty()) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::boolean:
+                if (bytes.size() != 1 || bytes.front() > Byte{1}) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::integer:
+            case ValueType::unsigned_integer:
+                if (bytes.empty()) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::string:
+                validate_utf8(bytes, offset);
+                return;
+            case ValueType::bytes:
+                return;
+            case ValueType::reference:
+                static_cast<void>(reference_id(type, bytes, offset));
+                return;
+            default:
+                fail(Code::unsupported_feature, offset);
+        }
+    }
+
     FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
-        if ((type > 6 || type == 4) && type != 0x15) {
+        if (type > 0xff) {
             fail(Code::unsupported_feature, offset);
         }
         if (length > limits.max_value_bytes) {
             fail(Code::resource_limit, offset);
         }
-        if ((type == 0 && length != 0) || (type == 1 && length != 1) ||
-            ((type == 2 || type == 3) && length == 0)) {
-            fail(Code::invalid_structure, offset);
-        }
-
         FieldValue value{static_cast<ValueType>(type), {}};
         if (length > value.bytes.max_size()) {
             fail(Code::resource_limit, offset);
         }
         value.bytes.resize(static_cast<std::size_t>(length));
         read(offset, value.bytes);
-        if (value.type == ValueType::reference) {
-            static_cast<void>(reference_id(value, offset));
-        }
-        if (value.type == ValueType::boolean && value.bytes.front() > Byte{1}) {
-            fail(Code::invalid_structure, offset);
-        }
-        if (value.type == ValueType::string) {
-            validate_utf8(value.bytes, offset);
-        }
+        std::uint64_t nodes = 0;
+        validate_value(value.type, value.bytes, offset, 0, nodes);
         return value;
+    }
+
+    std::optional<FieldValue> nested_lookup(const FieldValue& value, std::uint64_t key,
+                                            bool field) const {
+        if (!composite(value.type) || field != (value.type == ValueType::record)) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (value.bytes.size() > limits.max_value_bytes) {
+            fail(Code::resource_limit, 0);
+        }
+        std::uint64_t nodes = 0;
+        validate_value(value.type, value.bytes, 0, 0, nodes);
+        std::optional<FieldValue> result;
+        visit_children(value.type, value.bytes, 0, [&](const ChildValue& item) {
+            if (item.key == key) {
+                result = FieldValue{item.type, {item.bytes.begin(), item.bytes.end()}};
+            }
+        });
+        return result;
     }
 
     void read_blocks() {
@@ -299,11 +415,12 @@ struct DocumentReader::State {
         return (profile >= 1 && profile <= 3) || profile == 0x14;
     }
 
-    std::uint64_t reference_id(const FieldValue& value, std::uint64_t offset) const {
-        if (value.type != ValueType::reference || !parent || parent->profile != Profile::container || value.bytes.size() != ref_width) {
+    std::uint64_t reference_id(ValueType type, std::span<const Byte> bytes,
+                               std::uint64_t offset) const {
+        if (type != ValueType::reference || !parent || parent->profile != Profile::container || bytes.size() != ref_width) {
             fail(Code::invalid_structure, offset);
         }
-        BinaryReader cursor(value.bytes);
+        BinaryReader cursor(bytes);
         std::uint64_t id = 0;
         if (cursor.read_uint_le(ref_width, id) != BinaryError::none) {
             fail(Code::invalid_structure, offset);
@@ -776,7 +893,7 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
 
 DocumentResult<DocumentReader> DocumentReader::resolve_reference(const FieldValue& value) const {
     try {
-        const auto id = state_->reference_id(value, 0);
+        const auto id = state_->reference_id(value.type, value.bytes, 0);
         auto opened = DocumentReader(state_->parent).section(id);
         if (auto* error = std::get_if<DocumentError>(&opened)) {
             return *error;
@@ -860,6 +977,24 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_records(index, id);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::optional<FieldValue>>
+DocumentReader::nested_at(const FieldValue& value, std::uint64_t index) const {
+    try {
+        return state_->nested_lookup(value, index, false);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::optional<FieldValue>>
+DocumentReader::nested_field(const FieldValue& value, std::uint64_t id) const {
+    try {
+        return state_->nested_lookup(value, id, true);
     } catch (const DocumentError& error) {
         return error;
     }

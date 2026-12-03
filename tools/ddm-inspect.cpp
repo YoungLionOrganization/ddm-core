@@ -26,6 +26,10 @@ std::string_view error_name(ddm::DocumentErrorCode code) {
 
 std::string_view type_name(ddm::ValueType type) {
     switch (type) {
+        case ddm::ValueType::record: return "RECORD";
+        case ddm::ValueType::list: return "LIST";
+        case ddm::ValueType::tuple: return "TUPLE";
+        case ddm::ValueType::union_value: return "UNION";
         case ddm::ValueType::reference: return "REFERENCE";
         case ddm::ValueType::null: return "NULL";
         case ddm::ValueType::boolean: return "BOOL";
