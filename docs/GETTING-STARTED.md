@@ -39,6 +39,8 @@ A lookup scans earlier entry framing and skips those payloads. A successful look
 | 0 | Successful validation or field lookup |
 | 1 | I/O or document error |
 | 2 | Invalid command line or field ID |
-| 3 | Requested field is absent |
+| 3 | Requested field or element is absent |
 
 The field command prints the logical type, byte count and payload as hexadecimal. Diagnostics include absolute byte offsets and available field context.
+
+Use `ddm-inspect element FILE INDEX` for a zero-based list index. The C++ equivalent is `reader.at(index)`. A fixed-width list checks its entire extent at open and reads the selected element directly. Heterogeneous and variable-width lists traverse earlier framing to locate the requested element.

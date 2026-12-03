@@ -31,5 +31,25 @@ def main():
         assert broken.returncode == 1 and "truncated_input at byte 57" in broken.stderr, broken
 
 
+        cases = (
+            ("00 02 00 03 01 00 01 05 01 00 41", "STRING 1 bytes 41\n"),
+            ("01 02 00 03 01 00 FF 02 00 00 01", "UINT 2 bytes 00 01\n"),
+            ("02 02 00 03 03 00 FF 00 00 00 00 01", "UINT 3 bytes 00 00 01\n"),
+        )
+        prefix = "44 44 4D 00 01 00 01 00 01 01 02 01 02 01 12 00 00 00"
+        for body, expected in cases:
+            data = bytes.fromhex(prefix + " " + body)
+            path.write_bytes(data)
+            valid = run("validate", path)
+            assert valid.returncode == 0 and valid.stdout == "Valid StandardDDM list root\n", valid
+            element = run("element", path, 1)
+            assert element.returncode == 0 and element.stdout == expected, element
+            assert run("element", path, 2).returncode == 3
+            assert run("field", path, 1).returncode == 1
+            path.write_bytes(data[:-1])
+            broken = run("validate", path)
+            assert broken.returncode == 1 and "truncated_input" in broken.stderr, broken
+
+
 if __name__ == "__main__":
     main()

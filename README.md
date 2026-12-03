@@ -5,7 +5,7 @@
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Releases](https://img.shields.io/github/v/release/YoungLionOrganization/ddm-core?include_prereleases)](https://github.com/YoungLionOrganization/ddm-core/releases)
 
-C++20 reference library for the Dynamic Data Model, a binary format that separates logical types from storage widths. The current reader opens candidate StandardDDM field-root files, reads a single field on demand and validates the complete document on request.
+C++20 reference library for the Dynamic Data Model, a binary format that separates logical types from storage widths. The current reader opens candidate StandardDDM field and list roots, reads a single field or element on demand and validates the complete document on request.
 
 ## Try the reader
 
@@ -25,9 +25,9 @@ Field 2 prints `UINT 1 bytes 14`. The payload byte `14` is hexadecimal for 20. T
 | Capability | Current implementation |
 |---|---|
 | Binary primitives | Bounded byte spans and unsigned little-endian metadata of one through eight bytes |
-| Candidate field roots | File and memory input with field registry resolution and structured diagnostics |
+| Candidate StandardDDM roots | Field roots and heterogeneous, homogeneous variable-width and homogeneous fixed-width list roots |
 | Payloads | INT, UINT, UTF-8 STRING and BYTES. Integers retain their complete stored representation. |
-| Inspection | Validate a complete candidate file or select a field by numeric ID |
+| Inspection | Validate a complete candidate file or select a field by numeric ID or a list element by index |
 
 The v0.1.0 milestone requires all mandatory StandardDDM, SchemaDDM and PackedDDM layouts, including mixed files. The [roadmap](ROADMAP.md) tracks that coverage. The [release guide](docs/RELEASING.md) describes the conformance gate.
 

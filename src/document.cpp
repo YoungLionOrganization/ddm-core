@@ -75,6 +75,11 @@ struct DocumentReader::State {
     std::uint64_t size = 0;
     std::size_t id_width = 0;
     std::size_t length_width = 0;
+    std::size_t type_width = 0;
+    RootKind root = RootKind::fields;
+    std::uint64_t mode = 0;
+    std::uint64_t common_type = 0;
+    std::uint64_t stride = 0;
     std::uint64_t body = 0;
     std::uint64_t field_count = 0;
     std::unordered_map<std::uint64_t, std::uint64_t> types;
@@ -141,6 +146,34 @@ struct DocumentReader::State {
         return value;
     }
 
+    std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
+        if (index && *index >= field_count) {
+            return std::nullopt;
+        }
+        if (index && mode == 2) {
+            // Opening the descriptor already checked count times stride.
+            return read_value(common_type, body + *index * stride, stride);
+        }
+
+        auto offset = body;
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            const auto type = mode == 0 ? read_uint(offset, type_width) : common_type;
+            const auto length = mode == 2 ? stride : read_uint(offset, length_width);
+            check_range(offset, length);
+            if (!index || *index == i) {
+                auto value = read_value(type, offset, length);
+                if (index) {
+                    return value;
+                }
+            }
+            offset += length;
+        }
+        if (offset != size) {
+            fail(Code::invalid_structure, offset);
+        }
+        return std::nullopt;
+    }
+
     std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
         std::unordered_set<std::uint64_t> seen;
         auto offset = body;
@@ -187,7 +220,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (!std::ranges::equal(features, std::span{prefix}.subspan<4, 4>())) {
             fail(Code::unsupported_feature, 4);
         }
-        if (prefix[13] != Byte{0}) {
+        if (prefix[13] > Byte{1}) {
             fail(Code::unsupported_feature, 13);
         }
         for (std::size_t i = 8; i < 13; ++i) {
@@ -196,7 +229,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             }
         }
         state->id_width = std::to_integer<std::size_t>(prefix[8]);
-        const auto type_width = std::to_integer<std::size_t>(prefix[9]);
+        state->root = prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
+        state->type_width = std::to_integer<std::size_t>(prefix[9]);
         state->length_width = std::to_integer<std::size_t>(prefix[10]);
         const auto header = std::to_integer<std::size_t>(prefix[14]) |
                             (std::to_integer<std::size_t>(prefix[15]) << 8);
@@ -222,10 +256,13 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (entries > state->limits.max_fields) {
             fail(Code::resource_limit, prefix.size());
         }
+        if (state->root == RootKind::list && entries != 0) {
+            fail(Code::invalid_structure, prefix.size());
+        }
         for (std::uint64_t i = 0; i < entries; ++i) {
             const auto entry = prefix.size() + cursor.position();
             const auto id = next(state->id_width);
-            const auto type = next(type_width);
+            const auto type = next(state->type_width);
             const auto name_length = next(state->length_width);
             const auto name_offset = prefix.size() + cursor.position();
             std::span<const Byte> name;
@@ -242,9 +279,33 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             fail(Code::invalid_structure, prefix.size() + cursor.position());
         }
         state->body = header;
+        if (state->root == RootKind::list) {
+            state->mode = state->read_uint(state->body, 1);
+            if (state->mode > 2) {
+                fail(Code::unsupported_feature, header);
+            }
+        }
         state->field_count = state->read_uint(state->body, state->length_width);
         if (state->field_count > state->limits.max_fields) {
             fail(Code::resource_limit, header);
+        }
+        if (state->mode != 0) {
+            state->common_type = state->read_uint(state->body, state->type_width);
+        }
+        if (state->mode == 2) {
+            const auto stride_offset = state->body;
+            state->stride = state->read_uint(state->body, state->length_width);
+            if (state->stride == 0) {
+                fail(Code::invalid_structure, stride_offset);
+            }
+            const auto remaining = state->size - state->body;
+            if (state->field_count > remaining / state->stride) {
+                fail(Code::truncated_input, state->body);
+            }
+            const auto payload = state->field_count * state->stride;
+            if (payload != remaining) {
+                fail(Code::invalid_structure, state->body + payload);
+            }
         }
         return DocumentReader(std::move(state));
     } catch (const DocumentError& error) {
@@ -270,8 +331,26 @@ DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::
     return open(std::move(state));
 }
 
+RootKind DocumentReader::root_kind() const noexcept {
+    return state_->root;
+}
+
+DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index) const {
+    try {
+        if (state_->root != RootKind::list) {
+            fail(Code::invalid_structure, 13);
+        }
+        return state_->scan_list(index);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
 DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id) const {
     try {
+        if (state_->root != RootKind::fields) {
+            fail(Code::invalid_structure, 13);
+        }
         return state_->scan(id);
     } catch (const DocumentError& error) {
         return error;
@@ -280,7 +359,11 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
 
 std::optional<DocumentError> DocumentReader::validate_all() const {
     try {
-        static_cast<void>(state_->scan(std::nullopt));
+        if (state_->root == RootKind::list) {
+            static_cast<void>(state_->scan_list(std::nullopt));
+        } else {
+            static_cast<void>(state_->scan(std::nullopt));
+        }
         return std::nullopt;
     } catch (const DocumentError& error) {
         return error;
