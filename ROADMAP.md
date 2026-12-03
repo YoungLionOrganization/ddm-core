@@ -4,7 +4,7 @@ The milestones below describe engineering work. Release claims require evidence 
 
 | Milestone | Prerequisite | Deliverable and acceptance evidence |
 |---|---|---|
-| 1. Bounded primitives | A borrowed byte buffer | Read/write 1–8 byte little-endian metadata in fixed memory. Test widths 3, 5 and 8, truncated input, oversized length, integer overflow and insufficient output. Check cursor and output after each failure. Initial implementation exists on the binary primitives branch. |
+| 1. Bounded primitives | A borrowed byte buffer | Read/write 1–8 byte little-endian metadata in fixed memory. Test widths 3, 5 and 8, truncated input, oversized length, integer overflow and insufficient output. Check cursor and output after each failure. Initial implementation and boundary tests are available on main. |
 | 2. Bootstrap and registry | Versioned header grammar and allocation tables | Read the fixed prefix before interpreting variable-width fields. Resolve field, type, schema and reference namespaces per scope. Test unknown required features, conflicting registry definitions and a section-local ID reused in another section. |
 | 3. Logical values | Stable payload rules for each supported type | Exercise arbitrary-precision signed and unsigned integers on both sides of 8-byte limits, exact decimal normalization and UTF-8 byte lengths. Keep distinct expectations for an absent field, null, an empty string and empty bytes. |
 | 4. StandardDDM | Root and collection framing | Decode field, list and mixed roots. Cover static, union and dynamic fields, homogeneous and heterogeneous lists, maps, sets, tuples, nested records, custom types and references. Test a valid unknown optional field and a child length extending past its parent. |
