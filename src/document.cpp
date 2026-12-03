@@ -116,6 +116,7 @@ struct DocumentReader::State {
         std::uint64_t stride;
     };
     std::vector<Block> blocks;
+    std::vector<Block> runs;
     struct RecordField {
         std::uint64_t id;
         std::uint64_t type;
@@ -391,6 +392,43 @@ struct DocumentReader::State {
         if (first != field_count || body != size) {
             fail(Code::invalid_structure, body);
         }
+    }
+
+    bool record_mode() const noexcept { return mode == 5 || mode == 6; }
+
+    void read_runs() {
+        const auto count = read_uint(body, length_width);
+        if (count > limits.max_fields) {
+            fail(Code::resource_limit, body - length_width);
+        }
+        std::uint64_t first = 0;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto descriptor = body;
+            const auto repeated = read_uint(body, length_width);
+            const auto length = read_uint(body, length_width);
+            if (repeated == 0 || repeated > field_count - first) {
+                fail(Code::invalid_structure, descriptor);
+            }
+            check_range(body, length);
+            runs.push_back(Block{first, body, length});
+            first += repeated;
+            body += length;
+        }
+        if (first != field_count || body != size) {
+            fail(Code::invalid_structure, body);
+        }
+    }
+
+    std::optional<FieldValue> scan_runs(std::optional<std::uint64_t> index) const {
+        if (index) {
+            const auto next = std::ranges::upper_bound(runs, *index, {}, &Block::first);
+            const auto& run = *std::prev(next);
+            return read_value(common_type, run.offset, run.stride);
+        }
+        for (const auto& run : runs) {
+            static_cast<void>(read_value(common_type, run.offset, run.stride));
+        }
+        return std::nullopt;
     }
 
     std::optional<FieldValue> scan_blocks(std::optional<std::uint64_t> index) const {
@@ -674,6 +712,9 @@ struct DocumentReader::State {
         if (mode == 3) {
             return scan_blocks(index);
         }
+        if (mode == 7) {
+            return scan_runs(index);
+        }
         if (index && mode == 2) {
             // Opening the descriptor already checked count times stride.
             return read_value(common_type, body + *index * stride, stride);
@@ -846,7 +887,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 ? state->mode <= 2 || state->mode == 4
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6
-                    : (state->mode >= 1 && state->mode <= 3) || state->mode == 5;
+                    : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
+                      (state->version.minor == 1 && state->mode == 7);
             if (!supported) {
                 fail(Code::unsupported_feature, header);
             }
@@ -862,7 +904,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->read_sections();
             return DocumentReader(std::move(state));
         }
-        if (state->mode != 0 && state->mode < 5) {
+        if (state->mode != 0 && !state->record_mode()) {
             state->common_type = state->read_uint(state->body, state->type_width);
         }
         if (state->mode == 2) {
@@ -879,7 +921,10 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->mode == 4) {
             state->read_offset_table();
         }
-        if (state->mode >= 5) {
+        if (state->mode == 7) {
+            state->read_runs();
+        }
+        if (state->record_mode()) {
             state->read_schema();
         }
         return DocumentReader(std::move(state));
@@ -1055,7 +1100,7 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index
         return result;
     }
     try {
-        if (state_->root != RootKind::list || state_->mode >= 5) {
+        if (state_->root != RootKind::list || state_->record_mode()) {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_list(index);
@@ -1089,7 +1134,7 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
 DocumentResult<std::optional<FieldValue>>
 DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
     try {
-        if (state_->mode < 5) {
+        if (!state_->record_mode()) {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_records(index, id);
@@ -1145,7 +1190,7 @@ std::optional<DocumentError> DocumentReader::validate_all() const {
                     }
                 }
             }
-        } else if (state_->mode >= 5) {
+        } else if (state_->record_mode()) {
             static_cast<void>(state_->scan_records(std::nullopt, std::nullopt));
         } else if (state_->root == RootKind::list) {
             static_cast<void>(state_->scan_list(std::nullopt));

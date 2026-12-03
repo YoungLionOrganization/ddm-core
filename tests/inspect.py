@@ -149,5 +149,19 @@ def main():
         assert run("validate", path).returncode == 1
 
 
+        rle = bytearray.fromhex("44 44 4D 00 01 01 03 00 01 01 02 01 02 01 12 00 00 00"
+                                " 07 05 00 03 02 00 03 00 01 00 2A 02 00 02 00 00 01")
+        path.write_bytes(rle)
+        assert run("element", path, 2).stdout == "UINT 1 bytes 2a\n"
+        assert run("element", path, 3).stdout == "UINT 2 bytes 00 01\n"
+        assert run("validate", path).returncode == 0
+        rle[24] = 0
+        path.write_bytes(rle)
+        assert "invalid_structure" in run("validate", path).stderr
+        rle[24] = 3
+        path.write_bytes(rle[:-1])
+        assert "truncated_input" in run("validate", path).stderr
+
+
 if __name__ == "__main__":
     main()
