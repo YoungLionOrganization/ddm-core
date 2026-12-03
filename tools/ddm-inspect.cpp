@@ -81,6 +81,7 @@ int main(int argc, char** argv) {
             return report(*error);
         }
         const auto root = reader.root_kind() == ddm::RootKind::sections ? "section"
+            : reader.root_kind() == ddm::RootKind::mixed ? "mixed"
             : reader.root_kind() == ddm::RootKind::list ? "list" : "field";
         const auto profile = reader.profile() == ddm::Profile::container ? "ContainerDDM"
             : reader.profile() == ddm::Profile::packed ? "PackedDDM"

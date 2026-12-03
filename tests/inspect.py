@@ -119,5 +119,20 @@ def main():
         assert dangling.returncode == 1 and "invalid_structure" in dangling.stderr, dangling
 
 
+        standard_list = bytes.fromhex(prefix + " 02 01 00 03 01 00 2A")
+        mixed = bytearray.fromhex("44 44 4D 00 01 00 01 00 01 01 02 01 02 02 12 00 00 00 02 00")
+        mixed.extend(bytes((0, 1, 1, 34, 0, len(standard), 0)))
+        mixed.extend(bytes((1, 1, 1, 34 + len(standard), 0, len(standard_list), 0)))
+        mixed.extend(standard)
+        mixed.extend(standard_list)
+        path.write_bytes(mixed)
+        assert run("field", path, 2).stdout == "UINT 1 bytes 14\n"
+        assert run("element", path, 0).stdout == "UINT 1 bytes 2a\n"
+        assert run("validate", path).stdout == "Valid StandardDDM mixed root\n"
+        mixed[34 + len(standard) + 13] = 0
+        path.write_bytes(mixed)
+        assert run("validate", path).returncode == 1
+
+
 if __name__ == "__main__":
     main()

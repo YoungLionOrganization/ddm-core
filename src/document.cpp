@@ -296,7 +296,7 @@ struct DocumentReader::State {
     }
 
     std::uint64_t reference_id(const FieldValue& value, std::uint64_t offset) const {
-        if (value.type != ValueType::reference || !parent || value.bytes.size() != ref_width) {
+        if (value.type != ValueType::reference || !parent || parent->profile != Profile::container || value.bytes.size() != ref_width) {
             fail(Code::invalid_structure, offset);
         }
         BinaryReader cursor(value.bytes);
@@ -327,6 +327,13 @@ struct DocumentReader::State {
             }
             check_range(offset, length);
             sections.push_back(Section{id, kind, flag == 1, offset, length});
+        }
+        if (root == RootKind::mixed &&
+            (sections.size() != 2 || sections[0].id != 0 || sections[1].id != 1 ||
+             std::ranges::any_of(sections, [](const Section& section) {
+                 return section.profile != 1 || !section.required;
+             }))) {
+            fail(Code::invalid_structure, body);
         }
         auto next = body;
         for (const auto& section : sections) {
@@ -530,7 +537,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             fail(Code::unsupported_feature, 7);
         }
         const bool container = state->profile == Profile::container;
-        if (prefix[13] > Byte{1} || (container && prefix[13] != Byte{0}) ||
+        if (prefix[13] > Byte{2} || (container && prefix[13] != Byte{0}) ||
             (!container && state->profile != Profile::standard && prefix[13] != Byte{1})) {
             fail(Code::unsupported_feature, 13);
         }
@@ -541,6 +548,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         state->id_width = std::to_integer<std::size_t>(prefix[8]);
         state->root = container ? RootKind::sections
+                                : prefix[13] == Byte{2} ? RootKind::mixed
                                 : prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
         state->type_width = std::to_integer<std::size_t>(prefix[9]);
         state->length_width = std::to_integer<std::size_t>(prefix[10]);
@@ -608,7 +616,10 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->field_count > state->limits.max_fields) {
             fail(Code::resource_limit, header);
         }
-        if (container) {
+        if (container || state->root == RootKind::mixed) {
+            if (state->root == RootKind::mixed && state->field_count != 2) {
+                fail(Code::invalid_structure, header);
+            }
             state->read_sections();
             return DocumentReader(std::move(state));
         }
@@ -658,7 +669,7 @@ DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::
 
 DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
     using Result = DocumentResult<std::optional<DocumentReader>>;
-    if (state_->root != RootKind::sections) {
+    if (state_->root != RootKind::sections && state_->root != RootKind::mixed) {
         return DocumentError{Code::invalid_structure, 13, std::nullopt};
     }
     const auto found = state_->section_index.find(id);
@@ -687,6 +698,10 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
     if (static_cast<std::uint64_t>(reader.profile()) != item->profile) {
         return DocumentError{Code::invalid_structure, item->offset + 6, std::nullopt};
     }
+    if (state_->root == RootKind::mixed &&
+        reader.root_kind() != (id == 0 ? RootKind::fields : RootKind::list)) {
+        return DocumentError{Code::invalid_structure, item->offset + 13, std::nullopt};
+    }
     return std::optional<DocumentReader>{std::move(reader)};
 }
 
@@ -712,6 +727,17 @@ RootKind DocumentReader::root_kind() const noexcept {
 }
 
 DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index) const {
+    if (state_->root == RootKind::mixed) {
+        auto child = section(1);
+        if (auto* error = std::get_if<DocumentError>(&child)) {
+            return *error;
+        }
+        auto result = std::get<std::optional<DocumentReader>>(child).value().at(index);
+        if (auto* error = std::get_if<DocumentError>(&result)) {
+            error->offset += state_->sections[1].offset;
+        }
+        return result;
+    }
     try {
         if (state_->root != RootKind::list || state_->mode == 5) {
             fail(Code::invalid_structure, 13);
@@ -723,6 +749,17 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index
 }
 
 DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id) const {
+    if (state_->root == RootKind::mixed) {
+        auto child = section(0);
+        if (auto* error = std::get_if<DocumentError>(&child)) {
+            return *error;
+        }
+        auto result = std::get<std::optional<DocumentReader>>(child).value().field(id);
+        if (auto* error = std::get_if<DocumentError>(&result)) {
+            error->offset += state_->sections[0].offset;
+        }
+        return result;
+    }
     try {
         if (state_->root != RootKind::fields) {
             fail(Code::invalid_structure, 13);
@@ -747,7 +784,7 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
 
 std::optional<DocumentError> DocumentReader::validate_all() const {
     try {
-        if (state_->root == RootKind::sections) {
+        if (state_->root == RootKind::sections || state_->root == RootKind::mixed) {
             for (const auto& entry : state_->sections) {
                 auto result = section(entry.id);
                 if (const auto* error = std::get_if<DocumentError>(&result)) {

@@ -42,7 +42,7 @@ struct ReadLimits {
 
 enum class Profile { standard = 1, schema = 2, packed = 3, container = 0x14 };
 
-enum class RootKind { fields, list, sections };
+enum class RootKind { fields, list, sections, mixed };
 
 enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6, reference = 0x15 };
 
