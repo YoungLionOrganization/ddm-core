@@ -678,7 +678,7 @@ struct DocumentReader::State {
     }
 
     bool record_mode() const noexcept {
-        return mode == 5 || (profile == Profile::schema && (mode >= 6 && mode <= 8));
+        return mode == 5 || (profile == Profile::schema && (mode >= 6 && mode <= 9));
     }
 
     bool uses_presence() const noexcept { return mode == 6 || mode == 7; }
@@ -906,7 +906,7 @@ struct DocumentReader::State {
             field_count > limits.max_fields / count) {
             fail(Code::resource_limit, body - length_width);
         }
-        variable_record = uses_presence() || mode == 8;
+        variable_record = uses_presence() || mode == 8 || mode == 9;
         std::unordered_set<std::uint64_t> ids;
         for (std::uint64_t i = 0; i < count; ++i) {
             const auto start = body;
@@ -916,15 +916,17 @@ struct DocumentReader::State {
             if (!ids.insert(id).second || (width == 0 && profile == Profile::packed)) {
                 fail(Code::invalid_structure, start);
             }
-            if (width > std::numeric_limits<std::uint64_t>::max() - stride) {
+            const auto overhead = mode == 9 ? 1 + length_width + offset_width : 0;
+            if (width > std::numeric_limits<std::uint64_t>::max() - stride ||
+                overhead > std::numeric_limits<std::uint64_t>::max() - stride - width) {
                 fail(Code::invalid_structure, start);
             }
-            const auto flags = uses_presence() ? read_uint(body, 1) : 0;
-            if (flags > (mode == 7 ? 7u : 3u)) {
+            const auto flags = uses_presence() || mode == 9 ? read_uint(body, 1) : 0;
+            if (flags > (mode == 9 ? 1u : mode == 7 ? 7u : 3u)) {
                 fail(Code::unsupported_feature, body - 1);
             }
             std::optional<FieldValue> fallback;
-            if ((flags & 4) != 0) {
+            if (uses_presence() && (flags & 4) != 0) {
                 if ((flags & 1) == 0) {
                     fail(Code::invalid_structure, body - 1);
                 }
@@ -934,7 +936,7 @@ struct DocumentReader::State {
                 body += length;
             }
             schema.push_back(RecordField{id, type, width, flags, std::move(fallback)});
-            stride += width;
+            stride += width + overhead;
             variable_record |= width == 0;
             variable_fields += width == 0;
         }
@@ -990,6 +992,70 @@ struct DocumentReader::State {
         return selected;
     }
 
+    void check_zeroes(std::uint64_t offset, std::uint64_t remaining) const {
+        std::array<Byte, 256> buffer{};
+        while (remaining != 0) {
+            const auto count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(remaining, buffer.size()));
+            const auto bytes = std::span{buffer}.first(count);
+            read(offset, bytes);
+            const auto bad = std::ranges::find_if(bytes, [](Byte byte) { return byte != Byte{0}; });
+            if (bad != bytes.end()) {
+                fail(Code::invalid_structure, offset + static_cast<std::uint64_t>(bad - bytes.begin()));
+            }
+            offset += count;
+            remaining -= count;
+        }
+    }
+
+    std::optional<FieldValue> read_capacity_record(std::uint64_t first, std::uint64_t end,
+                                                    std::optional<std::uint64_t> id) const {
+        if (stride > end - first) {
+            fail(Code::truncated_input, first);
+        }
+        const auto tail = first + stride;
+        std::uint64_t overflow_bytes = 0;
+        std::optional<FieldValue> selected;
+        for (const auto& field : schema) {
+            try {
+                const auto start = first;
+                const auto kind = read_uint(first, 1);
+                const auto length = read_uint(first, length_width);
+                const auto relative = read_uint(first, offset_width);
+                auto payload = first;
+                if (kind == 0) {
+                    if (relative != 0 || length > field.width) {
+                        fail(Code::invalid_structure, start);
+                    }
+                    if (!id || *id == field.id) {
+                        check_zeroes(first + length, field.width - length);
+                    }
+                } else {
+                    if (kind != 1 || field.flags == 0 || length <= field.width ||
+                        relative != overflow_bytes || length > end - tail - overflow_bytes) {
+                        fail(Code::invalid_structure, start);
+                    }
+                    if (!id || *id == field.id) {
+                        check_zeroes(first, field.width);
+                    }
+                    payload = tail + overflow_bytes;
+                    overflow_bytes += length;
+                }
+                if (!id || *id == field.id) {
+                    selected = read_value(field.type, payload, length);
+                }
+                first += field.width;
+            } catch (DocumentError& error) {
+                error.field_id = field.id;
+                throw;
+            }
+        }
+        if (tail + overflow_bytes != end) {
+            fail(Code::invalid_structure, tail + overflow_bytes);
+        }
+        return selected;
+    }
+
     std::optional<FieldValue> scan_records(std::optional<std::uint64_t> index,
                                            std::optional<std::uint64_t> id,
                                            bool resolve_defaults = false) const {
@@ -1010,8 +1076,9 @@ struct DocumentReader::State {
                 offset = end;
                 continue;
             }
-            if (mode == 8) {
-                auto selected = read_offset_record(offset, end, id);
+            if (mode == 8 || mode == 9) {
+                auto selected = mode == 8 ? read_offset_record(offset, end, id)
+                                          : read_capacity_record(offset, end, id);
                 offset = end;
                 if (index) {
                     return selected;
@@ -1506,7 +1573,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                   (state->version.minor == 1 && (state->mode == 3 || state->mode == 5))
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6 ||
-                      (state->version.minor == 1 && (state->mode == 7 || state->mode == 8))
+                      (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9))
                     : state->profile == Profile::blob ? state->mode == 10
                     : state->profile == Profile::delta ? state->mode == 11
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
@@ -1549,7 +1616,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->profile == Profile::packed && state->mode == 8) {
             state->read_bit_descriptor();
         }
-        if (state->mode == 9) {
+        if (state->profile == Profile::packed && state->mode == 9) {
             state->read_dictionary();
         }
         if (state->mode == 10) {

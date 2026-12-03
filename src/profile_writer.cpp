@@ -38,6 +38,13 @@ public:
         bytes_.insert(bytes_.end(), data.begin(), data.end());
     }
 
+    void zeroes(std::size_t count) {
+        if (count > remaining()) {
+            fail(DocumentErrorCode::resource_limit);
+        }
+        bytes_.resize(position() + count);
+    }
+
     void number(std::size_t width, std::uint64_t value) {
         std::array<std::byte, 8> data{};
         BinaryWriter writer(data);
@@ -211,7 +218,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
     try {
         ProfileOutput output(max_output_bytes);
         if (layout != SchemaLayout::inline_fields && layout != SchemaLayout::presence &&
-            layout != SchemaLayout::offset_tail) {
+            layout != SchemaLayout::offset_tail && layout != SchemaLayout::capacity) {
             output.fail(DocumentErrorCode::unsupported_feature);
         }
         if (profile != Profile::schema &&
@@ -227,6 +234,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
         output.number(widths.length, fields.size());
         const bool presence = layout == SchemaLayout::presence;
         const bool offset_tail = layout == SchemaLayout::offset_tail;
+        const bool capacity = layout == SchemaLayout::capacity;
         const bool variable = std::ranges::any_of(fields, [](const SchemaFieldInput& field) {
             return field.fixed_width == 0;
         });
@@ -237,6 +245,12 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             output.number(widths.id, field.id);
             output.number(widths.type, static_cast<unsigned>(field.type));
             output.number(widths.length, field.fixed_width);
+            if (field.allow_overflow && !capacity) {
+                output.fail(DocumentErrorCode::invalid_structure);
+            }
+            if (capacity) {
+                output.number(1, field.allow_overflow);
+            }
             if (presence) {
                 output.number(1, (field.optional ? 1u : 0u) | (field.nullable ? 2u : 0u) |
                                      (field.default_value ? 4u : 0u));
@@ -258,7 +272,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
                 output.fail(DocumentErrorCode::invalid_structure);
             }
             const auto length_offset = output.position();
-            const bool envelope = variable || presence;
+            const bool envelope = variable || presence || capacity;
             if (envelope) {
                 output.number(widths.length, 0);
             }
@@ -280,7 +294,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
                         output.fail(DocumentErrorCode::invalid_structure);
                     }
                 } else if (value->type != field.type ||
-                           (field.fixed_width != 0 && value->bytes.size() != field.fixed_width)) {
+                           (!capacity && field.fixed_width != 0 && value->bytes.size() != field.fixed_width)) {
                     output.fail(DocumentErrorCode::invalid_structure);
                 }
                 if (presence) {
@@ -293,7 +307,36 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             }
             output.append(present);
             output.append(valid);
-            if (offset_tail) {
+            if (capacity) {
+                std::size_t tail = 0;
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    const auto bytes = record[i].value().bytes;
+                    const auto available = fields[i].fixed_width;
+                    const bool overflow = bytes.size() > available;
+                    if (overflow && !fields[i].allow_overflow) {
+                        output.fail(DocumentErrorCode::invalid_width);
+                    }
+                    output.number(1, overflow);
+                    output.number(widths.length, bytes.size());
+                    output.number(widths.offset, overflow ? tail : 0);
+                    if (overflow) {
+                        if (bytes.size() > std::numeric_limits<std::size_t>::max() - tail) {
+                            output.fail(DocumentErrorCode::resource_limit);
+                        }
+                        tail += bytes.size();
+                        output.zeroes(available);
+                    } else {
+                        output.append(bytes);
+                        output.zeroes(available - bytes.size());
+                    }
+                }
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    const auto bytes = record[i].value().bytes;
+                    if (bytes.size() > fields[i].fixed_width) {
+                        output.append(bytes);
+                    }
+                }
+            } else if (offset_tail) {
                 for (std::size_t i = 0; i < fields.size(); ++i) {
                     if (fields[i].fixed_width != 0) {
                         output.append(record[i].value().bytes);

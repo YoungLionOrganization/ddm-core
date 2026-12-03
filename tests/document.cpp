@@ -646,6 +646,27 @@ void test_general_sequence_writer() {
     check(item && item->type == ddm::ValueType::null, "write nullable offset sequence");
 }
 
+void test_schema_capacity() {
+    constexpr std::array abc{B{0x41}, B{0x42}, B{0x43}};
+    const std::array fields{ddm::SchemaFieldInput{1, ddm::ValueType::string, 2, false, false, {}, true}};
+    const std::array values{std::optional{ddm::RecordValueInput{ddm::ValueType::string, abc}}};
+    const std::array records{ddm::RecordInput{values}};
+    auto bytes = std::get<std::vector<B>>(ddm::encode_schema_records(
+        {1, 1}, fields, records, ddm::SchemaLayout::capacity, {1, 1, 1, 1, 1}));
+    constexpr std::array<unsigned char, 35> expected{
+        0x44, 0x44, 0x4d, 0, 1, 1, 2, 0, 1, 1, 1, 1, 1, 1, 17, 0,
+        0, 9, 1, 1, 1, 1, 1, 5, 2, 1, 8, 1, 3, 0, 0, 0, 0x41, 0x42, 0x43,
+    };
+    check(std::ranges::equal(bytes, std::as_bytes(std::span{expected})), "encode independent overflow fixture");
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const auto value = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 1));
+    check(value && value->bytes == std::vector(abc.begin(), abc.end()), "read overflow value");
+    bytes[30] = B{1};
+    const auto failure = std::get<DocumentReader>(DocumentReader::open_memory(bytes)).validate_all();
+    check(failure && failure->code == DocumentErrorCode::invalid_structure &&
+          failure->offset == 30, "detect nonzero slot padding");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -669,6 +690,7 @@ int main(int argc, char** argv) {
     test_canonical_values();
     test_dynamic_and_opaque();
     test_general_sequence_writer();
+    test_schema_capacity();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
