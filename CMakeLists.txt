@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(ddm-core LANGUAGES CXX)
 
-add_library(ddm-core STATIC src/binary.cpp src/document.cpp src/writer.cpp)
+add_library(ddm-core STATIC src/binary.cpp src/document.cpp src/writer.cpp src/storage.cpp)
 target_compile_features(ddm-core PUBLIC cxx_std_20)
 target_include_directories(ddm-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_target_properties(ddm-core PROPERTIES CXX_EXTENSIONS OFF)

@@ -2,6 +2,7 @@
 
 #include "ddm/document.hpp"
 #include "ddm/writer.hpp"
+#include "ddm/storage.hpp"
 
 #include <array>
 #include <cstdio>
@@ -189,6 +190,21 @@ void test_nested_values() {
           "nested value cannot cross enclosing boundary");
 }
 
+void test_atomic_publication(const std::filesystem::path& path) {
+    check(!ddm::publish_document(path, fixture), "publish valid field document");
+    auto invalid = fixture;
+    invalid.back() = B{0xff};
+    const auto failed = ddm::publish_document(path, invalid);
+    check(failed && failed->code == DocumentErrorCode::invalid_utf8, "reject invalid replacement");
+    check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
+
+    const auto updated = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1({}));
+    check(!ddm::publish_document(path, updated), "replace original with validated file");
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_file(path));
+    check(reader.version() == ddm::FormatVersion{1, 1} && reader.info().entry_count == 0,
+          "open new document after replacement");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -200,6 +216,7 @@ int main(int argc, char** argv) {
     test_nested_values();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
+    test_atomic_publication(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);
