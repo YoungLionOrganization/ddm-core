@@ -34,3 +34,5 @@ jobs:
           persist-credentials: false
       - name: AddressSanitizer and UndefinedBehaviorSanitizer
         run: make test CXX=clang++ CXXFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+      - name: Exercise parser fuzz target
+        run: make fuzz-smoke CXX=clang++
