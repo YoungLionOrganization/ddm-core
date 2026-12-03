@@ -128,7 +128,9 @@ struct DocumentReader::State {
         std::uint64_t type;
         std::uint64_t width;
         std::uint64_t flags;
+        std::optional<FieldValue> default_value;
     };
+    SchemaInfo schema_identity{};
     std::vector<RecordField> schema;
     bool variable_record = false;
     Profile profile = Profile::standard;
@@ -456,7 +458,11 @@ struct DocumentReader::State {
         }
     }
 
-    bool record_mode() const noexcept { return mode == 5 || mode == 6; }
+    bool record_mode() const noexcept {
+        return mode == 5 || (profile == Profile::schema && (mode == 6 || mode == 7));
+    }
+
+    bool uses_presence() const noexcept { return mode == 6 || mode == 7; }
 
     void read_runs() {
         const auto count = read_uint(body, length_width);
@@ -633,8 +639,8 @@ struct DocumentReader::State {
     }
 
     void read_schema() {
-        static_cast<void>(read_uint(body, id_width));
-        static_cast<void>(read_uint(body, length_width));
+        schema_identity.id = read_uint(body, id_width);
+        schema_identity.revision = read_uint(body, length_width);
         const auto count = read_uint(body, length_width);
         if (count == 0) {
             fail(Code::invalid_structure, body - length_width);
@@ -643,7 +649,7 @@ struct DocumentReader::State {
             field_count > limits.max_fields / count) {
             fail(Code::resource_limit, body - length_width);
         }
-        variable_record = mode == 6;
+        variable_record = uses_presence();
         std::unordered_set<std::uint64_t> ids;
         for (std::uint64_t i = 0; i < count; ++i) {
             const auto start = body;
@@ -656,11 +662,21 @@ struct DocumentReader::State {
             if (width > std::numeric_limits<std::uint64_t>::max() - stride) {
                 fail(Code::invalid_structure, start);
             }
-            const auto flags = mode == 6 ? read_uint(body, 1) : 0;
-            if (flags > 3) {
+            const auto flags = uses_presence() ? read_uint(body, 1) : 0;
+            if (flags > (mode == 7 ? 7u : 3u)) {
                 fail(Code::unsupported_feature, body - 1);
             }
-            schema.push_back(RecordField{id, type, width, flags});
+            std::optional<FieldValue> fallback;
+            if ((flags & 4) != 0) {
+                if ((flags & 1) == 0) {
+                    fail(Code::invalid_structure, body - 1);
+                }
+                const auto length = read_uint(body, length_width);
+                check_range(body, length);
+                fallback = read_value(type, body, length);
+                body += length;
+            }
+            schema.push_back(RecordField{id, type, width, flags, std::move(fallback)});
             stride += width;
             variable_record |= width == 0;
         }
@@ -670,7 +686,8 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> scan_records(std::optional<std::uint64_t> index,
-                                           std::optional<std::uint64_t> id) const {
+                                           std::optional<std::uint64_t> id,
+                                           bool resolve_defaults = false) const {
         if (index && *index >= field_count) {
             return std::nullopt;
         }
@@ -691,7 +708,7 @@ struct DocumentReader::State {
             std::optional<FieldValue> selected;
             std::vector<Byte> presence;
             std::vector<Byte> validity;
-            if (mode == 6) {
+            if (uses_presence()) {
                 const auto bitmap_size = schema.size() / 8 + (schema.size() % 8 != 0);
                 if (bitmap_size > (end - offset) / 2) {
                     fail(Code::truncated_input, offset);
@@ -706,13 +723,16 @@ struct DocumentReader::State {
             for (std::size_t i = 0; i < schema.size(); ++i) {
                 const auto& field = schema[i];
                 try {
-                    if (mode == 6) {
+                    if (uses_presence()) {
                         const auto mask = 1u << (i % 8);
                         const bool present = (std::to_integer<unsigned>(presence[i / 8]) & mask) != 0;
                         const bool valid = (std::to_integer<unsigned>(validity[i / 8]) & mask) != 0;
                         if (!present) {
                             if (valid || (field.flags & 1) == 0) {
                                 fail(Code::invalid_structure, offset);
+                            }
+                            if (resolve_defaults && id && *id == field.id) {
+                                selected = field.default_value;
                             }
                             continue;
                         }
@@ -1055,7 +1075,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             const bool supported = state->profile == Profile::standard
                 ? state->mode <= 2 || state->mode == 4
                 : state->profile == Profile::schema
-                    ? state->mode == 5 || state->mode == 6
+                    ? state->mode == 5 || state->mode == 6 ||
+                      (state->version.minor == 1 && state->mode == 7)
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
                       (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9));
             if (!supported) {
@@ -1090,7 +1111,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->mode == 4) {
             state->read_offset_table();
         }
-        if (state->mode == 7) {
+        if (state->profile == Profile::packed && state->mode == 7) {
             state->read_runs();
         }
         if (state->mode == 8) {
@@ -1313,6 +1334,22 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_records(index, id);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+std::optional<SchemaInfo> DocumentReader::schema_info() const noexcept {
+    return state_->record_mode() ? std::optional{state_->schema_identity} : std::nullopt;
+}
+
+DocumentResult<std::optional<FieldValue>>
+DocumentReader::resolved_record_field(std::uint64_t index, std::uint64_t id) const {
+    try {
+        if (!state_->record_mode()) {
+            fail(Code::invalid_structure, 13);
+        }
+        return state_->scan_records(index, id, true);
     } catch (const DocumentError& error) {
         return error;
     }

@@ -80,6 +80,11 @@ struct FieldValue {
     std::vector<std::byte> bytes;
 };
 
+struct SchemaInfo {
+    std::uint64_t id;
+    std::uint64_t revision;
+};
+
 struct MapEntry {
     FieldValue key;
     FieldValue value;
@@ -116,6 +121,9 @@ public:
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     record_field(std::uint64_t index, std::uint64_t id) const;
+    [[nodiscard]] std::optional<SchemaInfo> schema_info() const noexcept;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>>
+    resolved_record_field(std::uint64_t index, std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     nested_at(const FieldValue& value, std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>

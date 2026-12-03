@@ -283,6 +283,29 @@ void test_map_and_set() {
               invalid->field_id == 2, "reject logically duplicate set elements");
 }
 
+void test_schema_defaults() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 2, 0, 1, 1, 2, 1, 2, 1, 18, 0, 0, 0,
+        7, 2, 0, 1, 2, 0, 1, 0, 7, 3, 1, 0, 7, 1, 0, 0x2a,
+        2, 0, 0, 0, 2, 0, 1, 0,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto schema = reader.schema_info();
+    check(schema && schema->id == 1 && schema->revision == 2, "expose schema identity");
+    check(!reader.validate_all(), "validate default metadata and records");
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 7)), "preserve raw absence");
+    const auto resolved = std::get<std::optional<ddm::FieldValue>>(reader.resolved_record_field(0, 7));
+    check(resolved && resolved->bytes == std::vector{B{42}}, "resolve declared default");
+    const auto actual = std::get<std::optional<ddm::FieldValue>>(reader.resolved_record_field(1, 7));
+    check(actual && actual->type == ddm::ValueType::null, "preserve explicit null");
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.resolved_record_field(2, 7)),
+          "default does not materialize nonexistent records");
+    bytes[30] = 6;
+    check(std::get<DocumentError>(DocumentReader::open_memory(input)).code ==
+              DocumentErrorCode::invalid_structure, "default requires optional field");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -295,6 +318,7 @@ int main(int argc, char** argv) {
     test_additional_scalars();
     test_nested_record_and_union();
     test_map_and_set();
+    test_schema_defaults();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
