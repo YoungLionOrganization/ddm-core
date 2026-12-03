@@ -36,3 +36,15 @@ jobs:
         run: make test CXX=clang++ CXXFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
       - name: Exercise parser fuzz target
         run: make fuzz-smoke CXX=clang++
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and test with MSVC
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure
+          python scripts/release.py check
