@@ -61,11 +61,12 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("dist/release"))
     args = parser.parse_args()
     metadata = load_manifest()
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    if args.action == "gate":
-        verify_report(metadata, sha)
-    if args.action == "stage":
-        stage(metadata, sha, args.output)
+    if args.action != "check":
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        if args.action == "gate":
+            verify_report(metadata, sha)
+        else:
+            stage(metadata, sha, args.output)
     print(f'ddm-core v{metadata["version"]}')
 
 
