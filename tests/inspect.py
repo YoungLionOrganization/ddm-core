@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Exercise the installed command with the independent STD-FIELD-001 vector."""
 from pathlib import Path
 import hashlib

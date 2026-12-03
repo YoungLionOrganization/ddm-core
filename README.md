@@ -35,5 +35,5 @@ The v0.1.0 milestone requires all mandatory StandardDDM, SchemaDDM and PackedDDM
 
 - [Reader API and lifetime](docs/GETTING-STARTED.md)
 - [Format and engineering notes](DESIGN.md)
-- [Contributor workflow](AGENTS.md)
+- [Contributor workflow](AGENTS.md) and [licensing and distribution](COPYING.md)
 - [Format specification](https://github.com/YoungLionOrganization/ddm-spec) and [independent test fixtures](https://github.com/YoungLionOrganization/ddm-conformance)

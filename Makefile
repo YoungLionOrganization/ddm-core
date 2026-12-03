@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
 .PHONY: test
