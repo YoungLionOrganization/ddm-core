@@ -30,6 +30,7 @@ Field 2 prints `UINT 1 bytes 14`. The payload byte `14` is hexadecimal for 20. T
 | PackedDDM | Fixed, variable, block-adaptive sequences and fixed record arrays |
 | ContainerDDM | Bounded mixed-profile sections and section-root references |
 | Payloads | NULL, BOOL, INT, UINT, UTF-8 STRING, BYTES and section references. Integers retain their complete stored representation. |
+| StandardDDM writer | Emit a bounded field-root file with runtime-selected metadata widths |
 | Inspection | Validate a complete candidate file or select a field by numeric ID or a list element by index |
 
 The v0.1.0 milestone requires all mandatory StandardDDM, SchemaDDM and PackedDDM layouts, including mixed files. The [roadmap](ROADMAP.md) tracks that coverage. The [release guide](docs/RELEASING.md) describes the conformance gate.

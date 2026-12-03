@@ -23,7 +23,7 @@ The milestones below describe engineering work. Release claims require evidence 
 | SchemaDDM | Fixed and inline records, nullable and optional fields | Tail and offset record layouts, defaults, dynamic fields, capacity and overflow layouts, schema evolution |
 | PackedDDM | Fixed and variable sequences, adaptive blocks, and fixed record arrays | Full scalar and schema combinations, limit cases, and independent layout-level release evidence |
 | ContainerDDM | Bounded mixed sections, local headers and registries, unknown optional sections, section-root references | Expanded reference targets, extension framing, transformed sections and release-level compatibility fixtures |
-| Encoding and storage | Bounded reads, checked offsets and strides, and indexed access in fixed layouts | Remaining codecs, file writing and growth, blob chunks, snapshots, deltas, compression, encryption and mapped views |
+| Encoding and storage | Bounded reads, checked offsets and strides, indexed access, and candidate StandardDDM field writing | Remaining codecs, general file writing and growth, blob chunks, snapshots, deltas, compression, encryption and mapped views |
 | Tools | `ddm-inspect` validates supported layouts and selects StandardDDM fields and elements | Semantic analyzer, optimizer, loss-aware converter, and complete validation and reporting |
 
 Current format decisions are in the [bootstrap draft](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md). Each supported layout needs a reviewed positive and negative vector. The release gate records complete results by profile. A passing CI build alone only establishes the behavior exercised by that suite.

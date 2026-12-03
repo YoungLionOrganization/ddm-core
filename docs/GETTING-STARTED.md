@@ -63,3 +63,13 @@ child errors into the container. Reference resolution reports target
 opening errors relative to the parent container.
 
 See the [candidate wire rules](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md).
+
+## Write a StandardDDM field root
+
+Include `ddm/writer.hpp` and compile `src/writer.cpp` alongside the reader.
+Pass a span of `StandardField` descriptors to `encode_standard_fields`.
+Each descriptor supplies a numeric ID, field name, logical type and encoded
+payload bytes. The encoder selects shared widths, writes type information in
+the registry, and writes ID, length and value in the body. It returns an
+owned byte vector or a structured error. The output-size limit defaults to
+64 MiB. The encoder validates its result before returning it.
