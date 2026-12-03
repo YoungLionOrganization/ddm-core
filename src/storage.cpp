@@ -3,6 +3,8 @@
 #include "ddm/storage.hpp"
 
 #include <cstdio>
+#include <fstream>
+#include <limits>
 #include <system_error>
 
 #ifdef _WIN32
@@ -14,7 +16,6 @@
 #include <cerrno>
 #include <cstdlib>
 #include <unistd.h>
-#include <limits>
 #include <algorithm>
 #endif
 
@@ -136,6 +137,40 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
 #endif
     temp.path.clear();
     return std::nullopt;
+}
+
+std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,
+                                                   const std::filesystem::path& target,
+                                                   std::size_t max_file_bytes,
+                                                   ReadLimits limits) {
+    std::vector<std::byte> bytes;
+    {
+        std::ifstream input(source, std::ios::binary | std::ios::ate);
+        const auto end = input.tellg();
+        if (end < 0) {
+            return io_error();
+        }
+        const auto size = static_cast<std::uint64_t>(end);
+        if (size > max_file_bytes || size > bytes.max_size() ||
+            size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        bytes.resize(static_cast<std::size_t>(size));
+        if (!input.seekg(0) ||
+            (!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()),
+                                          static_cast<std::streamsize>(bytes.size())))) {
+            return io_error();
+        }
+    }
+    const auto opened = DocumentReader::open_memory(bytes, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+        return error;
+    }
+    bytes[5] = std::byte{1};
+    return publish_document(target, bytes, limits);
 }
 
 }  // namespace ddm

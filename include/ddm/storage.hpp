@@ -13,4 +13,10 @@ namespace ddm {
     const std::filesystem::path& target, std::span<const std::byte> bytes,
     ReadLimits limits = {});
 
+// Preserve the existing profile, payloads and section-relative offsets.
+// Validate both the source and the staged 1.1 destination.
+[[nodiscard]] std::optional<DocumentError> upgrade_document_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 }  // namespace ddm

@@ -31,11 +31,21 @@ def main():
         assert field.returncode == 0 and field.stdout == "UINT 1 bytes 14\n", field
         assert run("field", path, 4).returncode == 3
         assert run("field", path, -1).returncode == 2
+        target = path.with_name("upgraded.ddm")
+        upgraded = run("convert", path, target)
+        assert upgraded.returncode == 0, upgraded
+        assert target.read_bytes() == data[:5] + b"\x01" + data[6:]
+        assert run("validate", target).returncode == 0
+        assert "Version: 1.1" in run("analyze", target).stdout
         path.write_bytes(data[:-1])
         assert run("field", path, 1).returncode == 0
         assert run("analyze", path).returncode == 0
         broken = run("validate", path)
         assert broken.returncode == 1 and "truncated_input at byte 57" in broken.stderr, broken
+
+        invalid_upgrade = run("convert", path, target)
+        assert invalid_upgrade.returncode == 1 and "truncated_input" in invalid_upgrade.stderr
+        assert target.read_bytes() == data[:5] + b"\x01" + data[6:]
 
 
         cases = (

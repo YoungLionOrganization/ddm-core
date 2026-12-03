@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/document.hpp"
+#include "ddm/storage.hpp"
 
 #include <charconv>
 #include <iomanip>
@@ -55,13 +56,20 @@ int report(const ddm::DocumentError& error) {
 }
 
 int usage() {
-    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect analyze FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX\n";
+    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect analyze FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX | ddm-inspect convert FILE OUTPUT\n";
     return 2;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string_view(argv[1]) == "convert") {
+        if (const auto error = ddm::upgrade_document_file(argv[2], argv[3])) {
+            return report(*error);
+        }
+        std::cout << "Wrote DDM 1.1 document\n";
+        return 0;
+    }
     const bool validate = argc == 3 && std::string_view(argv[1]) == "validate";
     const bool analyze = argc == 3 && std::string_view(argv[1]) == "analyze";
     const bool field = argc == 4 && std::string_view(argv[1]) == "field";
@@ -94,7 +102,9 @@ int main(int argc, char** argv) {
             : reader.profile() == ddm::Profile::schema ? "SchemaDDM" : "StandardDDM";
         if (analyze) {
             const auto info = reader.info();
-            std::cout << "Profile: " << profile << '\n'
+            const auto version = reader.version();
+            std::cout << "Version: " << unsigned(version.major) << '.' << unsigned(version.minor) << '\n'
+                      << "Profile: " << profile << '\n'
                       << "Root: " << root << '\n'
                       << "File bytes: " << info.file_bytes << '\n'
                       << "Header bytes: " << info.header_bytes << '\n'
