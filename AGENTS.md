@@ -1,7 +1,7 @@
-# Geliştirme kuralları
+# Development and change control
 
-Başlamadan önce Git geçmişini, yerel değişiklikleri, ilgili kaynak bölümünü ve roadmap kabul ölçütünü incele. Birbiriyle doğrudan ilişkili kod, test ve belge değişikliklerini birlikte doğrula. Her anlamlı adım bittiğinde İngilizce Conventional Commits mesajıyla commit oluştur. Geçici çıktıları ve gizli bilgileri dışarıda tut.
+Before editing, read the affected source section, its decision record and its milestone. Inspect local changes and Git history. Keep a working change and its directly dependent tests or documentation together. As soon as a meaningful increment is ready, review it and commit it with an English Conventional Commits message. Exclude credentials, temporary files and unnecessary build outputs.
 
-Büyük işleri ayrı branch üzerinde ilerlet. PR öncesinde ilgili test ve build sonuçlarını kaydet. Branch korumasına uy, ayrıntılı geçmişi koru. Kullanıcı talebi veya repo politikası dışında geçmişi yeniden yazma.
+Use a branch for substantial development. Record relevant build and test results before opening a pull request. Preserve incremental history and respect branch protection. Rewrite history only at the owner's request or where repository policy requires it.
 
-Format davranışı değişiyorsa önce ddm-spec kararına, ardından ddm-conformance vakasına bağlantı ver. PR içinde etkilenen hedefleri, sürümleri ve kanıtları belirt. Açık soruları karar kaydına taşı.
+For a change in observable format behavior, link the specification decision and the conformance case. Identify the affected goals, versions and evidence in the pull request. Record unresolved questions with their consequences for readers of existing files.

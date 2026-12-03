@@ -1,33 +1,58 @@
-# Teknik dayanaklar
+# ddm-core design requirements and engineering notes
 
-Aşağıdaki bölümler özgün taslaktan alınmıştır. Örnek ID ve byte düzenlerinin durumu merkezi karar kaydında izlenir.
+The worked guidance below expands the architecture brief for this component. The numbered sections that follow preserve its requirements, examples and draft alternatives. Consult the [decision report](https://github.com/YoungLionOrganization/ddm-spec/blob/main/DECISIONS.md) before treating a proposed allocation or encoding as stable.
+
+## Worked reader and writer cases
+
+### Decode the 61-byte StandardDDM example
+
+Section 9 illustrates one candidate grammar. Slice the file at byte 42, the header length stored as little-endian `2A 00`. The 16-byte prefix leaves 26 bytes of registry data, including the two-byte count. At offset 42 the two-byte count introduces three fields. The first entry at offset 44 occupies six bytes: field ID 1, payload length 3 and UTF-8 bytes for “Ali”. The second entry starts at 50 and ends at 54. Look up ID 2 as UINT and decode `14` as 20. The final entry starts at 54 and ends at 61. Resolve ID 3 in this example's own registry and decode “read”. A reader that consumes a type byte after each field ID loses alignment on the very first entry.
+
+For a negative case, increase the last length from four to five and leave the file unchanged. The reader must detect the missing byte inside the record boundary. An implementation that reports the record as complete has accepted a truncated payload. For an embedding test, place valid adjacent data after the declared section and repeat: bytes in a neighboring section cannot satisfy the missing byte.
+
+### Resolve a nullable variable-width collection
+
+Take three logical elements: an empty string, a null and the string “A”. For an offset-table layout with empty physical spans for the first two positions, the payload can be one byte and the four offsets can be 0, 0, 0 and 1. Consult validity independently before decoding an element. Equal offsets yield an empty byte range, and the validity information determines which empty range represents null. Derive lengths only after checking the order and bounds of both offsets. Specify the offset origin and the validity bit order in the layout grammar.
+
+### Grow a fixed-width value
+
+In a packed block of one-byte UINTs, replacing 255 by 256 requires two bytes for the new value. Consult the block's declared width policy before touching the old payload. For a widening policy, size the replacement block and its metadata with checked arithmetic, preserve all existing logical values, then publish its descriptor. For a reject policy, return a range error with the prior block readable. For overflow storage, verify both the slot marker and target extent. Growing the payload may push a section offset past its metadata width even when every element now fits.
+
+### Ownership and error boundaries
+
+Direct access returns a view into a validated, live buffer. A mapped region needs a lifetime covering each view. A decompressed, decrypted or relocated value may require newly owned storage. Document lifetime and allocation behavior on each API that can return either representation. Enforce configured byte, element and nesting budgets before allocation and preserve enough error context to identify the profile, structure and byte offset.
+
+### File tools
+
+An analyzer should report occupied bytes by header, registry, directory and payload, so a user can reproduce a space claim. A validator should distinguish bounded structural checks from a full semantic traversal. Before publishing a conversion, establish whether the target preserves logical types, identities, schemas, nullability and opaque extensions. An optimizer should report the input distribution, chosen layout and measured size or access cost alongside the output. Evidence for a size improvement must include all required metadata.
+
+---
 
 # 5. Universal DDM Type System
+Develop a shared Type Registry for standard and custom DDM data types.
 
-DDM'nin standart ve özel veri tipleri için ortak bir Type Registry geliştir.
+A Type ID must identify the meaning of a data type independently of its physical size.
 
-Type ID'leri veri tipinin anlamını belirtmelidir, fiziksel boyutunu değil.
+## 5.1. Type ID groups
 
-## 5.1. Type ID grupları
-
-Daha önce belirlenen şu sınıflandırmayı koru:
+Preserve the following classification.
 
 ```text
 0x0*  Basic types
 0x1*  Dynamic / composite types
 0x2*  Additional dynamic types, if required
-Sonrası: Custom and extension types
+Remaining IDs: Custom and extension types
 ```
 
-Temel tip gruplarının ayrılması zorunludur.
+Keep the basic type groups separate.
 
-Kesin sayısal ID tahsisleri specification aşamasında doğrulanmalıdır.
+Confirm the precise numeric ID assignments when drafting the specification.
 
-Başlangıç için aşağıdaki tabloyu değerlendir:
+Consider the following initial assignments.
 
 | Type ID | Name | Description |
 |---|---|---|
-| 0x00 | NULL | Değersizlik |
+| 0x00 | NULL | Absence of a value |
 | 0x01 | BOOL | Boolean |
 | 0x02 | INT | Signed arbitrary-precision integer |
 | 0x03 | UINT | Unsigned arbitrary-precision integer |
@@ -37,39 +62,39 @@ Başlangıç için aşağıdaki tabloyu değerlendir:
 | 0x07 | DECIMAL | Exact decimal number |
 | 0x08 | TIMESTAMP | Temporal instant |
 | 0x09 | DURATION | Temporal duration |
-| 0x0A–0x0F | RESERVED | Gelecekteki temel tipler |
-| 0x10 | RECORD | Field ID tabanlı nesne |
-| 0x11 | LIST | Sıralı koleksiyon |
-| 0x12 | MAP | Key-value koleksiyonu |
-| 0x13 | SET | Benzersiz koleksiyon |
-| 0x14 | TUPLE | Pozisyonel bileşik veri |
+| 0x0A–0x0F | RESERVED | Future basic types |
+| 0x10 | RECORD | Object keyed by Field ID |
+| 0x11 | LIST | Ordered collection |
+| 0x12 | MAP | Key-value collection |
+| 0x13 | SET | Collection of unique elements |
+| 0x14 | TUPLE | Positional composite data |
 | 0x15 | REFERENCE | Object reference |
 | 0x16 | FUNCTION_REF | Function reference |
 | 0x17 | FUNCTION | Function definition |
 | 0x18 | TENSOR | Multidimensional data |
-| 0x19 | UNION | Alternatif tiplerden biri |
-| 0x1A | EXTENSION | Genişletilebilir veri tanımı |
+| 0x19 | UNION | One of several alternative types |
+| 0x1A | EXTENSION | Extensible data definition |
 
-Bu tablo bir başlangıç önerisidir.
+These assignments are an initial proposal.
 
-Her yeni tip için şu bilgiler belgelenmelidir:
+Document the following for each new type.
 
-- Mantıksal anlam.
-- Geçerli VALUE encoding'leri.
-- Minimum ve maksimum geçerli uzunluklar.
+- Logical meaning.
+- Valid VALUE encodings.
+- Minimum and maximum valid lengths.
 - Nullability.
 - Canonical representation.
-- Equality semantiği.
-- Ordering semantiği.
-- Hash semantiği.
-- Referans veya nested data içerip içermediği.
-- Farklı profillerle uyumluluğu.
+- Equality semantics.
+- Ordering semantics.
+- Hash semantics.
+- Whether it contains references or nested data.
+- Compatibility with each profile.
 
 ## 5.2. INT encoding
 
-INT için two's complement binary encoding değerlendirilmeli ve referans specification içerisinde kesin biçimde tanımlanmalıdır.
+Evaluate two's complement binary encoding for INT and define the chosen encoding precisely in the reference specification.
 
-Önerilen başlangıç byte order little-endian'dır.
+Little-endian is the proposed initial byte order.
 
 ```text
 Value       LENGTH       Binary
@@ -84,17 +109,17 @@ Value       LENGTH       Binary
 -256        2            00 FF
 ```
 
-Dinamik ve canonical encoding'de gereksiz sign-extension byte'ları kaldırılmalıdır.
+Dynamic and canonical encodings must remove redundant sign-extension bytes.
 
-Fixed-width encoding'de sign extension kullanılarak değer şemada belirlenen fiziksel genişliğe tamamlanmalıdır.
+A fixed-width encoding must sign-extend the value to the physical width specified by the schema.
 
-Signed integer karşılaştırması sıradan byte dizisi karşılaştırması üzerinden yapılmamalıdır.
+Signed integer comparison must account for numeric order. Ordinary byte sequence comparison is insufficient.
 
 ## 5.3. UINT encoding
 
-UINT unsigned binary integer olarak saklanmalıdır.
+Store UINT as an unsigned binary integer.
 
-Örnek:
+Examples
 
 ```text
 0       -> 00
@@ -103,25 +128,25 @@ UINT unsigned binary integer olarak saklanmalıdır.
 65536   -> 00 00 01
 ```
 
-18.446.744.073.709.551.616 değeri:
+The value 18,446,744,073,709,551,616 has this encoding.
 
 ```text
 00 00 00 00 00 00 00 00 01
 ```
 
-Bu değerin LENGTH bilgisi 9 byte'tır.
+Its LENGTH is 9 bytes.
 
-Canonical encoding'de gereksiz yüksek anlamlı sıfır byte'ları kaldırılmalıdır.
+Canonical encoding must remove redundant high-order zero bytes.
 
-Sıfır değerinin canonical temsili açıkça belirlenmelidir. Başlangıç için 1 byte `00` önerilir.
+Define the canonical representation of zero explicitly. The initial proposal is a single `00` byte.
 
-Negatif bir INT değerinin UINT'e dönüştürülmesi sessizce gerçekleştirilmemelidir.
+Converting a negative INT to UINT must never happen silently.
 
 ## 5.4. FLOAT encoding
 
-FLOAT için farklı fiziksel genişlikleri ayrı mantıksal Type ID'leri olarak tanımlama.
+Keep a single logical FLOAT Type ID across physical widths.
 
-Aşağıdaki gibi metadata kullan:
+Use metadata to express the width, as in these examples.
 
 ```text
 TYPE = FLOAT
@@ -129,7 +154,7 @@ ENCODING = IEEE754
 BYTE_LENGTH = 4
 ```
 
-veya:
+Another width uses the same type.
 
 ```text
 TYPE = FLOAT
@@ -137,34 +162,34 @@ ENCODING = IEEE754
 BYTE_LENGTH = 8
 ```
 
-FLOAT değerlerinin uzunluğu tek başına bütün floating-point semantiğini belirlemek için yeterli olmayabilir.
+The length of a FLOAT alone may be insufficient to determine all floating-point semantics.
 
-Şunları açıkça tanımla:
+Define each of the following explicitly.
 
-- Exponent ve mantissa düzeni.
-- IEEE 754 uyumluluğu.
+- Exponent and mantissa layout.
+- IEEE 754 conformance.
 - NaN.
 - Infinity.
 - Signed zero.
-- Subnormal değerler.
+- Subnormal values.
 - Precision.
 - Rounding policy.
 - Canonical NaN policy.
-- Alternatif yüksek hassasiyetli floating-point encoding'ler.
+- Alternative high-precision floating-point encodings.
 
-FLOAT'un dinamik genişlikli olması her işlemin otomatik ve kayıpsız hassasiyet artışıyla sonuçlanacağı anlamına gelmez. Arithmetic precision policy ayrıca tanımlanmalıdır.
+Dynamic FLOAT widths do not guarantee an automatic, lossless increase in precision at every operation. Define an arithmetic precision policy separately.
 
 ## 5.5. DECIMAL encoding
 
-DECIMAL, özellikle exact decimal arithmetic gereken sistemler için kullanılmalıdır.
+Use DECIMAL particularly in systems that require exact decimal arithmetic.
 
-Örnek mantıksal temsil:
+One possible logical representation is
 
 ```text
 VALUE = COEFFICIENT × 10^EXPONENT
 ```
 
-Örneğin:
+Example
 
 ```text
 12.345
@@ -172,9 +197,9 @@ COEFFICIENT = 12345
 EXPONENT = -3
 ```
 
-Coefficient ve exponent arbitrary-precision INT kullanabilmelidir.
+Both the coefficient and the exponent must support arbitrary-precision INT.
 
-Şunları belirle:
+Specify the following.
 
 - Scale.
 - Precision.
@@ -182,17 +207,17 @@ Coefficient ve exponent arbitrary-precision INT kullanabilmelidir.
 - Exact equality.
 - Representation-preserving equality.
 - Rounding mode.
-- Overflow ve kaynak sınırları.
+- Overflow and resource limits.
 
-DECIMAL ve FLOAT farklı mantıksal tiplerdir.
+DECIMAL and FLOAT are distinct logical types.
 
 ## 5.6. STRING encoding
 
-STRING için varsayılan metin encoding'i UTF-8 olarak değerlendirilmeli ve specification içerisinde belirlenmelidir.
+Evaluate UTF-8 as the default text encoding for STRING and establish the default in the specification.
 
-LENGTH Unicode karakter sayısını değil encoded byte sayısını belirtmelidir.
+LENGTH must count encoded bytes, independently of the number of Unicode characters.
 
-Örnekler:
+Examples
 
 ```text
 Ali       = 3 bytes
@@ -201,17 +226,17 @@ YoungLion = 9 bytes
 🦁        = 4 bytes
 ```
 
-STRING içerisinde `00` byte'ı bulunabilir. Null-terminated string mantığı genel DDM storage sisteminde kullanılmamalıdır.
+A STRING may contain a `00` byte. General DDM storage must support strings independently of null termination.
 
-Geçersiz UTF-8 verileri açıkça reddedilmeli veya specification'da tanımlanmış ayrı bir validation politikası kullanılmalıdır.
+Reject invalid UTF-8 explicitly or apply a separate validation policy defined in the specification.
 
-Unicode normalization otomatik ve sessiz bir veri değişimine neden olmamalıdır.
+Unicode normalization must never silently alter data.
 
-STRING equality ve collation kuralları veritabanı katmanında ayrıca tanımlanmalıdır.
+Define STRING equality and collation rules separately at the database layer.
 
-## 5.7. NULL, MISSING ve EMPTY
+## 5.7. NULL, MISSING, and EMPTY
 
-Aşağıdaki durumlar birbirinden farklı olmalıdır:
+The following states must remain distinct.
 
 ```text
 NULL
@@ -223,7 +248,7 @@ ZERO
 FALSE
 ```
 
-Örneğin:
+Example
 
 ```text
 NULL               -> TYPE NULL, LEN 0
@@ -231,18 +256,16 @@ Empty STRING       -> TYPE STRING, LEN 0
 UINT zero          -> TYPE UINT, LEN 1, VALUE 00
 ```
 
-Schema alanının mevcut olmaması ile mevcut olup NULL değer taşıması birbirinden ayrılmalıdır.
+Distinguish an absent schema field from a present field whose value is NULL.
 
-Gerekirse presence bitmap ve validity bitmap birlikte kullanılmalıdır.
+Use a presence bitmap and a validity bitmap together when necessary.
 
 ---
 
-
 # 6. Universal DDM File Header
+Every DDM file must begin with a common bootstrap header so that a reader can recognize the format without prior knowledge of the file.
 
-Her DDM dosyası, okuyucunun dosya hakkında önceden bilgi sahibi olmadan formatı tanıyabilmesine olanak veren ortak bir bootstrap header ile başlamalıdır.
-
-Header aşağıdaki bilgileri sağlamalıdır:
+The header must provide the following information.
 
 ```text
 Magic
@@ -264,15 +287,15 @@ Required feature information
 Optional extensions
 ```
 
-Her dosyada gereksiz bütün metadata alanlarını zorunlu tutma. Küçük dosyalar için minimal header, gelişmiş dosyalar için genişletilebilir header kullanılabilmelidir.
+Require only the metadata a given file needs. Small files should support a minimal header, and more complex files should support an extensible header.
 
 ## 6.1. Bootstrap header
 
-Decoder değişken genişlikli metadata'yı okumadan önce gerekli width bilgilerini öğrenebilmelidir.
+The decoder must know the necessary widths before reading variable-width metadata.
 
-Bu nedenle başlangıç header'ının belirli alanları sabit ve önceden tanımlanmış olmalıdır.
+Certain fields in the initial header must therefore have fixed, predefined layouts.
 
-Örnek başlangıç taslağı:
+An initial draft layout follows.
 
 ```text
 Offset  Size  Field
@@ -291,9 +314,9 @@ Offset  Size  Field
 14      2     Header length
 ```
 
-Toplam başlangıç boyutu: 16 byte.
+The initial header occupies 16 bytes in total.
 
-Örnek:
+Example
 
 ```text
 44 44 4D 00
@@ -305,23 +328,23 @@ Toplam başlangıç boyutu: 16 byte.
 10 00
 ```
 
-Bu yalnızca taslak bir bootstrap düzenidir. Nihai specification hazırlanırken aşağıdakiler değerlendirilmelidir:
+This bootstrap layout is a draft. Consider the following when preparing the final specification.
 
-- Genişletilmiş Profile ID desteği.
+- Support for extended Profile IDs.
 - Profile version.
-- Büyük header desteği.
+- Support for large headers.
 - Header checksum.
-- Required ve optional feature ayrımı.
-- Registry offsetleri.
-- Section directory offseti.
-- Metadata namespace'leri.
+- A distinction between required and optional features.
+- Registry offsets.
+- Section directory offset.
+- Metadata namespaces.
 - Header extension framing.
 
-16 byte ile sınırlı olmak zorunlu değildir. Ancak gereksiz header overhead'inden kaçın.
+Headers may exceed 16 bytes. Keep header overhead to the amount needed.
 
-## 6.2. Metadata width sistemi
+## 6.2. Metadata widths
 
-Aşağıdaki genişlikler birbirinden bağımsız olmalıdır:
+The following widths must be independent of one another.
 
 ```text
 ID_WIDTH
@@ -331,7 +354,7 @@ REF_WIDTH
 OFFSET_WIDTH
 ```
 
-Gerektiğinde aşağıdaki ilave width kategorileri tanımlanabilir:
+Define additional width categories as needed.
 
 ```text
 COUNT_WIDTH
@@ -343,11 +366,11 @@ TRANSACTION_ID_WIDTH
 SEQUENCE_WIDTH
 ```
 
-Ancak gereksiz şekilde her metadata kategorisine ayrı bir width ekleme. Ortak width kullanılması anlamlı ve güvenli ise aynı width kullanılabilir.
+Give a metadata category a separate width only when needed. Categories may share a width where appropriate and safe.
 
-Metadata genişlikleri 1, 2, 3, 4, 5, 6, 8 ve diğer geçerli byte uzunluklarına sahip olabilir.
+Metadata widths may be 1, 2, 3, 4, 5, 6, 8, or any other valid number of bytes.
 
-Örnek:
+Example
 
 ```text
 ID_WIDTH = 1
@@ -357,15 +380,15 @@ REF_WIDTH = 5
 OFFSET_WIDTH = 6
 ```
 
-TYPE_WIDTH ile VALUE'nun genişliği birbirine karıştırılmamalıdır.
+TYPE_WIDTH describes the width of the type identifier. The VALUE has its own width.
 
-LENGTH_WIDTH ile gerçek LENGTH de birbirinden bağımsız kavramlardır.
+LENGTH_WIDTH and the actual LENGTH are likewise independent.
 
 ## 6.3. Section-specific metadata
 
-ContainerDDM veya segment tabanlı DDM dosyalarında her section kendi metadata genişliklerine sahip olabilmelidir.
+In ContainerDDM and segment-based DDM files, each section must be able to specify its own metadata widths.
 
-Örnek:
+Example
 
 ```text
 Global Header
@@ -388,18 +411,16 @@ Section 03
     LENGTH_WIDTH = 6
 ```
 
-Section override, global header'ı geçersiz veya belirsiz hale getirmemelidir.
+Section overrides must preserve the validity and unambiguous meaning of the global header.
 
-Metadata inheritance kuralları açık olmalıdır.
+Define metadata inheritance rules explicitly.
 
 ---
 
-
 # 7. Registry System
+Create a registry system to avoid storing the same DDM metadata repeatedly.
 
-DDM içerisinde aynı metadata'nın sürekli tekrar edilmesini önlemek için registry sistemi oluştur.
-
-Aşağıdaki registry kategorilerini değerlendir:
+Consider the following registry categories.
 
 ```text
 Field Registry
@@ -415,15 +436,15 @@ Codec Registry
 Resource Registry
 ```
 
-Küçük ve basit dosyaların bütün registry'leri içermesi zorunlu olmamalıdır.
+Small, simple files need only a subset of the registries.
 
-Sadece kullanılan registry'ler bulunmalıdır.
+Include only the registries in use.
 
 ## 7.1. Field Registry
 
-Field Registry, field ID ile field name ve field type arasında ilişki kurar.
+The Field Registry associates a field ID with its name and type.
 
-Örnek:
+Example
 
 ```text
 ID  NAME        TYPE
@@ -435,7 +456,7 @@ ID  NAME        TYPE
 05  account     RECORD
 ```
 
-Field Registry ayrıca aşağıdaki opsiyonel metadata'yı taşıyabilmelidir:
+The Field Registry must also support the following optional metadata.
 
 ```text
 Nullable
@@ -451,27 +472,27 @@ Field aliases
 Version metadata
 ```
 
-Her field için bunların tamamı zorunlu tutulmamalıdır.
+Individual fields may omit metadata that does not apply to them.
 
-Field ID ile Field Type ilişkisinin tanımlı olduğu durumlarda body içerisinde TYPE bulunmamalıdır.
+When the Field Registry maps a field ID to a known type, omit TYPE from the body.
 
-Registry scope mekanizması oluştur:
+Define a registry scoping mechanism that supports the following.
 
-- Dosya genelindeki field registry.
+- A file-wide field registry.
 - Section-local registry.
 - Schema-local registry.
 - Nested record context.
-- Registry inheritance ve override.
+- Registry inheritance and overrides.
 
-Örneğin iki farklı record schema'sında ID 01 farklı field'ları ifade edebilir. Bu durum decoder tarafından context üzerinden çözülebilmelidir.
+For example, ID 01 can identify different fields in two record schemas. The decoder must resolve the ID from its context.
 
-Registry çakışmaları, geçersiz ID'ler ve duplicate field tanımları doğrulanmalıdır.
+Check for registry collisions, invalid IDs, and duplicate field definitions.
 
 ## 7.2. Type Registry
 
-Custom type'lar kendi mantıksal tanımlarına sahip olmalıdır.
+Custom types must have their own logical definitions.
 
-Örnek:
+Example
 
 ```text
 Custom type: Color
@@ -483,7 +504,7 @@ Fields:
     alpha UINT
 ```
 
-Fiziksel genişlik:
+The physical widths in this example are
 
 ```text
 red:   1 byte
@@ -492,9 +513,9 @@ blue:  1 byte
 alpha: 1 byte
 ```
 
-Color değerinin her bileşeni aynı standart UINT tipini kullanır.
+Each component of Color uses the same standard UINT type.
 
-Custom type için şunlar tanımlanabilmelidir:
+A custom type must support definitions for the following.
 
 - Stable type identity.
 - Type namespace.
@@ -508,15 +529,15 @@ Custom type için şunlar tanımlanabilmelidir:
 - Optional function references.
 - Optional dependency metadata.
 
-Custom type ID'lerinin fiziksel genişliği header tarafından desteklenmelidir.
+The header must support the physical widths of custom type IDs.
 
-Global built-in ID'ler ile dosya-local custom ID'lerin çakışması engellenmelidir.
+Prevent collisions between global built-in IDs and file-local custom IDs.
 
 ## 7.3. Schema Registry
 
-Schema Registry tekrar kullanılan record ve collection yapılarının tanımlanmasını sağlar.
+The Schema Registry defines reusable record and collection structures.
 
-Bir schema aşağıdaki bilgileri içerebilir:
+A schema may contain the following information.
 
 ```text
 SCHEMA_ID
@@ -535,15 +556,15 @@ For each field:
     CONSTRAINTS
 ```
 
-Eğer TYPE zaten Field Registry üzerinden kesin olarak biliniyorsa schema içerisinde tekrar saklanmasına gerek yoktur.
+The schema may omit TYPE when the Field Registry already determines it unambiguously.
 
-Mantıksal schema ile fiziksel layout schema birbirinden ayrılabilmelidir.
+Support separate schemas for the logical data and its physical layout.
 
-## 7.4. Object ve Reference Registry
+## 7.4. Object and Reference Registry
 
-Reference sistemi native memory pointer kullanmamalıdır.
+The reference system must work without native memory pointers.
 
-Referanslar aşağıdaki yöntemlerle çözülebilir:
+References may be resolved using any of the following.
 
 - Object ID.
 - Section ID + Object ID.
@@ -552,24 +573,22 @@ Referanslar aşağıdaki yöntemlerle çözülebilir:
 - Relative offset.
 - External resource identity.
 
-Fiziksel offset ve mantıksal Object ID aynı kavram değildir.
+A physical offset and a logical Object ID serve distinct purposes.
 
-Object relocation işlemi mantıksal referansların bozulmasına neden olmamalıdır.
+Logical references must remain valid when objects move.
 
-Dangling reference, invalid reference, duplicate object ID ve cyclic reference durumları ayrı ayrı yönetilmelidir.
+Handle dangling references, invalid references, duplicate object IDs, and cyclic references as distinct cases.
 
 ---
 
-
 # 8. StandardDDM root modes
+StandardDDM must support roots beyond key-value records.
 
-StandardDDM yalnızca key-value record köklerine sahip olmamalıdır.
-
-Daha önce belirlenen üç root mode desteklenmelidir.
+Support all three root modes described below.
 
 ## 8.1. Field root
 
-Root yalnızca field'lardan oluşur.
+The root consists entirely of fields.
 
 ```text
 ROOT_MODE = FIELD
@@ -582,11 +601,11 @@ BODY:
     ID | LENGTH | VALUE
 ```
 
-TYPE header'dan alınır.
+Read TYPE from the header.
 
 ## 8.2. List root
 
-Root doğrudan bir liste olabilir.
+The root may itself be a list.
 
 ```text
 ROOT_MODE = LIST
@@ -596,7 +615,7 @@ BODY:
     LIST_PAYLOAD
 ```
 
-Bir liste heterojen veya homojen olabilir.
+A list may be heterogeneous or homogeneous.
 
 Heterogeneous list:
 
@@ -629,11 +648,11 @@ VALUE
 VALUE
 ```
 
-Ortak descriptor içerisinde bulunan TYPE ve LENGTH tekrar edilmemelidir.
+Elements must omit any TYPE and LENGTH already supplied by the shared descriptor.
 
 ## 8.3. Mixed root
 
-Root hem field hem de liste içeriği taşıyabilmelidir.
+The root must be able to contain both fields and list content.
 
 ```text
 ROOT_MODE = MIXED
@@ -642,17 +661,17 @@ FIELD_SECTION
 LIST_SECTION
 ```
 
-Her bölüm kendi count, length ve gerekli descriptor bilgisine sahip olmalıdır.
+Each section must provide its own count, length, and required descriptor information.
 
-Field ve list item'ların hangi sırada geldiğinin anlamlı olduğu senaryolar için ayrı ordered mixed layout değerlendirilebilir.
+Consider a separate ordered mixed layout when the relative order of fields and list items is meaningful.
 
-Ancak ordered mixed layout kullanılıyorsa field ile list item'ın nasıl ayırt edileceği kesin olarak tanımlanmalıdır.
+An ordered mixed layout must define exactly how to distinguish a field from a list item.
 
-Decoder tahmin ederek parse yapmamalıdır.
+The decoder must be able to parse input unambiguously.
 
 ## 8.4. Nested containers
 
-DDM aşağıdaki gibi nested yapıları desteklemelidir:
+DDM must support nested structures such as the following.
 
 ```text
 RECORD
@@ -667,24 +686,22 @@ RECORD
             REFERENCE
 ```
 
-Her nested container kendi sınırlarına ve gerekli type context'ine sahip olmalıdır.
+Each nested container must define its boundaries and supply the required type context.
 
-Bir RECORD içindeki field'ın TYPE bilgisi registry'den alınabilir.
+A field in a RECORD may obtain its TYPE from the registry.
 
-Bir LIST içindeki elemanın TYPE bilgisi ortak element descriptor'dan veya heterojen item metadata'sından alınabilir.
+An element in a LIST may obtain its TYPE from a common element descriptor or from per-item metadata in a heterogeneous list.
 
-Bir MAP içerisinde key type ve value type ayrı ayrı homojen veya heterojen olabilir.
+Within a MAP, keys and values may each independently be homogeneous or heterogeneous in type.
 
-Bir TUPLE içerisinde her pozisyonun tipi schema tarafından belirlenebiliyorsa TYPE tekrarına gerek yoktur.
+A TUPLE may omit repeated TYPE information when the schema determines the type at each position.
 
 ---
 
+# 9. Complete StandardDDM binary example
+Consider the following binary example as a baseline test vector.
 
-# 9. StandardDDM tam binary örneği
-
-Aşağıdaki binary örneğini temel test vector'larından biri olarak değerlendir.
-
-Mantıksal veri:
+Logical data
 
 ```text
 name  = "Ali"
@@ -700,7 +717,7 @@ Registry:
 03 = scope, STRING
 ```
 
-Bu örnekte:
+This example uses the following settings.
 
 ```text
 ID_WIDTH = 1
@@ -711,7 +728,7 @@ OFFSET_WIDTH = 2
 BYTE_ORDER = LITTLE_ENDIAN
 ```
 
-Minimal registry entry düzeni:
+Minimal registry entry layout
 
 ```text
 FIELD_ID | TYPE_ID | NAME_LENGTH | NAME_BYTES
@@ -727,9 +744,9 @@ Registry binary:
 03 05 05 00 73 63 6F 70 65
 ```
 
-Registry count dahil boyut 26 byte'tır.
+The registry occupies 26 bytes including the entry count.
 
-Örnek 16 byte bootstrap header ile birlikte header boyutu:
+Including the example's 16-byte bootstrap header, the header size is
 
 ```text
 16 + 26 = 42 bytes
@@ -751,17 +768,17 @@ Body:
 03 04 00 72 65 61 64
 ```
 
-Body içerisinde hiçbir field için TYPE tekrar edilmemiştir.
+All fields omit TYPE in the body.
 
-Body boyutu 19 byte'tır.
+The body occupies 19 bytes.
 
-Toplam minimal örnek dosya boyutu:
+The complete minimal example file occupies
 
 ```text
 42 + 19 = 61 bytes
 ```
 
-Tam örnek:
+Complete example
 
 ```text
 44 44 4D 00 01 00 01 00
@@ -780,18 +797,16 @@ Tam örnek:
 03 04 00 72 65 61 64
 ```
 
-Bu örnek seçilen minimal header ve registry grameri için geçerlidir.
+This example applies to the selected minimal header and registry grammar.
 
-Nihai specification'da header framing değiştirilirse test vector'ları buna göre yeniden oluştur.
+Regenerate the test vectors if the final specification changes the header framing.
 
 ---
 
+# 10. List encodings in detail
+The logical LIST type must have a single Type ID.
 
-# 10. Liste encoding sisteminin detayları
-
-LIST mantıksal tipi tek bir Type ID'ye sahip olmalıdır.
-
-Aşağıdaki fiziksel liste düzenleri ayrı birer LIST Type ID'si oluşturmamalıdır:
+The following physical list layouts must all use that same LIST Type ID.
 
 ```text
 HETEROGENEOUS
@@ -802,11 +817,11 @@ HOMOGENEOUS_BLOCK_ADAPTIVE
 SCHEMA_RECORD_SEQUENCE
 ```
 
-Bunlar LIST layout veya encoding metadata'sıdır.
+These modes are LIST layout or encoding metadata.
 
 ## 10.1. Heterogeneous list
 
-Mantıksal veri:
+Logical data
 
 ```text
 [UINT(255), STRING("Ali"), INT(-129)]
@@ -820,13 +835,13 @@ Item payload:
 02 02 00 7F FF
 ```
 
-TYPE gerekli çünkü her item farklı bir tipe sahip olabilir.
+TYPE is necessary because each item may have a different type.
 
-Container descriptor item count ve heterogeneous mode bilgisini taşımalıdır.
+The container descriptor must supply the item count and indicate heterogeneous mode.
 
 ## 10.2. Homogeneous variable-width list
 
-Mantıksal veri:
+Logical data
 
 ```text
 [255, 256, 65536]
@@ -848,7 +863,7 @@ Payload:
 03 00 00 00 01
 ```
 
-TYPE eleman başına tekrarlanmaz.
+Elements omit TYPE because they share the same type.
 
 ## 10.3. Homogeneous fixed-width list
 
@@ -868,11 +883,11 @@ FF 00 00
 00 00 01
 ```
 
-Hiçbir item için TYPE veya LENGTH saklanmaz.
+Each item omits both TYPE and LENGTH.
 
 ## 10.4. Homogeneous offset list
 
-Mantıksal veri:
+Logical data
 
 ```text
 ["Ali", "YoungLion", "Çağ"]
@@ -903,21 +918,21 @@ Payload:
 C3 87 61 C4 9F
 ```
 
-Bir elemanın LENGTH değeri:
+Compute the LENGTH of an element as follows.
 
 ```text
 OFFSET[i + 1] - OFFSET[i]
 ```
 
-Offset tablosunun N+1 eleman içermesi gerekir.
+The offset table must contain N+1 entries.
 
-Empty STRING iki eşit offset ile temsil edilebilir.
+Two equal consecutive offsets can represent an empty STRING.
 
-NULL için ayrı validity bitmap gerekir.
+NULL requires a separate validity bitmap.
 
-## 10.5. MAP ve TUPLE optimizasyonları
+## 10.5. MAP and TUPLE optimizations
 
-MAP descriptor aşağıdakileri bağımsız belirleyebilmelidir:
+A MAP descriptor must be able to specify the following properties independently.
 
 ```text
 KEY_TYPE_MODE
@@ -929,9 +944,9 @@ COMMON_VALUE_TYPE
 VALUE_WIDTH_POLICY
 ```
 
-Örneğin bütün key'ler STRING, bütün VALUE'lar UINT ise TYPE tekrarına gerek yoktur.
+For example, if all keys are STRING and all values are UINT, TYPE can be omitted from individual entries.
 
-TUPLE için pozisyonların tipleri önceden belirlenebilir:
+The type at each TUPLE position can be predetermined.
 
 ```text
 Position 0: STRING
@@ -939,18 +954,16 @@ Position 1: UINT, WIDTH = 3
 Position 2: BOOL
 ```
 
-Bu durumda her eleman için TYPE saklanmaz.
+In this case, individual elements omit TYPE.
 
-SET için equality, hashing ve uniqueness kuralları specification tarafından tanımlanmalıdır.
+The specification must define equality, hashing, and uniqueness rules for SET.
 
 ---
 
-
 # 11. DDM Schema System
+The schema system must define data types and physical storage rules independently.
 
-Schema sistemi veri tipleri ile fiziksel saklama kurallarını birbirinden bağımsız tanımlamalıdır.
-
-Örnek schema:
+Example schema
 
 ```yaml
 schema_id: 1
@@ -982,22 +995,22 @@ fields:
     encoding: VARIABLE_WIDTH
 ```
 
-Schema sisteminde aşağıdaki özellikler bulunmalıdır:
+The schema system must support the following features.
 
 - Required fields.
 - Optional fields.
 - Nullable fields.
 - Default values.
 - Logical type constraints.
-- Minimum ve maximum values.
-- Minimum ve maximum encoded lengths.
+- Minimum and maximum values.
+- Minimum and maximum encoded lengths.
 - Fixed-width policy.
 - Variable-width policy.
 - Dynamic growth policy.
 - Custom constraints.
 - Nested schemas.
 - Union types.
-- Schema inheritance gerektiğinde.
+- Schema inheritance when needed.
 - Field aliases.
 - Field addition.
 - Field removal.
@@ -1008,13 +1021,13 @@ Schema sisteminde aşağıdaki özellikler bulunmalıdır:
 - Forward compatibility.
 - Physical layout migration.
 
-Field ID'leri schema migration sırasında mümkün olduğunca korunmalıdır.
+Preserve field IDs across schema migrations wherever possible.
 
-Silinen field ID'nin hemen başka bir mantıksal field için tekrar kullanılması tehlikelidir. ID reuse kuralları açıkça tanımlanmalıdır.
+Immediately reusing a deleted field's ID for a different logical field is hazardous. Define ID reuse rules explicitly.
 
-## 11.1. Logical schema ve physical schema
+## 11.1. Logical schema and physical schema
 
-Örneğin:
+Example
 
 ```text
 Logical:
@@ -1030,13 +1043,13 @@ Physical Layout Version 2:
     name OFFSET_TABLE
 ```
 
-Mantıksal schema aynı kalabilirken fiziksel layout değişebilir.
+The physical layout may evolve while the logical schema stays the same.
 
-Bu nedenle her fiziksel optimizasyon mantıksal schema version'ını değiştirmek zorunda olmamalıdır.
+A physical optimization must therefore be possible without incrementing the logical schema version.
 
 ## 11.2. Width overflow policy
 
-Aşağıdaki politikalar desteklenmelidir:
+Support the following policies.
 
 ```text
 STRICT
@@ -1048,27 +1061,25 @@ RELOCATE
 NEW_SEGMENT
 ```
 
-Bir değer mevcut genişliğe sığmadığında decoder veya writer bunu sessizce truncation ile çözmemelidir.
+When a value exceeds the current width, both decoder and writer must prevent silent truncation.
 
-Örneğin 3 byte UINT alanına 16.777.216 yazılması 4 byte gerektirir.
+For example, writing 16,777,216 to a 3-byte UINT field requires 4 bytes.
 
-Politikaya göre:
+The policy determines which action to take.
 
-- İşlem açık bir hata ile reddedilebilir.
-- Yeni physical schema oluşturulabilir.
-- Yeni block oluşturulabilir.
-- Record relocate edilebilir.
-- Overflow storage kullanılabilir.
-- İlgili alan variable-width encoding'e dönüştürülebilir.
+- Reject the operation with an explicit error.
+- Create a new physical schema.
+- Create a new block.
+- Relocate the record.
+- Use overflow storage.
+- Convert the field to a variable-width encoding.
 
-Eski kayıtlar kendi layout metadata'larıyla okunabilir kalmalıdır.
+Older records must remain readable using their own layout metadata.
 
 ---
 
-
 # 12. Variable-length data storage
-
-STRING, BYTES, dinamik INT, dinamik UINT, nested RECORD, LIST ve diğer değişken uzunluklu değerler için yeniden kullanılabilir encoding yöntemleri geliştir.
+Develop reusable encoding methods for STRING, BYTES, dynamic INT and UINT, nested RECORD, LIST, and other variable-length values.
 
 ## 12.1. Inline Length
 
@@ -1076,11 +1087,11 @@ STRING, BYTES, dinamik INT, dinamik UINT, nested RECORD, LIST ve diğer değişk
 LENGTH | VALUE
 ```
 
-TYPE daha önce belirlenmişse tekrar edilmez.
+Omit TYPE when the context already determines it.
 
-Avantaj: Basitlik.
+This layout is simple.
 
-Dezavantaj: Offset index olmadan random access için önceki kayıtları taramak gerekebilir.
+Without an offset index, random access may require scanning preceding records.
 
 ## 12.2. Offset Table
 
@@ -1093,9 +1104,9 @@ OFFSET[N]
 VALUE_PAYLOAD
 ```
 
-Her VALUE'nun uzunluğu iki offset arasındaki farktır.
+The length of a VALUE is the difference between its two bounding offsets.
 
-Offsetler monoton olmalı ve payload sınırlarını aşmamalıdır.
+Offsets must be nondecreasing and stay within the payload boundaries.
 
 ## 12.3. Width Table
 
@@ -1108,9 +1119,9 @@ WIDTH[N-1]
 VALUE_PAYLOAD
 ```
 
-Uzunluklar payload'dan ayrı tutulur.
+Store the lengths separately from the payload.
 
-Random access için prefix sum, checkpoint veya yardımcı offset index kullanılabilir.
+A prefix sum, checkpoint, or auxiliary offset index can support random access.
 
 ## 12.4. Fixed Capacity
 
@@ -1119,7 +1130,7 @@ ACTUAL_LENGTH
 RESERVED_CAPACITY_BYTES
 ```
 
-Örnek:
+Example
 
 ```text
 Capacity = 8
@@ -1133,11 +1144,11 @@ Binary:
 03 00 | 41 6C 69 00 00 00 00 00
 ```
 
-Padding ile gerçek veri karıştırılmamalıdır.
+Distinguish padding from actual data.
 
 ## 12.5. Dictionary Encoding
 
-Tekrar eden değerler dictionary içerisinde bir kez saklanmalıdır.
+Store each distinct repeated value only once in the dictionary.
 
 ```text
 00 -> admin
@@ -1151,26 +1162,26 @@ Payload:
 00 01 01 02 01 00 01 01
 ```
 
-Dictionary entry'nin kendi TYPE ve LENGTH bilgisi context üzerinden belirlenebilir.
+The context can determine the TYPE and LENGTH of a dictionary entry.
 
-Dictionary index width veri tipinin Type ID'si değildir.
+The dictionary index width is independent of the data's Type ID.
 
 ## 12.6. Overflow Reference
 
-Belirli kapasiteyi aşan VALUE'lar ayrı overflow block içerisinde saklanabilir.
+Values that exceed a given capacity may reside in a separate overflow block.
 
-Inline descriptor, VALUE'nun inline mı yoksa external block reference mı olduğunu açıkça belirtmelidir.
+The inline descriptor must explicitly distinguish an inline VALUE from a reference to an external block.
 
 ```text
 MODE_INLINE
 MODE_OVERFLOW_REF
 ```
 
-Overflow storage özellikle RowPageDDM, KeyValueDDM ve DDM DB için önemlidir.
+Overflow storage is especially important for RowPageDDM, KeyValueDDM, and DDM DB.
 
 ## 12.7. Chunked Value
 
-Büyük VALUE:
+A large VALUE can use the following structure.
 
 ```text
 TOTAL_LOGICAL_LENGTH
@@ -1179,58 +1190,56 @@ CHUNK_DIRECTORY
 CHUNK_PAYLOADS
 ```
 
-Her chunk bağımsız erişilebilir ve gerekirse bağımsız sıkıştırılabilir olmalıdır.
+Each chunk must allow independent access and, when required, independent compression.
 
 ## 12.8. Small Value Optimization
 
-Küçük VALUE'lar ayrı bir allocation veya external block yerine descriptor içerisinde saklanabilir.
+Small values may fit directly in a descriptor, avoiding a separate allocation or external block.
 
-Inline kapasitesi ve gerçek LENGTH açıkça belirtilmelidir.
+Specify the inline capacity and the actual LENGTH explicitly.
 
 ---
 
-
 # 13. DDM Encoding Registry
+Encoding IDs and Type IDs must remain distinct.
 
-Encoding ID ve Type ID kesinlikle birbirinden ayrılmalıdır.
+Evaluate the following methods and develop a reusable encoding library.
 
-Aşağıdaki encoding yöntemlerini değerlendir ve yeniden kullanılabilir bir encoding library oluştur:
-
-| Encoding | Amaç |
+| Encoding | Purpose |
 |---|---|
-| RAW | Temel binary temsil |
-| FIXED_WIDTH | Sabit element genişliği |
-| VARIABLE_WIDTH | Dinamik element genişliği |
-| INLINE_LENGTH | VALUE öncesinde LENGTH |
-| OFFSET_TABLE | Offset tablosu |
-| WIDTH_TABLE | Uzunluk tablosu |
-| DICTIONARY | Tekrar eden değerler |
+| RAW | Basic binary representation |
+| FIXED_WIDTH | Fixed element width |
+| VARIABLE_WIDTH | Dynamic element width |
+| INLINE_LENGTH | LENGTH immediately before the VALUE |
+| OFFSET_TABLE | Table of offsets |
+| WIDTH_TABLE | Table of lengths |
+| DICTIONARY | Repeated values |
 | RLE | Run-length encoding |
-| DELTA | Değer farkları |
-| DELTA_OF_DELTA | Farkların farkı |
-| BITPACK | Bit seviyesinde encoding |
-| BITMAP | Presence ve validity |
-| SPARSE | Seyrek veri |
-| PREFIX | Ortak prefix |
-| FRONT_CODING | Sıralı string optimizasyonu |
+| DELTA | Differences between values |
+| DELTA_OF_DELTA | Differences between successive differences |
+| BITPACK | Bit-level encoding |
+| BITMAP | Presence and validity |
+| SPARSE | Sparse data |
+| PREFIX | Shared prefix |
+| FRONT_CODING | Optimization for sorted strings |
 | ZIGZAG | Signed integer transformation |
-| VARINT | Değişken uzunluklu sayı encoding'i |
+| VARINT | Variable-length numeric encoding |
 | BLOCK_ADAPTIVE | Block-specific width |
-| FIXED_CAPACITY | Genişlemeye uygun slot |
+| FIXED_CAPACITY | Slot with room for growth |
 | OVERFLOW_REF | External value reference |
 | CHUNKED | Chunk-based storage |
 | SMALL_INLINE | Inline small value |
 | TILED | Tile-based storage |
 | FRAME_OF_REFERENCE | Common numeric base |
-| CANONICAL | Deterministik representation |
+| CANONICAL | Deterministic representation |
 
-Bazıları encoding, bazıları layout stratejisi, bazıları metadata ve transformation tekniğidir.
+These methods include encodings, layout strategies, metadata techniques, and transformations.
 
-Nihai registry tasarımında bunları doğru kategorilere ayır.
+Classify each method appropriately in the final registry.
 
-Encoding kombinasyonları desteklenebilir.
+Encodings may be combined.
 
-Örneğin:
+Example
 
 ```text
 UINT
@@ -1239,7 +1248,7 @@ UINT
     -> COMPRESSION
 ```
 
-veya:
+Another possible combination uses STRING.
 
 ```text
 STRING
@@ -1248,18 +1257,16 @@ STRING
     -> COMPRESSION
 ```
 
-Decode sırası kesin ve doğrulanabilir olmalıdır.
+The decoding order must be precise and verifiable.
 
-Global Encoding ID'leri ile profile-local encoding ID'leri çakışmamalıdır.
+Global Encoding IDs and profile-local encoding IDs must be free of collisions.
 
 ---
 
-
 # 15. StandardDDM
+StandardDDM is the general-purpose DDM architecture designed for maximum flexibility.
 
-StandardDDM genel amaçlı ve maksimum esnekliğe sahip DDM mimarisidir.
-
-Temel binary field düzeni:
+Its basic binary field layout follows.
 
 ```text
 HEADER:
@@ -1273,11 +1280,11 @@ BODY:
     ID | LENGTH | VALUE
 ```
 
-Field Registry tarafından TYPE belirleniyorsa body içerisinde TYPE saklanmamalıdır.
+Omit TYPE from the body if the Field Registry determines it.
 
-Field type dynamic veya union ise runtime type discriminator yalnızca gerekli olduğu durumda saklanabilir.
+For a dynamic or union field, store a runtime type discriminator only if necessary.
 
-Örneğin:
+Example
 
 ```text
 Field 01 = name, STRING
@@ -1291,11 +1298,11 @@ Field 02 = age, UINT
 02 01 00 14
 ```
 
-StandardDDM'de VALUE genişliği kayıt bazında değişebilir.
+The width of a VALUE in StandardDDM may vary by record.
 
-Yeni field tanımı gerektiğinde registry güncellenmeli veya registry extension segment oluşturulmalıdır.
+When a new field definition is needed, update the registry or create a registry extension segment.
 
-StandardDDM'nin aşağıdaki yetenekleri bulunmalıdır:
+StandardDDM must support the following.
 
 - Heterogeneous records.
 - Nested records.
@@ -1312,18 +1319,16 @@ StandardDDM'nin aşağıdaki yetenekleri bulunmalıdır:
 - Streaming decode.
 - Optional index.
 
-StandardDDM bütün mutation işlemlerinde in-place update garantisi vermek zorunda değildir.
+StandardDDM can support mutations without guaranteeing an in-place update for every operation.
 
-Dosya yeniden yazma, segment append veya relocation gibi seçenekler kullanılabilir.
+Options include rewriting the file, appending a segment, or relocating data.
 
 ---
 
-
 # 16. SchemaDDM
+SchemaDDM stores recurring data structures using a shared schema.
 
-SchemaDDM tekrar eden veri yapılarının ortak schema üzerinden saklanmasını sağlar.
-
-Örnek:
+Example
 
 ```text
 Schema 01:
@@ -1338,7 +1343,7 @@ Record:
 00 01 00 | 14 | 03 00 | 41 6C 69
 ```
 
-Anlamı:
+The record decodes to
 
 ```text
 Field 01 = 256
@@ -1346,13 +1351,13 @@ Field 02 = 20
 Field 03 = Ali
 ```
 
-Her record içerisinde Field ID ve TYPE tekrar edilmez.
+Individual records omit the Field ID and TYPE.
 
-Sabit alanların LENGTH bilgisi de schema'da bulunduğundan tekrar edilmez.
+Fixed fields also omit LENGTH because the schema supplies it.
 
-Değişken alanlar için INLINE_LENGTH, OFFSET_TABLE, FIXED_CAPACITY veya OVERFLOW_REF kullanılabilir.
+Variable fields may use INLINE_LENGTH, OFFSET_TABLE, FIXED_CAPACITY, or OVERFLOW_REF.
 
-SchemaDDM farklı record layout'larını destekleyebilmelidir:
+SchemaDDM must support different record layouts.
 
 - Fixed-width record.
 - Variable-width record.
@@ -1363,9 +1368,9 @@ SchemaDDM farklı record layout'larını destekleyebilmelidir:
 - Hybrid dynamic fields.
 - Versioned record.
 
-SchemaDDM'nin özellikle fixed prefix + variable tail düzenini değerlendir.
+In particular, evaluate a layout with a fixed prefix and a variable tail.
 
-Örnek:
+Example
 
 ```text
 RECORD HEADER
@@ -1374,16 +1379,14 @@ VARIABLE FIELD DIRECTORY
 VARIABLE DATA
 ```
 
-Sabit alanlar doğrudan offset üzerinden okunabilir.
+Readers can access fixed fields directly by offset.
 
-Değişken alanlar directory üzerinden erişilebilir.
+Readers can locate variable fields through the directory.
 
 ---
 
-
 # 17. PackedDDM
-
-PackedDDM maksimum binary yoğunluk ve minimum metadata tekrarını hedefler.
+PackedDDM aims to maximize binary density and minimize repeated metadata.
 
 ## 17.1. Fixed-width sequence
 
@@ -1402,7 +1405,7 @@ Payload:
 00 00 01
 ```
 
-Her elementin TYPE ve LENGTH bilgisi ortak descriptor'da bulunur.
+The shared descriptor supplies TYPE and LENGTH for every element.
 
 Random access:
 
@@ -1428,7 +1431,7 @@ Payload:
 
 ## 17.3. Block-adaptive sequence
 
-Bir koleksiyon birden fazla block'a ayrılır.
+Divide a collection into multiple blocks.
 
 ```text
 BLOCK 0:
@@ -1447,13 +1450,13 @@ BLOCK 2:
     COUNT = 1000
 ```
 
-TYPE bütün collection için ortak metadata'da tutulabiliyorsa block'larda yeniden saklanmamalıdır.
+If collection-wide metadata supplies TYPE, omit it from the individual blocks.
 
-Tek bir büyük VALUE bütün collection'ın fiziksel genişliğini artırmamalıdır.
+One large VALUE must never force the entire collection to adopt a wider representation.
 
 ## 17.4. FixedRecordArray
 
-Aynı fixed-width schema'ya sahip record'lar kesintisiz binary dizi olarak saklanabilmelidir.
+Records with the same fixed-width schema must be storable as one contiguous binary array.
 
 ```text
 RECORD_WIDTH = 12
@@ -1465,20 +1468,18 @@ RECORD_2
 ...
 ```
 
-Record içindeki field'lar schema offsets üzerinden erişilebilir.
+Schema offsets give access to the fields within a record.
 
-PackedDDM'nin SIMD, cache locality, sequential scanning ve memory mapping optimizasyonlarını araştır.
+Investigate PackedDDM optimizations for SIMD, cache locality, sequential scanning, and memory mapping.
 
-3 byte veya 5 byte gibi native olmayan genişliklerin güvenli decoding algoritmalarını geliştir.
+Develop safe decoding algorithms for non-native widths such as 3 or 5 bytes.
 
 ---
 
-
 # 26. ImmutableDDM
+ImmutableDDM must provide immutable data blocks and a snapshot architecture.
 
-ImmutableDDM değiştirilemez veri blokları ve snapshot mimarisi sağlamalıdır.
-
-Bir VALUE güncellendiğinde eski VALUE doğrudan değiştirilmez.
+Updating a VALUE leaves its previous value intact.
 
 ```text
 ROOT VERSION 1
@@ -1490,9 +1491,9 @@ ROOT VERSION 2
     REF B
 ```
 
-Değişmeyen block B ortak kullanılabilir.
+Both versions may share the unchanged block B.
 
-ImmutableDDM şu özellikleri destekleyebilir:
+ImmutableDDM may support:
 
 ```text
 COPY_ON_WRITE
@@ -1503,28 +1504,26 @@ DEDUPLICATION
 VERSIONED_ROOTS
 ```
 
-Canonical encoding özellikle önemlidir.
+Canonical encoding is particularly important here.
 
-Aynı mantıksal UINT değeri farklı fiziksel genişliklere sahip olabilir.
+The same logical UINT value may have different physical widths.
 
-Mantıksal content hash hesaplanıyorsa bunların aynı canonical representation'a normalize edilmesi gerekir.
+When calculating a logical content hash, normalize these encodings to the same canonical representation.
 
-Fiziksel byte hash ve mantıksal content hash birbirinden ayrılmalıdır.
+Distinguish the hash of the physical bytes from the logical content hash.
 
-Cryptographic hash algorithm ID ve digest length açıkça belirtilmelidir.
+Explicitly specify the cryptographic hash algorithm ID and the digest length.
 
-Hash tek başına digital signature veya authenticity sağlamaz.
+A hash alone provides neither a digital signature nor proof of authenticity.
 
-Garbage collection aktif snapshot ve referansları korumalıdır.
+Garbage collection must preserve active snapshots and references.
 
 ---
 
-
 # 27. DeltaDDM
+DeltaDDM must store only data that has changed.
 
-DeltaDDM yalnızca değişen verileri saklamalıdır.
-
-Örnek:
+Example:
 
 ```text
 BASE:
@@ -1550,9 +1549,9 @@ MERGE
 MOVE
 ```
 
-Field Registry TYPE bilgisini sağlıyorsa SET operation içerisinde TYPE tekrarlanmamalıdır.
+When the Field Registry provides TYPE, omit it from the SET operation.
 
-Örnek:
+Example:
 
 ```text
 01 02 02 00 00 01
@@ -1565,7 +1564,7 @@ Entry:
 OPERATION | FIELD_ID | LENGTH | VALUE
 ```
 
-DeltaDDM aşağıdaki durumları ayırt etmelidir:
+DeltaDDM must distinguish the following cases:
 
 ```text
 SET NULL
@@ -1574,31 +1573,29 @@ UNCHANGED
 SET EMPTY
 ```
 
-Patch uygulamasının base identity veya base hash ile doğrulanması gerekir.
+When applying a patch, verify the base identity or base hash.
 
-Yanlış base üzerine delta uygulanmamalıdır.
+Never apply a delta to the wrong base.
 
-Delta chain limits, snapshot generation, conflict detection ve atomic application geliştir.
+Implement delta chain limits, snapshot generation, conflict detection, and atomic patch application.
 
 ---
 
-
 # 28. LazyDDM
+Design LazyDDM to load data on demand.
 
-LazyDDM verinin ihtiyaç anında yüklenmesi için tasarlanmalıdır.
-
-Aşağıdaki kavramlar ayrılmalıdır:
+Distinguish the following concepts:
 
 ```text
 LAZY_STORAGE
 LAZY_COMPUTATION
 ```
 
-Lazy storage mevcut VALUE'nun diskten gerektiğinde okunmasıdır.
+Lazy storage reads an existing VALUE from disk when needed.
 
-Lazy computation bir VALUE'nun fonksiyon veya expression üzerinden gerektiğinde hesaplanmasıdır.
+Lazy computation evaluates a function or expression to produce a VALUE when needed.
 
-Örnek descriptor:
+Example descriptor:
 
 ```text
 FIELD_ID
@@ -1616,9 +1613,9 @@ COMPUTED_FUNCTION_REFERENCE
 CHUNKED_REFERENCE
 ```
 
-Field type registry'den biliniyorsa descriptor içerisinde tekrar TYPE saklanmamalıdır.
+When the registry provides the field type, omit TYPE from the descriptor.
 
-Lazy loading aşağıdaki profillere uygulanabilmelidir:
+The following profiles must support lazy loading:
 
 ```text
 StandardDDM
@@ -1630,22 +1627,20 @@ BlobDDM
 ContainerDDM
 ```
 
-LazyDDM dosya açıldığında bütün VALUE'ları RAM'e almak zorunda olmamalıdır.
+Opening a LazyDDM file must be possible without loading every VALUE into RAM.
 
-Memory budget, cache eviction, prefetch ve dependency-aware cache invalidation geliştir.
+Implement memory budgeting, cache eviction, prefetching, and dependency-aware cache invalidation.
 
-Computed field'lar açık izin olmadan çalıştırılmamalıdır.
+Executing computed fields requires explicit permission.
 
 ---
 
-
 # 29. MappedDDM
+MappedDDM represents binary layouts suitable for memory-mapped file access.
 
-MappedDDM memory-mapped dosya erişimine uygun binary düzenleri temsil eder.
+Never store native memory pointers in the file.
 
-Dosya içerisine native memory pointer kaydetme.
-
-Bunun yerine:
+Use the following fields instead:
 
 ```text
 RELATIVE_OFFSET
@@ -1653,9 +1648,7 @@ LENGTH
 ALIGNMENT
 ```
 
-kullan.
-
-Memory mapping aşağıdaki fiziksel layout'larla uyumlu olmalıdır:
+Memory mapping must be compatible with the following physical layouts:
 
 - Fixed-width sequences.
 - FixedRecordArray.
@@ -1665,14 +1658,14 @@ Memory mapping aşağıdaki fiziksel layout'larla uyumlu olmalıdır:
 - Immutable objects.
 - Read-only pages.
 
-3 byte genişliğindeki integer gibi non-native genişlikler doğrudan native integer pointer'a cast edilmemelidir.
+Never cast non-native widths, such as a three-byte integer, directly to a native integer pointer.
 
-Zero-copy byte access ile zero-copy native typed access aynı şey değildir.
+Distinguish zero-copy byte access from zero-copy native typed access.
 
-Aşağıdakileri tanımla:
+Define:
 
 - Mapping lifetime.
-- Read-only ve writable mapping.
+- Read-only and writable mappings.
 - File truncation behavior.
 - Page alignment.
 - Endianness conversion.
@@ -1682,18 +1675,16 @@ Aşağıdakileri tanımla:
 - Platform abstraction.
 - Buffer ownership.
 
-Compression veya encryption kullanılan block'larda doğrudan typed access mümkün olmayabilir.
+Direct typed access may be unavailable for compressed or encrypted blocks.
 
-Memory mapping bir access policy olarak başka DDM profilleriyle de birleştirilebilmelidir.
+It must be possible to combine memory mapping as an access policy with other DDM profiles.
 
 ---
 
-
 # 30. BlobDDM
+Optimize BlobDDM for large BYTES, STRING, or encoded resource payloads.
 
-BlobDDM büyük BYTES, STRING veya encoded resource payload'ları için optimize edilmelidir.
-
-Mimari:
+Architecture:
 
 ```text
 BLOB_DESCRIPTOR
@@ -1712,7 +1703,7 @@ CODEC
 CONTENT_METADATA
 ```
 
-8 byte'lık blob örneği:
+Example of an eight-byte blob:
 
 ```text
 DE AD BE EF AA BB CC DD
@@ -1734,7 +1725,7 @@ EF AA BB
 CC DD
 ```
 
-Her chunk:
+Each chunk may carry:
 
 ```text
 OFFSET
@@ -1744,11 +1735,9 @@ OPTIONAL_CHECKSUM
 CODEC_REFERENCE
 ```
 
-taşıyabilir.
+Distinguish the stored length from the logical length.
 
-Stored length ile logical length birbirinden ayrılmalıdır.
-
-BlobDDM:
+Evaluate the following features for BlobDDM:
 
 - Streaming read.
 - Streaming write.
@@ -1761,14 +1750,10 @@ BlobDDM:
 - External resource reference.
 - Large file support.
 
-özelliklerini değerlendirmelidir.
-
 ---
 
-
 # 34. ContainerDDM
-
-ContainerDDM bütün DDM mimarilerini bir dosya içerisinde birleştirmelidir.
+ContainerDDM must combine all DDM architectures within a single file.
 
 ```text
 UNIVERSAL HEADER
@@ -1785,7 +1770,7 @@ SECTION 07 -> GraphDDM
 SECTION 08 -> JournalDDM
 ```
 
-Section descriptor aşağıdaki bilgileri içerebilir:
+A section descriptor may include:
 
 ```text
 SECTION_ID
@@ -1802,9 +1787,9 @@ REGISTRY_REFERENCE
 CHECKSUM
 ```
 
-Küçük section'lar için minimal descriptor kullanılabilmelidir.
+Small sections must be able to use a minimal descriptor.
 
-Basitleştirilmiş iki section örneği:
+Simplified example with two sections:
 
 ```text
 SECTION_COUNT:
@@ -1822,7 +1807,7 @@ Section 01 StandardDDM payload:
 01 01 00 14
 ```
 
-Boyut 6 byte. Field 01'in UINT olduğu registry'den bilinmektedir.
+The payload occupies 6 bytes. The registry identifies field 01 as UINT.
 
 Section 02 PackedDDM payload:
 
@@ -1833,17 +1818,17 @@ Section 02 PackedDDM payload:
 01 02 03
 ```
 
-Boyut 8 byte.
+The payload occupies 8 bytes.
 
-Directory offsetleri container payload başlangıcına göredir.
+Directory offsets are relative to the start of the container payload.
 
-Container payload toplam boyutu:
+Total size of the container payload:
 
 ```text
 2 + 12 + 6 + 8 = 28 bytes
 ```
 
-ContainerDDM aşağıdaki özellikleri desteklemelidir:
+ContainerDDM must support:
 
 - Independent section access.
 - Section-local width configuration.
@@ -1855,26 +1840,24 @@ ContainerDDM aşağıdaki özellikleri desteklemelidir:
 - Section compression.
 - Section encryption.
 - Section checksum.
-- Nested containers, güvenli sınırlar dahilinde.
+- Nested containers within safe limits.
 - Unknown optional section skipping.
 - Required section validation.
 - Lazy access.
 - Streaming.
-- Footer directory veya front directory seçenekleri.
+- Directory placement at the front or in the footer.
 - Crash-safe root publication.
 
-Cross-section references, section relocation sonrasında bozulmamalıdır.
+Cross-section references must remain valid after section relocation.
 
 ---
 
-
-# 36. Metadata ve VALUE overflow yönetimi
-
-DDM içerisinde iki farklı büyüme problemi bulunur.
+# 36. Managing metadata and VALUE overflow
+DDM has two distinct growth problems.
 
 ## 36.1. VALUE width overflow
 
-Örneğin:
+Example:
 
 ```text
 UINT WIDTH = 1
@@ -1886,20 +1869,20 @@ REQUIRED WIDTH = 2
 VALUE = 256
 ```
 
-Çözüm profile ve width policy'ye göre belirlenmelidir.
+The profile and width policy must determine how to handle the overflow.
 
 ## 36.2. Metadata width overflow
 
-Örneğin:
+Example:
 
 ```text
 LENGTH_WIDTH = 1
 Maximum representable length = 255
 ```
 
-256 byte STRING saklamak istendiğinde LENGTH_WIDTH yetersiz kalır.
+A one-byte LENGTH_WIDTH cannot represent the length of a 256-byte STRING.
 
-Bu durumda:
+In this case, consider:
 
 - Header migration.
 - Section-specific width override.
@@ -1907,15 +1890,13 @@ Bu durumda:
 - Chunking.
 - Explicit alternative metadata encoding.
 
-değerlendirilmelidir.
+Never silently change the width in the global header.
 
-Global header'daki width değerinin sessizce değiştirilmesi yasaktır.
-
-Mevcut binary veriler eski width ile parse edilmeye devam edebilmelidir.
+Existing binary data must remain readable using its original width.
 
 ## 36.3. Arithmetic safety
 
-Decoder içerisinde aşağıdaki unsafe yaklaşımı kullanma:
+Avoid the following unsafe check in the decoder:
 
 ```cpp
 if (offset + length > file_size) {
@@ -1923,7 +1904,7 @@ if (offset + length > file_size) {
 }
 ```
 
-Bunun yerine host tip dönüşümleri doğrulandıktan sonra subtraction-based bounds checking veya checked arithmetic kullan.
+After verifying host type conversions, use subtraction-based bounds checks or checked arithmetic instead.
 
 ```cpp
 if (offset > file_size ||
@@ -1932,7 +1913,7 @@ if (offset > file_size ||
 }
 ```
 
-Aşağıdaki bütün işlemler kontrol edilmelidir:
+Check all of the following operations:
 
 ```text
 OFFSET + LENGTH
@@ -1944,18 +1925,16 @@ ALLOCATION SIZE
 DECOMPRESSION SIZE
 ```
 
-Format arbitrary-precision değerleri destekleyebilir. Ancak decoder sınırsız RAM tahsis etmek zorunda değildir.
+The format may support arbitrary-precision values without requiring a decoder to allocate unlimited RAM.
 
-Resource limit ve format capacity ayrı kavramlar olmalıdır.
+Treat resource limits and format capacity as separate concepts.
 
 ---
 
+# 39. DDM Compression, Encryption, and Integrity
+Compression, encryption, and integrity operations must be independent of the logical Type ID.
 
-# 39. DDM Compression, Encryption ve Integrity
-
-Compression, encryption ve integrity işlemleri mantıksal Type ID'den bağımsız olmalıdır.
-
-Örnek:
+Example:
 
 ```text
 TYPE = STRING
@@ -1964,9 +1943,9 @@ COMPRESSION = ZSTD
 ENCRYPTION = NONE
 ```
 
-Codec registry oluştur.
+Create a codec registry.
 
-Compression için uygun algoritmaları değerlendir:
+Evaluate suitable compression algorithms:
 
 ```text
 NONE
@@ -1975,11 +1954,11 @@ ZSTD
 DEFLATE
 ```
 
-Bunların tamamı zorunlu runtime dependency olmak zorunda değildir.
+These algorithms need not all be mandatory runtime dependencies.
 
-Basit DDM Core sıkıştırma olmadan çalışabilmelidir.
+The basic DDM Core must work without compression.
 
-Her compressed block:
+Each compressed block must carry:
 
 ```text
 STORED_LENGTH
@@ -1988,17 +1967,15 @@ COMPRESSION_CODEC
 CODEC_PARAMETERS
 ```
 
-taşımalıdır.
+Encrypted blocks must use authenticated encryption.
 
-Encrypted block'lar authenticated encryption kullanmalıdır.
+Key management must have security policies independent of the file format.
 
-Key management dosya formatından bağımsız güvenlik politikalarına sahip olmalıdır.
+Ensure nonce uniqueness and verify authentication tags.
 
-Nonce uniqueness ve authentication tag doğrulaması sağlanmalıdır.
+Distinguish checksums from cryptographic authentication.
 
-Checksum ile cryptographic authentication birbirine karıştırılmamalıdır.
-
-Desteklenebilecek integrity yöntemleri:
+Possible integrity mechanisms include:
 
 ```text
 CRC32C
@@ -2008,16 +1985,14 @@ Digital signature
 Merkle root
 ```
 
-Checksum yalnızca bozulma tespitinde kullanılabilir; saldırgana karşı authentication garantisi vermez.
+A checksum can detect corruption. It cannot guarantee authenticity against an attacker.
 
 ---
 
-
 # 40. Canonical Encoding
+DDM must be able to map the same logical VALUE to a deterministic representation.
 
-DDM aynı mantıksal VALUE'nun deterministik bir representation'a dönüştürülmesini sağlayabilmelidir.
-
-Canonical encoding aşağıdaki alanlarda kullanılır:
+Canonical encoding is used for:
 
 ```text
 Content hash
@@ -2028,11 +2003,11 @@ Deterministic serialization
 Cross-platform equality
 ```
 
-Canonical kurallar:
+Canonical rules:
 
 - Minimal integer representation.
 - Signed integer sign-extension policy.
-- Deterministic field order, order-insensitive record'larda.
+- Deterministic field order in order-insensitive records.
 - Map key ordering.
 - Set element ordering.
 - NaN canonicalization policy.
@@ -2042,20 +2017,18 @@ Canonical kurallar:
 - Registry identity.
 - Custom type identity.
 
-Referans içeren cyclic graph'ların canonical hashing işlemi ayrı tasarım gerektirir.
+Canonical hashing of cyclic graphs containing references requires a separate design.
 
-Bütün graph'ların sıradan recursive hash ile güvenli şekilde hash'lenebileceğini varsayma.
+Do not assume an ordinary recursive hash can safely hash every graph.
 
-Canonical logical hash ile physical binary hash ayrı tutulmalıdır.
+Keep the canonical logical hash separate from the physical binary hash.
 
 ---
 
-
 # 41. DDM Optimizer
+The DDM Optimizer must be able to choose the profile, encoding, and physical width appropriate to the data's intended use.
 
-DDM Optimizer verinin kullanım amacına göre uygun profile, encoding ve fiziksel width seçebilmelidir.
-
-Analiz edilen özellikler:
+Properties to analyze:
 
 ```text
 Dataset size
@@ -2090,9 +2063,9 @@ FAST_SEQUENTIAL_SCAN
 BALANCED
 ```
 
-Optimizer her zaman aynı profili önermemelidir.
+The optimizer must vary its profile recommendations according to the data.
 
-Örneğin:
+Example:
 
 ```text
 Repeated structured records:
@@ -2114,9 +2087,9 @@ Large binary payload:
     BlobDDM
 ```
 
-Optimizer'ın seçimi deterministic seçenekle tekrarlanabilir olmalıdır.
+A deterministic option must make the optimizer's choice reproducible.
 
-Optimizer raporu:
+The optimizer report must include:
 
 ```text
 Selected profile
@@ -2128,20 +2101,16 @@ Compatibility restrictions
 Conversion warnings
 ```
 
-içermelidir.
+The optimizer must avoid lossy conversions by default.
 
-Optimizer veri kaybına neden olan bir dönüşümü varsayılan olarak yapmamalıdır.
-
-Bir profile dönüşümü mümkün değilse açık hata veya kullanıcı tarafından seçilen explicit lossy conversion kullanılmalıdır.
+If a conversion to a profile is impossible, return an explicit error or use a lossy conversion explicitly selected by the user.
 
 ---
 
+# 42. DDM Analyzer, Validator, and Converter
+Develop independent tools for DDM.
 
-# 42. DDM Analyzer, Validator ve Converter
-
-DDM için bağımsız araçlar geliştir.
-
-Analyzer aşağıdaki bilgileri gösterebilmelidir:
+The analyzer must be able to display:
 
 ```text
 File header
@@ -2160,7 +2129,7 @@ Schema distribution
 Reference graph
 ```
 
-Validator:
+The validator must perform the following checks:
 
 ```text
 Magic validation
@@ -2179,9 +2148,7 @@ Encoding validation
 Resource limits
 ```
 
-gerçekleştirmelidir.
-
-Converter aşağıdaki dönüşümleri değerlendirmelidir:
+The converter must consider the following conversions:
 
 ```text
 Standard -> Schema
@@ -2194,18 +2161,16 @@ Graph -> Reference-preserving standard representation
 Container -> Individual sections
 ```
 
-Her dönüşüm her veri seti için mümkün olmayabilir.
+Each conversion may apply to only a subset of datasets.
 
-Dönüşüm işlemleri logical type preservation, references, NULL/MISSING, collection ordering ve custom types açısından doğrulanmalıdır.
+Validate conversions for logical type preservation, references, NULL/MISSING, collection ordering, and custom types.
 
 ---
 
+# 60. Security and safe binary parsing
+The DDM parser must be able to open untrusted files.
 
-# 60. Security ve güvenli binary parsing
-
-DDM parser güvenilmeyen dosyaları açabilmelidir.
-
-Aşağıdaki risklere karşı koruma geliştir:
+Provide safeguards against the following risks.
 
 ```text
 Integer overflow
@@ -2230,11 +2195,11 @@ Malformed bytecode
 Untrusted function execution
 ```
 
-Her parser allocation öncesinde length ve resource limits kontrolü yapmalıdır.
+Every parser must check lengths and resource limits before allocating memory.
 
-Bir reference graph'ın döngü içermesi tek başına geçersiz değildir. Ancak traversal ve materialization algoritmaları döngüleri güvenli yönetmelidir.
+Cycles are valid in a reference graph. Traversal and materialization algorithms must handle them safely.
 
-Varsayılan limits:
+The following default limits must be configurable.
 
 ```text
 Maximum file size
@@ -2248,18 +2213,14 @@ Maximum runtime instructions
 Maximum function recursion
 ```
 
-konfigüre edilebilir olmalıdır.
-
-Limit aşıldığında açık ve yapılandırılmış error döndürülmelidir.
+Return a clear, structured error when a limit is exceeded.
 
 ---
 
-
 # 61. Error model
+DDM must use a structured error system.
 
-DDM yapılandırılmış bir hata sistemi kullanmalıdır.
-
-Örnek kategoriler:
+Example categories
 
 ```text
 INVALID_MAGIC
@@ -2283,7 +2244,7 @@ TRANSACTION_CONFLICT
 DATABASE_CORRUPTION
 ```
 
-Error metadata mümkün olduğunda şunları içermelidir:
+Where possible, error metadata must include the following information.
 
 ```text
 Error code
@@ -2296,18 +2257,16 @@ Actual value
 Context
 ```
 
-Malformed data nedeniyle undefined behavior oluşmamalıdır.
+Malformed data must never cause undefined behavior.
 
-Parser hataları, recoverable database hataları ve fatal corruption hataları ayrılmalıdır.
+Distinguish parser errors, recoverable database errors, and fatal corruption errors.
 
 ---
 
+# 65. CLI tools
+Create a standalone CLI for inspecting DDM files.
 
-# 65. CLI araçları
-
-DDM dosyalarının incelenebilmesi için bağımsız CLI oluştur.
-
-Örnek komutlar:
+Example commands
 
 ```bash
 ddm inspect file.ddm
@@ -2331,7 +2290,7 @@ ddm extract container.ddm --section 03
 ddm benchmark
 ```
 
-Database CLI:
+Database CLI
 
 ```bash
 ddmdb create database.ddmdb
@@ -2347,8 +2306,8 @@ ddmdb recover database.ddmdb
 ddmdb backup database.ddmdb backup.ddm
 ```
 
-CLI komutları öneridir.
+These commands are proposals.
 
-CLI stable exit codes, machine-readable output ve verbose diagnostic mode desteklemelidir.
+The CLI must support stable exit codes, machine-readable output, and a verbose diagnostic mode.
 
 ---

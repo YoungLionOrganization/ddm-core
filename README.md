@@ -1,26 +1,22 @@
-# ddm-core
+# DDM reference core
 
-C++ referans okuyucu ve yazıcı, registry, encoding, dosya depolama ve CLI araçlarının sahibidir.
+This repository owns the C++ reader and writer, type and registry handling, physical encodings, storage access and file tools. The common data model and wire rules are maintained in [ddm-spec](https://github.com/YoungLionOrganization/ddm-spec).
 
-İlk teslim belgelemedir. Uygulama ve test sonuçları henüz yayımlanmadı.
+The first reader release must support StandardDDM, SchemaDDM and PackedDDM, including every physical layout listed for them in the brief. The implementation proceeds in smaller testable increments. A working integer primitive is one such increment. A complete reader also needs bootstrap framing, registry interpretation, nested bounds, profile dispatch and conformance evidence.
 
-- [Repo hedefleri ve kabul ölçütleri](ROADMAP.md)
-- [Teknik dayanaklar](DESIGN.md)
-- [Çalışma kuralları](AGENTS.md)
-- [Program yol haritası](https://github.com/YoungLionOrganization/ddm-spec/blob/main/ROADMAP-PROGRAM.md)
+| Document | Purpose |
+|---|---|
+| [Component design](DESIGN.md) | Wire examples, decoding contracts and storage boundaries |
+| [Core roadmap](ROADMAP.md) | Delivery sequence, dependencies and acceptance cases |
+| [Contribution rules](AGENTS.md) | Change control and evidence required for a format change |
+| [Program roadmap](https://github.com/YoungLionOrganization/ddm-spec/blob/main/ROADMAP-PROGRAM.md) | Coordination with the database, runtime and conformance projects |
 
-## C++20 binary katmanı
+## Current implementation
 
-C++20 derleyicisi ve Make ile yerel testleri çalıştırın.
+The first C++20 implementation is available on [feat/binary-primitives](https://github.com/YoungLionOrganization/ddm-core/tree/feat/binary-primitives). On that branch, run the following command with Make and a C++20 compiler.
 
 ```sh
 make test
 ```
 
-`ddm/binary.hpp` bellek içindeki bir tampon üzerinde sınır kontrollü
-okuma ve yazma sağlar. Ham byte dilimleri ve 1–8 byte little-endian
-unsigned değerler desteklenir. Hata durumunda cursor ve çıktı korunur.
-Okuyucunun döndürdüğü dilim girdi tamponunu ödünç alır.
-
-İlk uygulama adımı binary primitive’leri kapsar. DDM dosya header’ı,
-arbitrary-precision INT/UINT ve profil okuyucuları yol haritasındadır.
+The API in `ddm/binary.hpp` reads and writes bounded memory buffers, including little-endian unsigned values of one through eight bytes. Failed operations preserve cursor position and output. Borrowed read views require the original input buffer to stay alive. Arbitrary-precision payloads, complete file headers and profile readers are subsequent milestones.
