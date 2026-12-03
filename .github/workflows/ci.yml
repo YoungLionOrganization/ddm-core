@@ -48,3 +48,18 @@ jobs:
           cmake --build build --config Release
           ctest --test-dir build -C Release --output-on-failure
           python scripts/release.py check
+  providers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install optional codec libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libzstd-dev libssl-dev
+      - name: Build and test optional providers
+        run: |
+          cmake -S . -B build -DDDM_WITH_ZSTD=ON -DDDM_WITH_OPENSSL=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure

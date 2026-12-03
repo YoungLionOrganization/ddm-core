@@ -3,7 +3,7 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
 .PHONY: test
-test:
+test: test-transforms
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -28,3 +28,10 @@ fuzz-smoke:
 	python3 -c 'import sys; from pathlib import Path; Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("tests/fixtures/standard-field.hex").read_text()))' "$$scratch/corpus/standard"; \
 	$(CXX) $(CPPFLAGS) -std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Iinclude src/binary.cpp src/document.cpp tests/fuzz_document.cpp $(LDFLAGS) -o "$$scratch/fuzz"; \
 	"$$scratch/fuzz" -runs=2000 -max_len=4096 -print_final_stats=1 "$$scratch/corpus"
+
+
+.PHONY: test-transforms
+test-transforms:
+	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/transform.cpp tests/transform.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
+	"$$executable"

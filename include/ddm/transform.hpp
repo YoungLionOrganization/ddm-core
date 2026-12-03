@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <variant>
+#include <vector>
+
+namespace ddm {
+
+enum class TransformError {
+    provider_unavailable,
+    resource_limit,
+    invalid_input,
+    authentication_failed,
+    provider_failure,
+};
+
+template<class T>
+using TransformResult = std::variant<T, TransformError>;
+
+[[nodiscard]] std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept;
+[[nodiscard]] bool zstd_available() noexcept;
+[[nodiscard]] bool aes_gcm_available() noexcept;
+
+[[nodiscard]] TransformResult<std::vector<std::byte>> compress_zstd(
+    std::span<const std::byte> input, std::size_t max_output_bytes);
+
+[[nodiscard]] TransformResult<std::vector<std::byte>> decompress_zstd(
+    std::span<const std::byte> input, std::size_t expected_bytes, std::size_t max_output_bytes);
+
+using Aes256Key = std::array<std::byte, 32>;
+
+struct AesGcmBlock {
+    std::array<std::byte, 12> nonce;
+    std::array<std::byte, 16> tag;
+    std::vector<std::byte> ciphertext;
+};
+
+// Nonces come from the provider's cryptographic RNG. Callers own key
+// management, AAD selection and per-key usage limits.
+[[nodiscard]] TransformResult<AesGcmBlock> encrypt_aes256_gcm(
+    std::span<const std::byte> plaintext, const Aes256Key& key,
+    std::span<const std::byte> aad, std::size_t max_output_bytes);
+
+[[nodiscard]] TransformResult<std::vector<std::byte>> decrypt_aes256_gcm(
+    const AesGcmBlock& block, const Aes256Key& key,
+    std::span<const std::byte> aad, std::size_t max_output_bytes);
+
+}  // namespace ddm

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "ddm/transform.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <memory>
+
+#ifdef DDM_WITH_ZSTD
+#include <zstd.h>
+#include <zstd_errors.h>
+#endif
+
+#ifdef DDM_WITH_OPENSSL
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#endif
+
+namespace ddm {
+
+std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept {
+    std::uint32_t result = 0xffffffffu;
+    for (const auto value : bytes) {
+        result ^= std::to_integer<std::uint32_t>(value);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            result = (result >> 1) ^ ((result & 1u) ? 0x82f63b78u : 0u);
+        }
+    }
+    return ~result;
+}
+
+bool zstd_available() noexcept {
+#ifdef DDM_WITH_ZSTD
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool aes_gcm_available() noexcept {
+#ifdef DDM_WITH_OPENSSL
+    return true;
+#else
+    return false;
+#endif
+}
+
+TransformResult<std::vector<std::byte>> compress_zstd(
+    [[maybe_unused]] std::span<const std::byte> input, [[maybe_unused]] std::size_t max_output_bytes) {
+#ifdef DDM_WITH_ZSTD
+    const auto bound = ZSTD_compressBound(input.size());
+    if (bound == 0 || max_output_bytes == 0) {
+        return TransformError::resource_limit;
+    }
+    std::vector<std::byte> output;
+    output.resize(std::min({bound, max_output_bytes, output.max_size()}));
+    const auto written = ZSTD_compress(output.data(), output.size(), input.data(), input.size(), 3);
+    if (ZSTD_isError(written)) {
+        return ZSTD_getErrorCode(written) == ZSTD_error_dstSize_tooSmall
+            ? TransformError::resource_limit : TransformError::provider_failure;
+    }
+    output.resize(written);
+    return output;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+TransformResult<std::vector<std::byte>> decompress_zstd(
+    [[maybe_unused]] std::span<const std::byte> input, [[maybe_unused]] std::size_t expected_bytes,
+    [[maybe_unused]] std::size_t max_output_bytes) {
+#ifdef DDM_WITH_ZSTD
+    std::vector<std::byte> output;
+    if (expected_bytes > max_output_bytes || expected_bytes > output.max_size()) {
+        return TransformError::resource_limit;
+    }
+    if (input.size() < 4 || input[0] != std::byte{0x28} || input[1] != std::byte{0xb5} ||
+        input[2] != std::byte{0x2f} || input[3] != std::byte{0xfd}) {
+        return TransformError::invalid_input;
+    }
+    const auto frame = ZSTD_findFrameCompressedSize(input.data(), input.size());
+    if (ZSTD_isError(frame) || frame != input.size()) {
+        return TransformError::invalid_input;
+    }
+    const auto size = ZSTD_getFrameContentSize(input.data(), input.size());
+    if (size == ZSTD_CONTENTSIZE_ERROR ||
+        (size != ZSTD_CONTENTSIZE_UNKNOWN && size != expected_bytes)) {
+        return TransformError::invalid_input;
+    }
+    output.resize(expected_bytes);
+    const auto read = ZSTD_decompress(output.data(), output.size(), input.data(), input.size());
+    if (ZSTD_isError(read) || read != expected_bytes) {
+        return TransformError::invalid_input;
+    }
+    return output;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+#ifdef DDM_WITH_OPENSSL
+namespace {
+
+using Cipher = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+
+const unsigned char* view(std::span<const std::byte> bytes) noexcept {
+    return reinterpret_cast<const unsigned char*>(bytes.data());
+}
+
+bool fits_provider(std::size_t size, std::size_t aad_size, std::size_t limit) {
+    const auto maximum = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    return size <= limit && size <= maximum && aad_size <= maximum &&
+           size <= std::vector<std::byte>{}.max_size();
+}
+
+}  // namespace
+#endif
+
+TransformResult<AesGcmBlock> encrypt_aes256_gcm(
+    [[maybe_unused]] std::span<const std::byte> plaintext, [[maybe_unused]] const Aes256Key& key,
+    [[maybe_unused]] std::span<const std::byte> aad, [[maybe_unused]] std::size_t max_output_bytes) {
+#ifdef DDM_WITH_OPENSSL
+    if (!fits_provider(plaintext.size(), aad.size(), max_output_bytes)) {
+        return TransformError::resource_limit;
+    }
+    AesGcmBlock block{};
+    block.ciphertext.resize(plaintext.size());
+    Cipher cipher(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    if (!cipher || RAND_bytes(reinterpret_cast<unsigned char*>(block.nonce.data()),
+                             static_cast<int>(block.nonce.size())) != 1 ||
+        EVP_EncryptInit_ex(cipher.get(), EVP_aes_256_gcm(), nullptr, view(key), view(block.nonce)) != 1) {
+        return TransformError::provider_failure;
+    }
+    int size = 0;
+    if (!aad.empty() &&
+        EVP_EncryptUpdate(cipher.get(), nullptr, &size, view(aad), static_cast<int>(aad.size())) != 1) {
+        return TransformError::provider_failure;
+    }
+    if (!plaintext.empty() &&
+        (EVP_EncryptUpdate(cipher.get(), reinterpret_cast<unsigned char*>(block.ciphertext.data()),
+                           &size, view(plaintext), static_cast<int>(plaintext.size())) != 1 ||
+         size != static_cast<int>(plaintext.size()))) {
+        return TransformError::provider_failure;
+    }
+    std::array<unsigned char, 16> tail{};
+    if (EVP_EncryptFinal_ex(cipher.get(), tail.data(), &size) != 1 || size != 0 ||
+        EVP_CIPHER_CTX_ctrl(cipher.get(), EVP_CTRL_GCM_GET_TAG,
+                           static_cast<int>(block.tag.size()), block.tag.data()) != 1) {
+        return TransformError::provider_failure;
+    }
+    return block;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+TransformResult<std::vector<std::byte>> decrypt_aes256_gcm(
+    [[maybe_unused]] const AesGcmBlock& block, [[maybe_unused]] const Aes256Key& key,
+    [[maybe_unused]] std::span<const std::byte> aad, [[maybe_unused]] std::size_t max_output_bytes) {
+#ifdef DDM_WITH_OPENSSL
+    if (!fits_provider(block.ciphertext.size(), aad.size(), max_output_bytes)) {
+        return TransformError::resource_limit;
+    }
+    Cipher cipher(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    auto tag = block.tag;
+    if (!cipher || EVP_DecryptInit_ex(cipher.get(), EVP_aes_256_gcm(), nullptr,
+                                      view(key), view(block.nonce)) != 1 ||
+        EVP_CIPHER_CTX_ctrl(cipher.get(), EVP_CTRL_GCM_SET_TAG,
+                           static_cast<int>(tag.size()), tag.data()) != 1) {
+        return TransformError::provider_failure;
+    }
+    int size = 0;
+    if (!aad.empty() &&
+        EVP_DecryptUpdate(cipher.get(), nullptr, &size, view(aad), static_cast<int>(aad.size())) != 1) {
+        return TransformError::provider_failure;
+    }
+    std::vector<std::byte> output(block.ciphertext.size());
+    const auto discard = [&]() {
+        if (!output.empty()) {
+            OPENSSL_cleanse(output.data(), output.size());
+        }
+    };
+    if (!block.ciphertext.empty() &&
+        (EVP_DecryptUpdate(cipher.get(), reinterpret_cast<unsigned char*>(output.data()), &size,
+                           view(block.ciphertext), static_cast<int>(block.ciphertext.size())) != 1 ||
+         size != static_cast<int>(block.ciphertext.size()))) {
+        discard();
+        return TransformError::provider_failure;
+    }
+    std::array<unsigned char, 16> tail{};
+    if (EVP_DecryptFinal_ex(cipher.get(), tail.data(), &size) != 1 || size != 0) {
+        discard();
+        return TransformError::authentication_failed;
+    }
+    return output;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+}  // namespace ddm
