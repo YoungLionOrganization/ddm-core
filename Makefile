@@ -8,7 +8,7 @@ test: test-transforms
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/storage.cpp tests/document.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/profile_writer.cpp src/storage.cpp tests/document.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/standard.ddm"
 
 .PHONY: all

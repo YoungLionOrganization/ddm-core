@@ -428,6 +428,32 @@ void test_snapshot_delta(const std::filesystem::path& path) {
     }
 }
 
+void test_profile_writers() {
+    constexpr std::array first{B{0x41}, B{0x42}};
+    constexpr std::array second{B{0x43}, B{0x44}};
+    const std::array chunks{ddm::BlobChunkInput{first, false},
+                            ddm::BlobChunkInput{second, ddm::zstd_available()}};
+    const auto blob = std::get<std::vector<B>>(ddm::encode_blob(chunks));
+    const std::array sections{
+        ddm::ContainerSection{1, 1, true, fixture},
+        ddm::ContainerSection{500, 0x10, true, blob},
+        ddm::ContainerSection{501, 0xff, false, first},
+    };
+    const auto container = std::get<std::vector<B>>(ddm::encode_container(sections));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(container));
+    check(!reader.validate_all(), "validate generated mixed container");
+    const auto resource = std::get<std::optional<DocumentReader>>(reader.section(500));
+    check(resource && resource->blob_size() == 4 &&
+              std::get<std::vector<B>>(resource->blob_range(1, 2)) == std::vector{B{0x42}, B{0x43}},
+          "read generated blob across chunk boundary");
+    auto duplicate = sections;
+    duplicate[1].id = duplicate[0].id;
+    check(std::get<DocumentError>(ddm::encode_container(duplicate)).code ==
+              DocumentErrorCode::invalid_structure, "reject duplicate generated section IDs");
+    check(std::get<DocumentError>(ddm::encode_container(sections, 32)).code ==
+              DocumentErrorCode::resource_limit, "bound generated container");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -445,6 +471,7 @@ int main(int argc, char** argv) {
     test_packed_uint_writer();
     test_blob_ranges();
     test_compressed_blob();
+    test_profile_writers();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

@@ -57,4 +57,21 @@ struct EncodedPackedUInt {
 [[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+struct ContainerSection {
+    std::uint64_t id;
+    std::uint8_t profile;
+    bool required;
+    std::span<const std::byte> document;
+};
+
+struct BlobChunkInput {
+    std::span<const std::byte> bytes;
+    bool compress = false;
+};
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_container(
+    std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024);
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob(
+    std::span<const BlobChunkInput> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 }  // namespace ddm
