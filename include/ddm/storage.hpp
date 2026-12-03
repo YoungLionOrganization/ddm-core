@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ddm/document.hpp"
+#include "ddm/transform.hpp"
 
 namespace ddm {
 
@@ -18,5 +19,24 @@ namespace ddm {
 [[nodiscard]] std::optional<DocumentError> upgrade_document_file(
     const std::filesystem::path& source, const std::filesystem::path& target,
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+// Publish a validated document atomically at a fresh path. An existing
+// snapshot is never replaced by this operation.
+[[nodiscard]] std::optional<DocumentError> publish_snapshot(
+    const std::filesystem::path& target, std::span<const std::byte> bytes,
+    ReadLimits limits = {});
+
+struct DeltaEdit {
+    std::uint64_t offset;
+    std::uint64_t remove_bytes;
+    std::span<const std::byte> inserted;
+};
+
+// Apply ordered, non-overlapping edits addressed against the original base.
+// Verify its SHA-256 identity and publish the valid result at a fresh path.
+[[nodiscard]] std::optional<DocumentError> apply_snapshot_delta(
+    std::span<const std::byte> base, const Sha256Digest& expected_base,
+    std::span<const DeltaEdit> edits, const std::filesystem::path& target,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
 }  // namespace ddm

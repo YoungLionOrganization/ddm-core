@@ -21,6 +21,7 @@ std::string_view error_name(ddm::DocumentErrorCode code) {
         case invalid_structure: return "invalid_structure";
         case invalid_utf8: return "invalid_utf8";
         case provider_unavailable: return "provider_unavailable";
+        case destination_exists: return "destination_exists";
         case integrity_failure: return "integrity_failure";
         case resource_limit: return "resource_limit";
     }

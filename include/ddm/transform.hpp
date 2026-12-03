@@ -32,6 +32,9 @@ using TransformResult = std::variant<T, TransformError>;
 [[nodiscard]] TransformResult<std::vector<std::byte>> decompress_zstd(
     std::span<const std::byte> input, std::size_t expected_bytes, std::size_t max_output_bytes);
 
+using Sha256Digest = std::array<std::byte, 32>;
+[[nodiscard]] TransformResult<Sha256Digest> sha256(std::span<const std::byte> bytes);
+
 using Aes256Key = std::array<std::byte, 32>;
 
 struct AesGcmBlock {

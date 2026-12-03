@@ -397,6 +397,37 @@ void test_compressed_blob() {
     check(error && error->code == DocumentErrorCode::integrity_failure, "verify stored CRC before provider");
 }
 
+void test_snapshot_delta(const std::filesystem::path& path) {
+    auto snapshot = path;
+    snapshot += ".snapshot-test";
+    std::filesystem::remove(snapshot);
+    check(!ddm::publish_snapshot(snapshot, fixture), "publish immutable snapshot");
+    const auto collision = ddm::publish_snapshot(snapshot, fixture);
+    check(collision && collision->code == DocumentErrorCode::destination_exists,
+          "snapshot publication cannot replace a prior snapshot");
+    check_document(std::get<DocumentReader>(DocumentReader::open_file(snapshot)));
+    std::filesystem::remove(snapshot);
+
+    constexpr std::array replacement{B{21}};
+    const std::array edits{ddm::DeltaEdit{53, 1, replacement}};
+    ddm::Sha256Digest wrong{};
+    const auto mismatch = ddm::apply_snapshot_delta(fixture, wrong, edits, snapshot);
+    check(mismatch && mismatch->code == (ddm::aes_gcm_available()
+              ? DocumentErrorCode::integrity_failure : DocumentErrorCode::provider_unavailable),
+          "unchecked delta cannot produce a snapshot");
+    check(!std::filesystem::exists(snapshot), "failed delta leaves target absent");
+    if (ddm::aes_gcm_available()) {
+        const auto digest = std::get<ddm::Sha256Digest>(ddm::sha256(fixture));
+        check(!ddm::apply_snapshot_delta(fixture, digest, edits, snapshot), "publish checked delta");
+        {
+            const auto reader = std::get<DocumentReader>(DocumentReader::open_file(snapshot));
+            const auto number = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
+            check(number && number->bytes == std::vector{B{21}}, "read reconstructed snapshot");
+        }
+        std::filesystem::remove(snapshot);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -417,6 +448,7 @@ int main(int argc, char** argv) {
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
+    test_snapshot_delta(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

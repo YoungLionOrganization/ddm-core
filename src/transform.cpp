@@ -30,6 +30,20 @@ std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept {
     return ~result;
 }
 
+TransformResult<Sha256Digest> sha256([[maybe_unused]] std::span<const std::byte> bytes) {
+#ifdef DDM_WITH_OPENSSL
+    Sha256Digest result{};
+    unsigned size = 0;
+    if (EVP_Digest(bytes.data(), bytes.size(), reinterpret_cast<unsigned char*>(result.data()),
+                   &size, EVP_sha256(), nullptr) != 1 || size != result.size()) {
+        return TransformError::provider_failure;
+    }
+    return result;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
 bool zstd_available() noexcept {
 #ifdef DDM_WITH_ZSTD
     return true;

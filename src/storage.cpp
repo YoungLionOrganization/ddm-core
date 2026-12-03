@@ -106,9 +106,11 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
 
 }  // namespace
 
-std::optional<DocumentError> publish_document(const std::filesystem::path& target,
-                                              std::span<const std::byte> bytes,
-                                              ReadLimits limits) {
+namespace {
+
+std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
+                                          std::span<const std::byte> bytes,
+                                          ReadLimits limits, bool replace) {
     if (target.filename().empty()) {
         return io_error();
     }
@@ -127,16 +129,90 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
         }
     }
 #ifdef _WIN32
-    if (!MoveFileExW(temp.path.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    if (!MoveFileExW(temp.path.c_str(), target.c_str(), flags)) {
+        const auto failure = GetLastError();
+        if (!replace && (failure == ERROR_FILE_EXISTS || failure == ERROR_ALREADY_EXISTS)) {
+            return DocumentError{DocumentErrorCode::destination_exists, 0, std::nullopt};
+        }
         return io_error();
     }
 #else
+    if (!replace) {
+        if (::link(temp.path.c_str(), target.c_str()) != 0) {
+            if (errno == EEXIST) {
+                return DocumentError{DocumentErrorCode::destination_exists, 0, std::nullopt};
+            }
+            return io_error();
+        }
+        return std::nullopt;  // The destructor removes the temporary name.
+    }
     if (std::rename(temp.path.c_str(), target.c_str()) != 0) {
         return io_error();
     }
 #endif
     temp.path.clear();
     return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<DocumentError> publish_document(const std::filesystem::path& target,
+                                              std::span<const std::byte> bytes,
+                                              ReadLimits limits) {
+    return publish_impl(target, bytes, limits, true);
+}
+
+std::optional<DocumentError> publish_snapshot(const std::filesystem::path& target,
+                                              std::span<const std::byte> bytes,
+                                              ReadLimits limits) {
+    return publish_impl(target, bytes, limits, false);
+}
+
+std::optional<DocumentError> apply_snapshot_delta(
+    std::span<const std::byte> base, const Sha256Digest& expected_base,
+    std::span<const DeltaEdit> edits, const std::filesystem::path& target,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    const auto digest = sha256(base);
+    if (const auto* error = std::get_if<TransformError>(&digest)) {
+        return *error == TransformError::provider_unavailable
+            ? DocumentError{DocumentErrorCode::provider_unavailable, 0, std::nullopt} : io_error();
+    }
+    if (std::get<Sha256Digest>(digest) != expected_base) {
+        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(base, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+        return error;
+    }
+    std::vector<std::byte> output;
+    const auto append = [&](std::span<const std::byte> bytes) {
+        if (bytes.size() > max_output_bytes - output.size() ||
+            bytes.size() > output.max_size() - output.size()) {
+            return false;
+        }
+        output.insert(output.end(), bytes.begin(), bytes.end());
+        return true;
+    };
+    std::size_t cursor = 0;
+    for (const auto& edit : edits) {
+        if (edit.offset < cursor || edit.offset > base.size() ||
+            edit.remove_bytes > base.size() - edit.offset) {
+            return DocumentError{DocumentErrorCode::invalid_structure, edit.offset, std::nullopt};
+        }
+        const auto start = static_cast<std::size_t>(edit.offset);
+        if (!append(base.subspan(cursor, start - cursor)) || !append(edit.inserted)) {
+            return DocumentError{DocumentErrorCode::resource_limit, edit.offset, std::nullopt};
+        }
+        cursor = start + static_cast<std::size_t>(edit.remove_bytes);
+    }
+    if (!append(base.subspan(cursor))) {
+        return DocumentError{DocumentErrorCode::resource_limit, cursor, std::nullopt};
+    }
+    return publish_snapshot(target, output, limits);
 }
 
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,

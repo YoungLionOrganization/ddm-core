@@ -24,6 +24,7 @@ enum class DocumentErrorCode {
     resource_limit,
     provider_unavailable,
     integrity_failure,
+    destination_exists,
 };
 
 struct DocumentError {
