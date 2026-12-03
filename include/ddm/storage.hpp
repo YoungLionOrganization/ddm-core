@@ -39,4 +39,12 @@ struct DeltaEdit {
     std::span<const DeltaEdit> edits, const std::filesystem::path& target,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_delta_document(
+    DeltaInfo info, std::span<const DeltaEdit> edits,
+    std::size_t max_output_bytes = 64 * 1024 * 1024);
+
+[[nodiscard]] std::optional<DocumentError> apply_delta_document(
+    std::span<const std::byte> base, const DocumentReader& delta, const std::filesystem::path& target,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 }  // namespace ddm

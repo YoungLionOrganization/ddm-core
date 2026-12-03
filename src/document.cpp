@@ -138,6 +138,13 @@ struct DocumentReader::State {
     std::vector<BlobChunk> chunks;
     std::uint64_t logical_size = 0;
     std::vector<Extent> dictionary;
+    struct DeltaExtent {
+        std::uint64_t offset;
+        std::uint64_t removed;
+        Extent insertion;
+    };
+    DeltaInfo delta{};
+    std::vector<DeltaExtent> edits;
     struct RecordField {
         std::uint64_t id;
         std::uint64_t type;
@@ -753,7 +760,7 @@ struct DocumentReader::State {
     }
 
     static bool known_profile(std::uint64_t profile) noexcept {
-        return (profile >= 1 && profile <= 3) || profile == 0x10 || profile == 0x14;
+        return (profile >= 1 && profile <= 3) || profile == 0x0d || profile == 0x10 || profile == 0x14;
     }
 
     std::uint64_t reference_id(ValueType type, std::span<const Byte> bytes,
@@ -1147,6 +1154,41 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
+    void read_delta() {
+        delta.base_bytes = read_uint(body, offset_width);
+        delta.target_bytes = read_uint(body, offset_width);
+        read(body, delta.base_digest);
+        body += delta.base_digest.size();
+        read(body, delta.target_digest);
+        body += delta.target_digest.size();
+
+        std::uint64_t previous = 0;
+        std::uint64_t removed = 0;
+        std::uint64_t inserted = 0;
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            const auto start = body;
+            const auto offset = read_uint(body, offset_width);
+            const auto removal = read_uint(body, offset_width);
+            const auto length = read_uint(body, length_width);
+            if (offset < previous || offset > delta.base_bytes ||
+                removal > delta.base_bytes - offset || length > delta.target_bytes - inserted) {
+                fail(Code::invalid_structure, start);
+            }
+            if (length > limits.max_value_bytes) {
+                fail(Code::resource_limit, body);
+            }
+            check_range(body, length);
+            edits.push_back(DeltaExtent{offset, removal, Extent{body, length}});
+            previous = offset + removal;
+            removed += removal;
+            inserted += length;
+            body += length;
+        }
+        if (body != size || delta.base_bytes - removed != delta.target_bytes - inserted) {
+            fail(Code::invalid_structure, body);
+        }
+    }
+
     void read_blob_chunks() {
         for (std::uint64_t i = 0; i < field_count; ++i) {
             const auto start = body;
@@ -1331,7 +1373,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         state->version.minor = std::to_integer<std::uint8_t>(prefix[5]);
         if (!State::known_profile(std::to_integer<unsigned>(prefix[6])) ||
-            (prefix[6] == Byte{0x10} && state->version.minor == 0)) {
+            ((prefix[6] == Byte{0x10} || prefix[6] == Byte{0x0d}) && state->version.minor == 0)) {
             fail(Code::unsupported_feature, 6);
         }
         state->profile = static_cast<Profile>(std::to_integer<unsigned>(prefix[6]));
@@ -1435,6 +1477,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                     ? state->mode == 5 || state->mode == 6 ||
                       (state->version.minor == 1 && (state->mode == 7 || state->mode == 8))
                     : state->profile == Profile::blob ? state->mode == 10
+                    : state->profile == Profile::delta ? state->mode == 11
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
                       (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9));
             if (!supported) {
@@ -1452,7 +1495,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->read_sections();
             return DocumentReader(std::move(state));
         }
-        if (state->mode != 0 && state->mode != 10 && !state->record_mode()) {
+        if (state->mode != 0 && state->mode < 10 && !state->record_mode()) {
             state->common_type = state->read_uint(state->body, state->type_width);
         }
         if (state->mode == 2) {
@@ -1480,6 +1523,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         if (state->mode == 10) {
             state->read_blob_chunks();
+        }
+        if (state->mode == 11) {
+            state->read_delta();
         }
         if (state->record_mode()) {
             state->read_schema();
@@ -1669,7 +1715,7 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index
         return result;
     }
     try {
-        if (state_->root != RootKind::list || state_->record_mode()) {
+        if (state_->root != RootKind::list || state_->record_mode() || state_->profile == Profile::delta) {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_list(index);
@@ -1818,8 +1864,32 @@ DocumentResult<std::vector<std::byte>> DocumentReader::canonical_bytes(const Fie
     }
 }
 
+std::optional<DeltaInfo> DocumentReader::delta_info() const noexcept {
+    return state_->profile == Profile::delta ? std::optional{state_->delta} : std::nullopt;
+}
+
+DocumentResult<std::optional<StoredDeltaEdit>> DocumentReader::delta_edit(std::uint64_t index) const {
+    try {
+        if (state_->profile != Profile::delta) {
+            fail(Code::invalid_structure, 6);
+        }
+        if (index >= state_->edits.size()) {
+            return std::optional<StoredDeltaEdit>{};
+        }
+        const auto& edit = state_->edits[static_cast<std::size_t>(index)];
+        auto payload = state_->read_value(static_cast<unsigned>(ValueType::bytes),
+                                          edit.insertion.offset, edit.insertion.length);
+        return std::optional{StoredDeltaEdit{edit.offset, edit.removed, std::move(payload.bytes)}};
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
 std::optional<DocumentError> DocumentReader::validate_all() const {
     try {
+        if (state_->profile == Profile::delta) {
+            return std::nullopt;  // The entire edit stream is checked on opening.
+        }
         if (state_->root == RootKind::sections || state_->root == RootKind::mixed) {
             for (const auto& entry : state_->sections) {
                 auto result = section(entry.id);

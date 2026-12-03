@@ -169,10 +169,11 @@ std::optional<DocumentError> publish_snapshot(const std::filesystem::path& targe
     return publish_impl(target, bytes, limits, false);
 }
 
-std::optional<DocumentError> apply_snapshot_delta(
+namespace {
+
+DocumentResult<std::vector<std::byte>> reconstruct_snapshot(
     std::span<const std::byte> base, const Sha256Digest& expected_base,
-    std::span<const DeltaEdit> edits, const std::filesystem::path& target,
-    std::size_t max_output_bytes, ReadLimits limits) {
+    std::span<const DeltaEdit> edits, std::size_t max_output_bytes, const ReadLimits& limits) {
     const auto digest = sha256(base);
     if (const auto* error = std::get_if<TransformError>(&digest)) {
         return *error == TransformError::provider_unavailable
@@ -186,7 +187,7 @@ std::optional<DocumentError> apply_snapshot_delta(
         return *error;
     }
     if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
-        return error;
+        return *error;
     }
     std::vector<std::byte> output;
     const auto append = [&](std::span<const std::byte> bytes) {
@@ -212,7 +213,56 @@ std::optional<DocumentError> apply_snapshot_delta(
     if (!append(base.subspan(cursor))) {
         return DocumentError{DocumentErrorCode::resource_limit, cursor, std::nullopt};
     }
-    return publish_snapshot(target, output, limits);
+    return output;
+}
+
+}  // namespace
+
+std::optional<DocumentError> apply_snapshot_delta(
+    std::span<const std::byte> base, const Sha256Digest& expected_base,
+    std::span<const DeltaEdit> edits, const std::filesystem::path& target,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    auto output = reconstruct_snapshot(base, expected_base, edits, max_output_bytes, limits);
+    if (const auto* error = std::get_if<DocumentError>(&output)) {
+        return *error;
+    }
+    return publish_snapshot(target, std::get<std::vector<std::byte>>(output), limits);
+}
+
+std::optional<DocumentError> apply_delta_document(
+    std::span<const std::byte> base, const DocumentReader& delta, const std::filesystem::path& target,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    const auto info = delta.delta_info();
+    if (!info || info->base_bytes != base.size()) {
+        return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+    }
+    if (info->target_bytes > max_output_bytes || delta.info().entry_count > limits.max_fields) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    std::vector<StoredDeltaEdit> stored;
+    for (std::uint64_t i = 0; i < delta.info().entry_count; ++i) {
+        auto edit = delta.delta_edit(i);
+        if (const auto* error = std::get_if<DocumentError>(&edit)) {
+            return *error;
+        }
+        stored.push_back(std::move(std::get<std::optional<StoredDeltaEdit>>(edit).value()));
+    }
+    std::vector<DeltaEdit> edits;
+    edits.reserve(stored.size());
+    for (const auto& edit : stored) {
+        edits.push_back(DeltaEdit{edit.offset, edit.remove_bytes, edit.inserted});
+    }
+    auto output = reconstruct_snapshot(base, info->base_digest, edits, max_output_bytes, limits);
+    if (const auto* error = std::get_if<DocumentError>(&output)) {
+        return *error;
+    }
+    const auto& bytes = std::get<std::vector<std::byte>>(output);
+    const auto digest = sha256(bytes);
+    const auto* target_digest = std::get_if<Sha256Digest>(&digest);
+    if (bytes.size() != info->target_bytes || !target_digest || *target_digest != info->target_digest) {
+        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+    }
+    return publish_snapshot(target, bytes, limits);
 }
 
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,

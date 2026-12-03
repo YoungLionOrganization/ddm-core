@@ -49,7 +49,7 @@ struct ReadLimits {
     std::function<std::optional<Aes256Key>(std::uint64_t)> section_key{};
 };
 
-enum class Profile { standard = 1, schema = 2, packed = 3, blob = 0x10, container = 0x14 };
+enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
 
 enum class RootKind { fields, list, sections, mixed };
 
@@ -91,6 +91,19 @@ struct FieldValue {
 struct SchemaInfo {
     std::uint64_t id;
     std::uint64_t revision;
+};
+
+struct DeltaInfo {
+    std::uint64_t base_bytes;
+    std::uint64_t target_bytes;
+    Sha256Digest base_digest;
+    Sha256Digest target_digest;
+};
+
+struct StoredDeltaEdit {
+    std::uint64_t offset;
+    std::uint64_t remove_bytes;
+    std::vector<std::byte> inserted;
 };
 
 struct MapEntry {
@@ -145,6 +158,8 @@ public:
     blob_range(std::uint64_t offset, std::size_t length) const;
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     canonical_bytes(const FieldValue& value) const;
+    [[nodiscard]] std::optional<DeltaInfo> delta_info() const noexcept;
+    [[nodiscard]] DocumentResult<std::optional<StoredDeltaEdit>> delta_edit(std::uint64_t index) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
 

@@ -551,6 +551,54 @@ void test_canonical_values() {
           "canonical set ordering and member identity");
 }
 
+void test_persistent_delta(const std::filesystem::path& path) {
+    constexpr auto base = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x00, 0x15, 0x00, 0x01, 0x01, 0x03, 0x01, 0x61, 0x01, 0x01, 0x01,
+        0x14,
+    });
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0x00, 0x01, 0x01, 0x0d, 0x00, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x11, 0x00, 0x00, 0x0b, 0x01, 0x19, 0x19, 0xff, 0x70, 0x9b,
+        0xf9, 0x4a, 0x89, 0x53, 0x2f, 0x5b, 0x3e, 0x25, 0x42, 0x37, 0x9d, 0x2a,
+        0xc3, 0x72, 0x55, 0xc2, 0x28, 0x5c, 0x11, 0xe9, 0x88, 0x96, 0xed, 0x9c,
+        0x8c, 0x64, 0x8f, 0x3f, 0xd4, 0x53, 0x44, 0x4d, 0x93, 0x48, 0x8a, 0xc6,
+        0x92, 0x73, 0x5e, 0x62, 0x82, 0x2b, 0xba, 0x90, 0xc4, 0x82, 0xf9, 0x86,
+        0x74, 0x36, 0x6b, 0x03, 0x49, 0xdd, 0x73, 0x7b, 0x59, 0xdf, 0xa5, 0xf5,
+        0x64, 0x18, 0x01, 0x01, 0x15,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto snapshot = std::as_bytes(std::span{base});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(!reader.validate_all() && reader.delta_info()->base_bytes == base.size(), "read persisted delta");
+    const auto edit = std::get<std::optional<ddm::StoredDeltaEdit>>(reader.delta_edit(0));
+    check(edit && edit->offset == 24 && edit->remove_bytes == 1 && edit->inserted == std::vector{B{21}},
+          "read delta edit");
+    const std::array edits{ddm::DeltaEdit{edit->offset, edit->remove_bytes, edit->inserted}};
+    const auto encoded = std::get<std::vector<B>>(ddm::encode_delta_document(*reader.delta_info(), edits, 255));
+    check(encoded == std::vector(input.begin(), input.end()), "write independently framed delta");
+    auto target = path;
+    target += ".persistent-delta-test";
+    std::filesystem::remove(target);
+    if (ddm::aes_gcm_available()) {
+        check(!ddm::apply_delta_document(snapshot, reader, target), "publish stored delta target");
+        {
+            const auto updated = std::get<DocumentReader>(DocumentReader::open_file(target));
+            const auto age = std::get<std::optional<ddm::FieldValue>>(updated.field(1));
+            check(age && age->bytes == std::vector{B{21}}, "read reconstructed target");
+        }
+        std::filesystem::remove(target);
+        bytes[53] ^= 1;  // First byte of the target digest.
+        const auto bad_digest = std::get<DocumentReader>(DocumentReader::open_memory(input));
+        const auto error = ddm::apply_delta_document(snapshot, bad_digest, target);
+        check(error && error->code == DocumentErrorCode::integrity_failure &&
+                  !std::filesystem::exists(target), "reject mismatching target digest");
+    }
+    bytes[86] = 2;  // Removal would extend beyond the last byte of the base.
+    check(std::get<DocumentError>(DocumentReader::open_memory(input)).code ==
+              DocumentErrorCode::invalid_structure, "reject invalid stored delta bounds");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -576,6 +624,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
     test_snapshot_delta(path);
+    test_persistent_delta(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

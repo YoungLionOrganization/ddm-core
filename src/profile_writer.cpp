@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/writer.hpp"
+#include "ddm/storage.hpp"
 
 #include "ddm/binary.hpp"
 #include "ddm/transform.hpp"
@@ -325,6 +326,32 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
             if (envelope) {
                 output.patch_number(length_offset, widths.length, output.position() - record_start);
             }
+        }
+        return output.finish();
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::vector<std::byte>> encode_delta_document(
+    DeltaInfo info, std::span<const DeltaEdit> edits, std::size_t max_output_bytes) {
+    try {
+        ProfileOutput output(max_output_bytes);
+        const auto length_width = width_for(max_output_bytes);
+        const auto offset_width = width_for(std::max(info.base_bytes, info.target_bytes));
+        output.bootstrap(Profile::delta, RootKind::list,
+                         MetadataWidths{1, 1, length_width, 1, offset_width});
+        output.number(1, 11);
+        output.number(length_width, edits.size());
+        output.number(offset_width, info.base_bytes);
+        output.number(offset_width, info.target_bytes);
+        output.append(info.base_digest);
+        output.append(info.target_digest);
+        for (const auto& edit : edits) {
+            output.number(offset_width, edit.offset);
+            output.number(offset_width, edit.remove_bytes);
+            output.number(length_width, edit.inserted.size());
+            output.append(edit.inserted);
         }
         return output.finish();
     } catch (const DocumentError& error) {
