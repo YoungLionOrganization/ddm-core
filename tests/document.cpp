@@ -1,0 +1,106 @@
+#include "ddm/document.hpp"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+
+using ddm::DocumentError;
+using ddm::DocumentErrorCode;
+using ddm::DocumentReader;
+using B = std::byte;
+
+constexpr auto fixture = std::to_array<B>({
+    B{0x44}, B{0x44}, B{0x4d}, B{0}, B{1}, B{0}, B{1}, B{0},
+    B{1}, B{1}, B{2}, B{1}, B{2}, B{0}, B{0x2a}, B{0},
+    B{3}, B{0},
+    B{1}, B{5}, B{4}, B{0}, B{0x6e}, B{0x61}, B{0x6d}, B{0x65},
+    B{2}, B{3}, B{3}, B{0}, B{0x61}, B{0x67}, B{0x65},
+    B{3}, B{5}, B{5}, B{0}, B{0x73}, B{0x63}, B{0x6f}, B{0x70}, B{0x65},
+    B{3}, B{0},
+    B{1}, B{3}, B{0}, B{0x41}, B{0x6c}, B{0x69},
+    B{2}, B{1}, B{0}, B{0x14},
+    B{3}, B{4}, B{0}, B{0x72}, B{0x65}, B{0x61}, B{0x64},
+});
+static_assert(fixture.size() == 61);
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "%s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+void check_document(const DocumentReader& reader) {
+    const auto age = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
+    check(age && age->type == ddm::ValueType::unsigned_integer &&
+              age->bytes == std::vector{B{20}}, "read unsigned field");
+    const auto scope = std::get<std::optional<ddm::FieldValue>>(reader.field(3));
+    check(scope && scope->type == ddm::ValueType::string &&
+              scope->bytes == std::vector{B{0x72}, B{0x65}, B{0x61}, B{0x64}}, "read scope");
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.field(4)), "missing field");
+    check(!reader.validate_all(), "validate fixture");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    check(argc == 2, "test requires a temporary file path");
+    const std::filesystem::path path(argv[1]);
+    check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
+    {
+        std::ofstream output(path, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(fixture.data()), fixture.size());
+        check(static_cast<bool>(output), "write fixture file");
+    }
+    check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
+
+    for (std::size_t length = 0; length < fixture.size(); ++length) {
+        auto result = DocumentReader::open_memory(std::span{fixture}.first(length));
+        if (auto* reader = std::get_if<DocumentReader>(&result)) {
+            const auto error = reader->validate_all();
+            check(error && error->code == DocumentErrorCode::truncated_input, "reject truncated body");
+        } else {
+            check(std::get<DocumentError>(result).code == DocumentErrorCode::truncated_input,
+                  "reject truncated metadata");
+        }
+    }
+
+    auto invalid = fixture;
+    invalid.back() = B{0xff};
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(invalid));
+    check(std::get<std::optional<ddm::FieldValue>>(reader.field(1)).has_value(),
+          "field lookup skips later invalid payload");
+    const auto error = reader.validate_all();
+    check(error && error->code == DocumentErrorCode::invalid_utf8 && error->offset == 60 &&
+              error->field_id == 3, "report invalid UTF-8 location");
+
+    invalid = fixture;
+    invalid[8] = B{0};
+    check(std::get<DocumentError>(DocumentReader::open_memory(invalid)).code ==
+              DocumentErrorCode::invalid_width, "reject invalid width");
+    invalid = fixture;
+    invalid[7] = B{1};
+    check(std::get<DocumentError>(DocumentReader::open_memory(invalid)).code ==
+              DocumentErrorCode::unsupported_feature, "reject unknown base flags");
+
+    std::vector wide(fixture.begin(), fixture.begin() + 54);
+    wide[51] = B{9};
+    wide.resize(62, B{0});
+    wide[53] = B{0};
+    wide[61] = B{1};
+    wide.insert(wide.end(), fixture.begin() + 54, fixture.end());
+    const auto wide_reader = std::get<DocumentReader>(DocumentReader::open_memory(wide));
+    const auto value = std::get<std::optional<ddm::FieldValue>>(wide_reader.field(2));
+    check(value && value->bytes.size() == 9 && value->bytes.back() == B{1}, "preserve wide integer");
+    ddm::ReadLimits limits;
+    limits.max_value_bytes = 8;
+    const auto limited = std::get<DocumentReader>(DocumentReader::open_memory(wide, limits));
+    check(std::get<DocumentError>(limited.field(2)).code == DocumentErrorCode::resource_limit,
+          "enforce value limit");
+    check(std::get<std::optional<ddm::FieldValue>>(limited.field(3)).has_value(),
+          "skip unrequested wide integer");
+}

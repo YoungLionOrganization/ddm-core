@@ -1,0 +1,71 @@
+"""Validate the release manifest and stage a source release for the exact commit."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+
+def load_manifest():
+    metadata = json.loads(Path("release/release.json").read_text(encoding="utf-8"))
+    version = metadata["version"]
+    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII):
+        raise SystemExit("version must be a numeric SemVer triplet")
+    notes = Path("release/notes") / f"v{version}.md"
+    if metadata["notes"] != notes.as_posix() or not notes.read_text(encoding="utf-8").strip():
+        raise SystemExit("release notes must match the manifest version")
+    if type(metadata["prerelease"]) is not bool or not metadata["title"].strip():
+        raise SystemExit("invalid title or prerelease flag")
+    return metadata
+
+
+def verify_report(metadata, sha):
+    path = metadata["conformance_report"]
+    if not path:
+        raise SystemExit("release requires a reviewed conformance report")
+    report = json.loads(Path(path).read_text(encoding="utf-8"))
+    if report["version"] != metadata["version"]:
+        raise SystemExit("conformance report version differs from release version")
+    for key in ("core_commit", "spec_commit", "conformance_commit"):
+        if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", report[key]):
+            raise SystemExit(f"invalid full revision in {key}")
+    # The report can be committed after the tested code. Release-only edits
+    # may update metadata and notes without invalidating the tested tree.
+    subprocess.run(["git", "merge-base", "--is-ancestor", report["core_commit"], sha], check=True)
+    subprocess.run([
+        "git", "diff", "--exit-code", report["core_commit"], sha, "--", ".", ":(exclude)release/**",
+    ], check=True)
+    for profile in ("StandardDDM", "SchemaDDM", "PackedDDM", "ContainerDDM"):
+        if report["results"].get(profile) != "pass":
+            raise SystemExit(f"missing passing conformance result for {profile}")
+
+
+def stage(metadata, sha, output):
+    verify_report(metadata, sha)
+    tag = f'v{metadata["version"]}'
+    prefix = f"ddm-core-{tag}"
+    output.mkdir(parents=True, exist_ok=True)
+    archives = [output / f"{prefix}.{extension}" for extension in ("tar.gz", "zip")]
+    for archive in archives:
+        subprocess.run(["git", "archive", f"--prefix={prefix}/", "-o", str(archive), sha], check=True)
+    sums = [f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n" for archive in archives]
+    (output / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("check", "gate", "stage"))
+    parser.add_argument("--output", type=Path, default=Path("dist/release"))
+    args = parser.parse_args()
+    metadata = load_manifest()
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if args.action == "gate":
+        verify_report(metadata, sha)
+    if args.action == "stage":
+        stage(metadata, sha, args.output)
+    print(f'ddm-core v{metadata["version"]}')
+
+
+if __name__ == "__main__":
+    main()

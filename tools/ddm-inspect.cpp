@@ -1,0 +1,96 @@
+#include "ddm/document.hpp"
+
+#include <charconv>
+#include <iomanip>
+#include <iostream>
+#include <string_view>
+
+namespace {
+
+std::string_view error_name(ddm::DocumentErrorCode code) {
+    using enum ddm::DocumentErrorCode;
+    switch (code) {
+        case io_error: return "io_error";
+        case truncated_input: return "truncated_input";
+        case invalid_magic: return "invalid_magic";
+        case invalid_width: return "invalid_width";
+        case unsupported_feature: return "unsupported_feature";
+        case invalid_structure: return "invalid_structure";
+        case invalid_utf8: return "invalid_utf8";
+        case resource_limit: return "resource_limit";
+    }
+    return "unknown_error";
+}
+
+std::string_view type_name(ddm::ValueType type) {
+    switch (type) {
+        case ddm::ValueType::integer: return "INT";
+        case ddm::ValueType::unsigned_integer: return "UINT";
+        case ddm::ValueType::string: return "STRING";
+        case ddm::ValueType::bytes: return "BYTES";
+    }
+    return "UNKNOWN";
+}
+
+int report(const ddm::DocumentError& error) {
+    std::cerr << error_name(error.code) << " at byte " << error.offset;
+    if (error.field_id) {
+        std::cerr << " in field " << *error.field_id;
+    }
+    std::cerr << '\n';
+    return 1;
+}
+
+int usage() {
+    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect field FILE ID\n";
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const bool validate = argc == 3 && std::string_view(argv[1]) == "validate";
+    const bool field = argc == 4 && std::string_view(argv[1]) == "field";
+    if (!validate && !field) {
+        return usage();
+    }
+
+    std::uint64_t id = 0;
+    if (field) {
+        const std::string_view argument(argv[3]);
+        const auto end = argument.data() + argument.size();
+        const auto [ptr, error] = std::from_chars(argument.data(), end, id);
+        if (error != std::errc{} || ptr != end) {
+            return usage();
+        }
+    }
+
+    const auto opened = ddm::DocumentReader::open_file(argv[2]);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) {
+        return report(*error);
+    }
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
+    if (validate) {
+        if (const auto error = reader.validate_all()) {
+            return report(*error);
+        }
+        std::cout << "Valid StandardDDM field root\n";
+        return 0;
+    }
+
+    const auto result = reader.field(id);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
+        return report(*error);
+    }
+    const auto& value = std::get<std::optional<ddm::FieldValue>>(result);
+    if (!value) {
+        std::cerr << "Missing field " << id << '\n';
+        return 3;
+    }
+    std::cout << type_name(value->type) << ' ' << value->bytes.size() << " bytes";
+    for (const auto byte : value->bytes) {
+        std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
+                  << std::to_integer<unsigned>(byte);
+    }
+    std::cout << '\n';
+}

@@ -1,22 +1,39 @@
-# DDM reference core
+# DDM Core
 
-This repository owns the C++ reader and writer, type and registry handling, physical encodings, storage access and file tools. The common data model and wire rules are maintained in [ddm-spec](https://github.com/YoungLionOrganization/ddm-spec).
+[![CI](https://github.com/YoungLionOrganization/ddm-core/actions/workflows/ci.yml/badge.svg)](https://github.com/YoungLionOrganization/ddm-core/actions/workflows/ci.yml)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)](docs/GETTING-STARTED.md)
+[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![Releases](https://img.shields.io/github/v/release/YoungLionOrganization/ddm-core?include_prereleases)](https://github.com/YoungLionOrganization/ddm-core/releases)
 
-The first reader release must support StandardDDM, SchemaDDM and PackedDDM, including every physical layout listed for them in the brief. The implementation proceeds in smaller testable increments. A working integer primitive is one such increment. A complete reader also needs bootstrap framing, registry interpretation, nested bounds, profile dispatch and conformance evidence.
+C++20 reference library for the Dynamic Data Model, a binary format that separates logical types from storage widths. The current reader opens candidate StandardDDM field-root files, reads a single field on demand and validates the complete document on request.
 
-| Document | Purpose |
-|---|---|
-| [Component design](DESIGN.md) | Wire examples, decoding contracts and storage boundaries |
-| [Core roadmap](ROADMAP.md) | Delivery sequence, dependencies and acceptance cases |
-| [Contribution rules](AGENTS.md) | Change control and evidence required for a format change |
-| [Program roadmap](https://github.com/YoungLionOrganization/ddm-spec/blob/main/ROADMAP-PROGRAM.md) | Coordination with the database, runtime and conformance projects |
+## Try the reader
 
-## Current implementation
-
-The C++20 binary primitives are available on the main branch. From the repository root, run the following command with Make and a C++20 compiler.
+Build with a C++20 compiler and Make. Python 3 runs the command-line integration test and decodes the sample fixture.
 
 ```sh
-make test
+make all test test-inspect
+python3 -c 'from pathlib import Path; Path("sample.ddm").write_bytes(bytes.fromhex(Path("tests/fixtures/standard-field.hex").read_text()))'
+./ddm-inspect field sample.ddm 2
+./ddm-inspect validate sample.ddm
 ```
 
-The API in `ddm/binary.hpp` reads and writes bounded memory buffers, including little-endian unsigned values of one through eight bytes. Failed operations preserve cursor position and output. Borrowed read views require the original input buffer to stay alive. Arbitrary-precision payloads, complete file headers and profile readers are subsequent milestones.
+Field 2 prints `UINT 1 bytes 14`. The payload byte `14` is hexadecimal for 20. The sample follows the draft StandardDDM grammar. [Getting started](docs/GETTING-STARTED.md)
+
+## Supported today
+
+| Capability | Current implementation |
+|---|---|
+| Binary primitives | Bounded byte spans and unsigned little-endian metadata of one through eight bytes |
+| Candidate field roots | File and memory input with field registry resolution and structured diagnostics |
+| Payloads | INT, UINT, UTF-8 STRING and BYTES. Integers retain their complete stored representation. |
+| Inspection | Validate a complete candidate file or select a field by numeric ID |
+
+The v0.1.0 milestone requires all mandatory StandardDDM, SchemaDDM and PackedDDM layouts, including mixed files. The [roadmap](ROADMAP.md) tracks that coverage. The [release guide](docs/RELEASING.md) describes the conformance gate.
+
+## Project documentation
+
+- [Reader API and lifetime](docs/GETTING-STARTED.md)
+- [Format and engineering notes](DESIGN.md)
+- [Contributor workflow](AGENTS.md)
+- [Format specification](https://github.com/YoungLionOrganization/ddm-spec) and [independent test fixtures](https://github.com/YoungLionOrganization/ddm-conformance)

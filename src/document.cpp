@@ -1,0 +1,290 @@
+#include "ddm/document.hpp"
+#include "ddm/binary.hpp"
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <limits>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace ddm {
+namespace {
+
+using Code = DocumentErrorCode;
+using Byte = std::byte;
+
+[[noreturn]] void fail(Code code, std::uint64_t offset) {
+    throw DocumentError{code, offset, std::nullopt};
+}
+
+void validate_utf8(std::span<const Byte> bytes, std::uint64_t offset) {
+    for (std::size_t i = 0; i < bytes.size();) {
+        const auto lead = std::to_integer<unsigned>(bytes[i]);
+        if (lead < 0x80) {
+            ++i;
+            continue;
+        }
+
+        unsigned count;
+        unsigned scalar;
+        unsigned minimum;
+        if (lead >= 0xc2 && lead <= 0xdf) {
+            count = 2;
+            scalar = lead & 0x1f;
+            minimum = 0x80;
+        } else if (lead >= 0xe0 && lead <= 0xef) {
+            count = 3;
+            scalar = lead & 0x0f;
+            minimum = 0x800;
+        } else if (lead >= 0xf0 && lead <= 0xf4) {
+            count = 4;
+            scalar = lead & 0x07;
+            minimum = 0x10000;
+        } else {
+            fail(Code::invalid_utf8, offset + i);
+        }
+
+        if (count > bytes.size() - i) {
+            fail(Code::invalid_utf8, offset + i);
+        }
+        for (unsigned j = 1; j < count; ++j) {
+            const auto next = std::to_integer<unsigned>(bytes[i + j]);
+            if ((next & 0xc0) != 0x80) {
+                fail(Code::invalid_utf8, offset + i + j);
+            }
+            scalar = (scalar << 6) | (next & 0x3f);
+        }
+        if (scalar < minimum || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) {
+            fail(Code::invalid_utf8, offset + i);
+        }
+        i += count;
+    }
+}
+
+}  // namespace
+
+struct DocumentReader::State {
+    explicit State(ReadLimits requested) : limits(requested) {}
+
+    ReadLimits limits;
+    std::span<const Byte> memory;
+    mutable std::ifstream file;
+    mutable std::mutex file_mutex;
+    std::uint64_t size = 0;
+    std::size_t id_width = 0;
+    std::size_t length_width = 0;
+    std::uint64_t body = 0;
+    std::uint64_t field_count = 0;
+    std::unordered_map<std::uint64_t, std::uint64_t> types;
+
+    void check_range(std::uint64_t offset, std::uint64_t count) const {
+        if (offset > size || count > size - offset) {
+            fail(Code::truncated_input, offset);
+        }
+    }
+
+    void read(std::uint64_t offset, std::span<Byte> out) const {
+        check_range(offset, out.size());
+        if (out.empty()) {
+            return;
+        }
+        if (!file.is_open()) {
+            std::ranges::copy(memory.subspan(static_cast<std::size_t>(offset), out.size()), out.begin());
+            return;
+        }
+        if (out.size() > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+            fail(Code::resource_limit, offset);
+        }
+        const std::lock_guard guard(file_mutex);
+        file.clear();
+        file.seekg(static_cast<std::streamoff>(offset));
+        if (!file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) {
+            fail(Code::io_error, offset);
+        }
+    }
+
+    std::uint64_t read_uint(std::uint64_t& offset, std::size_t width) const {
+        std::array<Byte, 8> storage{};
+        auto bytes = std::span{storage}.first(width);
+        read(offset, bytes);
+        BinaryReader cursor(bytes);
+        std::uint64_t value = 0;
+        if (cursor.read_uint_le(width, value) != BinaryError::none) {
+            fail(Code::invalid_width, offset);
+        }
+        offset += width;
+        return value;
+    }
+
+    FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
+        if (type < 2 || type > 6 || type == 4) {
+            fail(Code::unsupported_feature, offset);
+        }
+        if (length > limits.max_value_bytes) {
+            fail(Code::resource_limit, offset);
+        }
+        if ((type == 2 || type == 3) && length == 0) {
+            fail(Code::invalid_structure, offset);
+        }
+
+        FieldValue value{static_cast<ValueType>(type), {}};
+        if (length > value.bytes.max_size()) {
+            fail(Code::resource_limit, offset);
+        }
+        value.bytes.resize(static_cast<std::size_t>(length));
+        read(offset, value.bytes);
+        if (value.type == ValueType::string) {
+            validate_utf8(value.bytes, offset);
+        }
+        return value;
+    }
+
+    std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
+        std::unordered_set<std::uint64_t> seen;
+        auto offset = body;
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            const auto entry = offset;
+            const auto id = read_uint(offset, id_width);
+            try {
+                const auto type = types.find(id);
+                if (type == types.end() || !seen.insert(id).second) {
+                    fail(Code::invalid_structure, entry);
+                }
+                const auto length = read_uint(offset, length_width);
+                check_range(offset, length);
+                if (!target || *target == id) {
+                    auto value = read_value(type->second, offset, length);
+                    if (target) {
+                        return value;
+                    }
+                }
+                offset += length;
+            } catch (DocumentError& error) {
+                error.field_id = id;
+                throw;
+            }
+        }
+        if (offset != size) {
+            fail(Code::invalid_structure, offset);
+        }
+        return std::nullopt;
+    }
+};
+
+DocumentReader::DocumentReader(std::shared_ptr<const State> state) : state_(std::move(state)) {}
+
+DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state) {
+    try {
+        std::array<Byte, 16> prefix{};
+        state->read(0, prefix);
+        constexpr std::array magic{Byte{0x44}, Byte{0x44}, Byte{0x4d}, Byte{0}};
+        if (!std::ranges::equal(magic, std::span{prefix}.first<4>())) {
+            fail(Code::invalid_magic, 0);
+        }
+        constexpr std::array features{Byte{1}, Byte{0}, Byte{1}, Byte{0}};
+        if (!std::ranges::equal(features, std::span{prefix}.subspan<4, 4>())) {
+            fail(Code::unsupported_feature, 4);
+        }
+        if (prefix[13] != Byte{0}) {
+            fail(Code::unsupported_feature, 13);
+        }
+        for (std::size_t i = 8; i < 13; ++i) {
+            if (prefix[i] == Byte{0} || prefix[i] > Byte{8}) {
+                fail(Code::invalid_width, i);
+            }
+        }
+        state->id_width = std::to_integer<std::size_t>(prefix[8]);
+        const auto type_width = std::to_integer<std::size_t>(prefix[9]);
+        state->length_width = std::to_integer<std::size_t>(prefix[10]);
+        const auto header = std::to_integer<std::size_t>(prefix[14]) |
+                            (std::to_integer<std::size_t>(prefix[15]) << 8);
+        if (header < prefix.size()) {
+            fail(Code::invalid_structure, 14);
+        }
+        if (header > state->limits.max_header_bytes) {
+            fail(Code::resource_limit, 14);
+        }
+        state->check_range(0, header);
+        std::vector<Byte> registry(header - prefix.size());
+        state->read(prefix.size(), registry);
+        BinaryReader cursor(registry);
+        const auto next = [&](std::size_t width) {
+            const auto start = prefix.size() + cursor.position();
+            std::uint64_t value = 0;
+            if (cursor.read_uint_le(width, value) != BinaryError::none) {
+                fail(Code::truncated_input, start);
+            }
+            return value;
+        };
+        const auto entries = next(state->length_width);
+        if (entries > state->limits.max_fields) {
+            fail(Code::resource_limit, prefix.size());
+        }
+        for (std::uint64_t i = 0; i < entries; ++i) {
+            const auto entry = prefix.size() + cursor.position();
+            const auto id = next(state->id_width);
+            const auto type = next(type_width);
+            const auto name_length = next(state->length_width);
+            const auto name_offset = prefix.size() + cursor.position();
+            std::span<const Byte> name;
+            if (name_length > registry.size() - cursor.position() ||
+                cursor.read_bytes(static_cast<std::size_t>(name_length), name) != BinaryError::none) {
+                fail(Code::truncated_input, name_offset);
+            }
+            validate_utf8(name, name_offset);
+            if (!state->types.emplace(id, type).second) {
+                fail(Code::invalid_structure, entry);
+            }
+        }
+        if (prefix.size() + cursor.position() != header) {
+            fail(Code::invalid_structure, prefix.size() + cursor.position());
+        }
+        state->body = header;
+        state->field_count = state->read_uint(state->body, state->length_width);
+        if (state->field_count > state->limits.max_fields) {
+            fail(Code::resource_limit, header);
+        }
+        return DocumentReader(std::move(state));
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<DocumentReader> DocumentReader::open_memory(std::span<const Byte> bytes, ReadLimits limits) {
+    auto state = std::make_shared<State>(limits);
+    state->memory = bytes;
+    state->size = bytes.size();
+    return open(std::move(state));
+}
+
+DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::path& path, ReadLimits limits) {
+    auto state = std::make_shared<State>(limits);
+    state->file.open(path, std::ios::binary | std::ios::ate);
+    const auto end = state->file.tellg();
+    if (end < 0) {
+        return DocumentError{Code::io_error, 0, std::nullopt};
+    }
+    state->size = static_cast<std::uint64_t>(end);
+    return open(std::move(state));
+}
+
+DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id) const {
+    try {
+        return state_->scan(id);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+std::optional<DocumentError> DocumentReader::validate_all() const {
+    try {
+        static_cast<void>(state_->scan(std::nullopt));
+        return std::nullopt;
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+}  // namespace ddm
