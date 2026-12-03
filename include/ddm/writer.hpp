@@ -74,4 +74,27 @@ struct BlobChunkInput {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob(
     std::span<const BlobChunkInput> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+struct RecordValueInput {
+    ValueType type;
+    std::span<const std::byte> bytes;
+};
+
+struct SchemaFieldInput {
+    std::uint64_t id;
+    ValueType type;
+    std::size_t fixed_width;
+    bool optional = false;
+    bool nullable = false;
+    std::optional<RecordValueInput> default_value{};
+};
+
+using RecordInput = std::span<const std::optional<RecordValueInput>>;
+enum class SchemaLayout { inline_fields = 5, presence = 7, offset_tail = 8 };
+
+// Record entries follow schema declaration order. Widths govern both
+// metadata and the framing of any supplied context-dependent payloads.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_schema_records(
+    SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 }  // namespace ddm

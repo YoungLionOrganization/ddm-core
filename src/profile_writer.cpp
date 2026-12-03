@@ -44,7 +44,19 @@ public:
         append(std::span{data}.first(width));
     }
 
+    void patch_number(std::size_t position, std::size_t width, std::uint64_t value) {
+        BinaryWriter writer(std::span{bytes_}.subspan(position, width));
+        if (writer.write_uint_le(width, value) != BinaryError::none) {
+            fail(DocumentErrorCode::invalid_width);
+        }
+    }
+
     void bootstrap(Profile profile, RootKind root, MetadataWidths widths) {
+        for (const auto width : {widths.id, widths.type, widths.length, widths.reference, widths.offset}) {
+            if (width == 0 || width > 8) {
+                fail(DocumentErrorCode::invalid_width);
+            }
+        }
         const std::array prefix{
             std::byte{0x44}, std::byte{0x44}, std::byte{0x4d}, std::byte{0},
             std::byte{1}, std::byte{1}, static_cast<std::byte>(profile), std::byte{0},
@@ -152,6 +164,135 @@ DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInpu
             output.number(length, chunk.bytes.size());
             output.number(4, crc32c(stored));
             output.append(stored);
+        }
+        return output.finish();
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::vector<std::byte>> encode_schema_records(
+    SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
+    try {
+        ProfileOutput output(max_output_bytes);
+        if (layout != SchemaLayout::inline_fields && layout != SchemaLayout::presence &&
+            layout != SchemaLayout::offset_tail) {
+            output.fail(DocumentErrorCode::unsupported_feature);
+        }
+        output.bootstrap(Profile::schema, RootKind::list, widths);
+        output.number(1, static_cast<unsigned>(layout));
+        output.number(widths.length, records.size());
+        output.number(widths.id, schema.id);
+        output.number(widths.length, schema.revision);
+        output.number(widths.length, fields.size());
+        const bool presence = layout == SchemaLayout::presence;
+        const bool offset_tail = layout == SchemaLayout::offset_tail;
+        const bool variable = std::ranges::any_of(fields, [](const SchemaFieldInput& field) {
+            return field.fixed_width == 0;
+        });
+        if (fields.empty() || (offset_tail && !variable)) {
+            output.fail(DocumentErrorCode::invalid_structure);
+        }
+        for (const auto& field : fields) {
+            output.number(widths.id, field.id);
+            output.number(widths.type, static_cast<unsigned>(field.type));
+            output.number(widths.length, field.fixed_width);
+            if (presence) {
+                output.number(1, (field.optional ? 1u : 0u) | (field.nullable ? 2u : 0u) |
+                                     (field.default_value ? 4u : 0u));
+                if (const auto& fallback = field.default_value) {
+                    if (!field.optional || fallback->type != field.type) {
+                        output.fail(DocumentErrorCode::invalid_structure);
+                    }
+                    output.number(widths.length, fallback->bytes.size());
+                    output.append(fallback->bytes);
+                }
+            } else if (field.optional || field.nullable || field.default_value) {
+                output.fail(DocumentErrorCode::invalid_structure);
+            }
+        }
+
+        const auto bitmap_size = fields.size() / 8 + (fields.size() % 8 != 0);
+        for (const auto record : records) {
+            if (record.size() != fields.size()) {
+                output.fail(DocumentErrorCode::invalid_structure);
+            }
+            const auto length_offset = output.position();
+            const bool envelope = variable || presence;
+            if (envelope) {
+                output.number(widths.length, 0);
+            }
+            const auto record_start = output.position();
+            std::vector<std::byte> present(presence ? bitmap_size : 0);
+            std::vector<std::byte> valid(presence ? bitmap_size : 0);
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                const auto& field = fields[i];
+                const auto& value = record[i];
+                if (!value) {
+                    if (!presence || !field.optional) {
+                        output.fail(DocumentErrorCode::invalid_structure);
+                    }
+                    continue;
+                }
+                const bool null = value->type == ValueType::null && field.type != ValueType::null;
+                if (null) {
+                    if (!presence || !field.nullable || !value->bytes.empty()) {
+                        output.fail(DocumentErrorCode::invalid_structure);
+                    }
+                } else if (value->type != field.type ||
+                           (field.fixed_width != 0 && value->bytes.size() != field.fixed_width)) {
+                    output.fail(DocumentErrorCode::invalid_structure);
+                }
+                if (presence) {
+                    const auto bit = static_cast<std::byte>(1u << (i % 8));
+                    present[i / 8] |= bit;
+                    if (!null) {
+                        valid[i / 8] |= bit;
+                    }
+                }
+            }
+            output.append(present);
+            output.append(valid);
+            if (offset_tail) {
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    if (fields[i].fixed_width != 0) {
+                        output.append(record[i].value().bytes);
+                    }
+                }
+                std::size_t extent = 0;
+                output.number(widths.offset, extent);
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    if (fields[i].fixed_width == 0) {
+                        const auto size = record[i].value().bytes.size();
+                        if (size > output.remaining() || extent > output.remaining() - size) {
+                            output.fail(DocumentErrorCode::resource_limit);
+                        }
+                        extent += size;
+                        output.number(widths.offset, extent);
+                    }
+                }
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    if (fields[i].fixed_width == 0) {
+                        output.append(record[i].value().bytes);
+                    }
+                }
+            } else {
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    if (!record[i] || (presence && (valid[i / 8] & static_cast<std::byte>(1u << (i % 8))) ==
+                                                      std::byte{0})) {
+                        continue;
+                    }
+                    const auto bytes = record[i].value().bytes;
+                    if (fields[i].fixed_width == 0) {
+                        output.number(widths.length, bytes.size());
+                    }
+                    output.append(bytes);
+                }
+            }
+            if (envelope) {
+                output.patch_number(length_offset, widths.length, output.position() - record_start);
+            }
         }
         return output.finish();
     } catch (const DocumentError& error) {

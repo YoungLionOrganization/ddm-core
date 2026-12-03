@@ -454,6 +454,38 @@ void test_profile_writers() {
               DocumentErrorCode::resource_limit, "bound generated container");
 }
 
+void test_schema_writer_layouts() {
+    constexpr std::array one{B{7}};
+    constexpr std::array text{B{0x41}, B{0x42}};
+    const auto number = ddm::RecordValueInput{ddm::ValueType::unsigned_integer, one};
+    const auto string = ddm::RecordValueInput{ddm::ValueType::string, text};
+    const std::array values{std::optional{number}, std::optional{string}};
+    const std::array full{ddm::RecordInput{values}};
+    const std::array fields{ddm::SchemaFieldInput{1, ddm::ValueType::unsigned_integer, 1},
+                            ddm::SchemaFieldInput{2, ddm::ValueType::string, 0}};
+    constexpr ddm::MetadataWidths widths{1, 1, 2, 1, 2};
+    for (const auto layout : {ddm::SchemaLayout::inline_fields, ddm::SchemaLayout::offset_tail}) {
+        const auto encoded = std::get<std::vector<B>>(
+            ddm::encode_schema_records({1, 2}, fields, full, layout, widths));
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+        check(!reader.validate_all(), "validate encoded schema record");
+        const auto value = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 2));
+        check(value && value->bytes == std::vector(text.begin(), text.end()), "read encoded tail");
+    }
+    auto defaults = fields;
+    defaults[1].optional = true;
+    defaults[1].nullable = true;
+    defaults[1].default_value = string;
+    const std::array omitted{std::optional{number}, std::optional<ddm::RecordValueInput>{}};
+    const std::array rows{ddm::RecordInput{omitted}};
+    const auto encoded = std::get<std::vector<B>>(
+        ddm::encode_schema_records({1, 2}, defaults, rows, ddm::SchemaLayout::presence, widths));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 2)), "preserve omitted field");
+    const auto resolved = std::get<std::optional<ddm::FieldValue>>(reader.resolved_record_field(0, 2));
+    check(resolved && resolved->bytes == std::vector(text.begin(), text.end()), "write schema default");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -472,6 +504,7 @@ int main(int argc, char** argv) {
     test_blob_ranges();
     test_compressed_blob();
     test_profile_writers();
+    test_schema_writer_layouts();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
