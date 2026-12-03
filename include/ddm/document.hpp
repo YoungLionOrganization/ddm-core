@@ -1,0 +1,69 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <variant>
+#include <vector>
+
+namespace ddm {
+
+enum class DocumentErrorCode {
+    io_error,
+    truncated_input,
+    invalid_magic,
+    invalid_width,
+    unsupported_feature,
+    invalid_structure,
+    invalid_utf8,
+    resource_limit,
+};
+
+struct DocumentError {
+    DocumentErrorCode code;
+    std::uint64_t offset;
+    std::optional<std::uint64_t> field_id;
+};
+
+template<class T>
+using DocumentResult = std::variant<T, DocumentError>;
+
+struct ReadLimits {
+    std::size_t max_header_bytes = 64 * 1024;
+    std::uint64_t max_fields = 100'000;
+    std::size_t max_value_bytes = 16 * 1024 * 1024;
+};
+
+enum class ValueType { integer = 2, unsigned_integer = 3, string = 5, bytes = 6 };
+
+struct FieldValue {
+    ValueType type;
+    // Integer payloads retain their full little-endian representation.
+    std::vector<std::byte> bytes;
+};
+
+class DocumentReader {
+public:
+    // Memory input must remain alive and unchanged for every copy of the reader.
+    [[nodiscard]] static DocumentResult<DocumentReader>
+    open_memory(std::span<const std::byte> bytes, ReadLimits limits = {});
+    // File contents must remain unchanged while the reader is in use.
+    [[nodiscard]] static DocumentResult<DocumentReader>
+    open_file(const std::filesystem::path& path, ReadLimits limits = {});
+
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
+    // An empty optional is a successful validation.
+    [[nodiscard]] std::optional<DocumentError> validate_all() const;
+
+private:
+    struct State;
+    explicit DocumentReader(std::shared_ptr<const State> state);
+    [[nodiscard]] static DocumentResult<DocumentReader> open(std::shared_ptr<State> state);
+
+    std::shared_ptr<const State> state_;
+};
+
+}  // namespace ddm
