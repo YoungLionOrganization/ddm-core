@@ -83,5 +83,28 @@ def main():
             assert broken.returncode == 1 and "truncated_input" in broken.stderr, broken
 
 
+        standard = bytes.fromhex(fixture.read_text())
+        schema = bytes.fromhex(prefix.replace("01 00 01 00", "01 00 02 00", 1)
+                               + " 05 01 00 01 01 00 01 00 07 03 01 00 14")
+        packed = bytes.fromhex(packed_header + " 02 01 00 03 03 00 00 01 00")
+        children = (standard, schema, packed, b"opaque")
+        container = bytearray.fromhex("44 44 4D 00 01 00 14 00 01 01 02 01 02 00 12 00 00 00 04 00")
+        offset = len(container) + 7 * len(children)
+        for index, child in enumerate(children, 1):
+            container.extend((index, index if index < 4 else 0xff, int(index < 4)))
+            container.extend(offset.to_bytes(2, "little"))
+            container.extend(len(child).to_bytes(2, "little"))
+            offset += len(child)
+        for child in children:
+            container.extend(child)
+        path.write_bytes(container)
+        valid = run("validate", path)
+        assert valid.returncode == 0 and valid.stdout == "Valid ContainerDDM section root\n", valid
+        container[43] = 1
+        path.write_bytes(container)
+        unknown = run("validate", path)
+        assert unknown.returncode == 1 and "unsupported_feature" in unknown.stderr, unknown
+
+
 if __name__ == "__main__":
     main()

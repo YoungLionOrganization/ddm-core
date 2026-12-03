@@ -71,6 +71,17 @@ struct DocumentReader::State {
     explicit State(ReadLimits requested) : limits(requested) {}
 
     ReadLimits limits;
+    std::shared_ptr<const State> parent;
+    std::uint64_t parent_offset = 0;
+    std::size_t depth = 0;
+    struct Section {
+        std::uint64_t id;
+        std::uint64_t profile;
+        bool required;
+        std::uint64_t offset;
+        std::uint64_t length;
+    };
+    std::vector<Section> sections;
     std::span<const Byte> memory;
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
@@ -113,6 +124,15 @@ struct DocumentReader::State {
     void read(std::uint64_t offset, std::span<Byte> out) const {
         check_range(offset, out.size());
         if (out.empty()) {
+            return;
+        }
+        if (parent) {
+            try {
+                parent->read(parent_offset + offset, out);
+            } catch (DocumentError& error) {
+                error.offset = offset;
+                throw;
+            }
             return;
         }
         if (!file.is_open()) {
@@ -264,6 +284,33 @@ struct DocumentReader::State {
             }
         }
         return read_value(common_type, body + first, last - first);
+    }
+
+    void read_sections() {
+        std::unordered_set<std::uint64_t> ids;
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            const auto start = body;
+            const auto id = read_uint(body, id_width);
+            const auto kind = read_uint(body, 1);
+            const auto flag = read_uint(body, 1);
+            const auto offset = read_uint(body, offset_width);
+            const auto length = read_uint(body, length_width);
+            if (length == 0 || flag > 1 || !ids.insert(id).second) {
+                fail(Code::invalid_structure, start);
+            }
+            check_range(offset, length);
+            sections.push_back(Section{id, kind, flag == 1, offset, length});
+        }
+        auto next = body;
+        for (const auto& section : sections) {
+            if (next != section.offset) {
+                fail(Code::invalid_structure, next);
+            }
+            next += section.length;
+        }
+        if (next != size) {
+            fail(Code::invalid_structure, next);
+        }
     }
 
     void check_fixed_extent() const {
@@ -448,14 +495,16 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (prefix[4] != Byte{1} || prefix[5] != Byte{0}) {
             fail(Code::unsupported_feature, 4);
         }
-        if (prefix[6] < Byte{1} || prefix[6] > Byte{3}) {
+        if ((prefix[6] < Byte{1} || prefix[6] > Byte{3}) && prefix[6] != Byte{0x14}) {
             fail(Code::unsupported_feature, 6);
         }
         state->profile = static_cast<Profile>(std::to_integer<unsigned>(prefix[6]));
         if (prefix[7] != Byte{0}) {
             fail(Code::unsupported_feature, 7);
         }
-        if (prefix[13] > Byte{1} || (state->profile != Profile::standard && prefix[13] != Byte{1})) {
+        const bool container = state->profile == Profile::container;
+        if (prefix[13] > Byte{1} || (container && prefix[13] != Byte{0}) ||
+            (!container && state->profile != Profile::standard && prefix[13] != Byte{1})) {
             fail(Code::unsupported_feature, 13);
         }
         for (std::size_t i = 8; i < 13; ++i) {
@@ -464,7 +513,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             }
         }
         state->id_width = std::to_integer<std::size_t>(prefix[8]);
-        state->root = prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
+        state->root = container ? RootKind::sections
+                                : prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
         state->type_width = std::to_integer<std::size_t>(prefix[9]);
         state->length_width = std::to_integer<std::size_t>(prefix[10]);
         state->offset_width = std::to_integer<std::size_t>(prefix[12]);
@@ -492,7 +542,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (entries > state->limits.max_fields) {
             fail(Code::resource_limit, prefix.size());
         }
-        if (state->root == RootKind::list && entries != 0) {
+        if (state->root != RootKind::fields && entries != 0) {
             fail(Code::invalid_structure, prefix.size());
         }
         for (std::uint64_t i = 0; i < entries; ++i) {
@@ -529,6 +579,10 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         state->field_count = state->read_uint(state->body, state->length_width);
         if (state->field_count > state->limits.max_fields) {
             fail(Code::resource_limit, header);
+        }
+        if (container) {
+            state->read_sections();
+            return DocumentReader(std::move(state));
         }
         if (state->mode != 0 && state->mode != 5) {
             state->common_type = state->read_uint(state->body, state->type_width);
@@ -572,6 +626,39 @@ DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::
     }
     state->size = static_cast<std::uint64_t>(end);
     return open(std::move(state));
+}
+
+DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
+    using Result = DocumentResult<std::optional<DocumentReader>>;
+    if (state_->root != RootKind::sections) {
+        return DocumentError{Code::invalid_structure, 13, std::nullopt};
+    }
+    const auto item = std::ranges::find(state_->sections, id, &State::Section::id);
+    if (item == state_->sections.end()) {
+        return std::optional<DocumentReader>{};
+    }
+    if ((item->profile < 1 || item->profile > 3) && item->profile != 0x14) {
+        return item->required ? Result{DocumentError{Code::unsupported_feature, item->offset, std::nullopt}}
+                              : Result{std::optional<DocumentReader>{}};
+    }
+    if (state_->depth >= state_->limits.max_container_depth) {
+        return DocumentError{Code::resource_limit, item->offset, std::nullopt};
+    }
+    auto child = std::make_shared<State>(state_->limits);
+    child->parent = state_;
+    child->parent_offset = item->offset;
+    child->depth = state_->depth + 1;
+    child->size = item->length;
+    auto opened = open(std::move(child));
+    if (auto* error = std::get_if<DocumentError>(&opened)) {
+        error->offset += item->offset;
+        return *error;
+    }
+    auto& reader = std::get<DocumentReader>(opened);
+    if (static_cast<std::uint64_t>(reader.profile()) != item->profile) {
+        return DocumentError{Code::invalid_structure, item->offset + 6, std::nullopt};
+    }
+    return std::optional<DocumentReader>{std::move(reader)};
 }
 
 Profile DocumentReader::profile() const noexcept {
@@ -618,7 +705,20 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
 
 std::optional<DocumentError> DocumentReader::validate_all() const {
     try {
-        if (state_->mode == 5) {
+        if (state_->root == RootKind::sections) {
+            for (const auto& entry : state_->sections) {
+                auto result = section(entry.id);
+                if (const auto* error = std::get_if<DocumentError>(&result)) {
+                    return *error;
+                }
+                if (const auto& child = std::get<std::optional<DocumentReader>>(result)) {
+                    if (auto error = child->validate_all()) {
+                        error->offset += entry.offset;
+                        return error;
+                    }
+                }
+            }
+        } else if (state_->mode == 5) {
             static_cast<void>(state_->scan_records(std::nullopt, std::nullopt));
         } else if (state_->root == RootKind::list) {
             static_cast<void>(state_->scan_list(std::nullopt));

@@ -36,12 +36,13 @@ using DocumentResult = std::variant<T, DocumentError>;
 struct ReadLimits {
     std::size_t max_header_bytes = 64 * 1024;
     std::uint64_t max_fields = 100'000;
+    std::size_t max_container_depth = 16;
     std::size_t max_value_bytes = 16 * 1024 * 1024;
 };
 
-enum class Profile { standard = 1, schema = 2, packed = 3 };
+enum class Profile { standard = 1, schema = 2, packed = 3, container = 0x14 };
 
-enum class RootKind { fields, list };
+enum class RootKind { fields, list, sections };
 
 enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6 };
 
@@ -60,6 +61,7 @@ public:
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_file(const std::filesystem::path& path, ReadLimits limits = {});
 
+    [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;

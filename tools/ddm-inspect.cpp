@@ -79,8 +79,10 @@ int main(int argc, char** argv) {
         if (const auto error = reader.validate_all()) {
             return report(*error);
         }
-        const auto root = reader.root_kind() == ddm::RootKind::list ? "list" : "field";
-        const auto profile = reader.profile() == ddm::Profile::packed ? "PackedDDM"
+        const auto root = reader.root_kind() == ddm::RootKind::sections ? "section"
+            : reader.root_kind() == ddm::RootKind::list ? "list" : "field";
+        const auto profile = reader.profile() == ddm::Profile::container ? "ContainerDDM"
+            : reader.profile() == ddm::Profile::packed ? "PackedDDM"
             : reader.profile() == ddm::Profile::schema ? "SchemaDDM" : "StandardDDM";
         std::cout << "Valid " << profile << ' ' << root << " root\n";
         return 0;
