@@ -13,7 +13,7 @@ The first reader release must support StandardDDM, SchemaDDM and PackedDDM, incl
 
 ## Current implementation
 
-The first C++20 implementation is available on [feat/binary-primitives](https://github.com/YoungLionOrganization/ddm-core/tree/feat/binary-primitives). On that branch, run the following command with Make and a C++20 compiler.
+The C++20 binary primitives are available on the main branch. From the repository root, run the following command with Make and a C++20 compiler.
 
 ```sh
 make test
