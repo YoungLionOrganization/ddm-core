@@ -69,10 +69,30 @@ void test_schema_records() {
           "schema field must remain within record");
 }
 
+void test_packed_record_array() {
+    constexpr auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 0, 3, 0, 1, 1, 2, 1, 2, 1, 18, 0, 0, 0,
+        5, 2, 0, 1, 1, 0, 2, 0, 7, 3, 3, 0, 8, 1, 1, 0,
+        0xff, 0, 0, 0, 0, 1, 0, 1,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(input));
+    const auto number = std::get<std::optional<ddm::FieldValue>>(reader.record_field(1, 7));
+    check(number && number->bytes == std::vector{B{0}, B{1}, B{0}}, "second packed record");
+    const auto flag = std::get<std::optional<ddm::FieldValue>>(reader.record_field(1, 8));
+    check(flag && flag->type == ddm::ValueType::boolean && flag->bytes == std::vector{B{1}},
+          "second packed record boolean");
+    check(!reader.validate_all(), "validate fixed record array");
+    const auto short_file = ddm::DocumentReader::open_memory(input.first(input.size() - 1));
+    check(std::get<DocumentError>(short_file).code == DocumentErrorCode::truncated_input,
+          "reject truncated packed record array before indexed access");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     test_schema_records();
+    test_packed_record_array();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
