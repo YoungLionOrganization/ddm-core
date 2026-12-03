@@ -78,6 +78,13 @@ struct DocumentReader::State {
     std::size_t id_width = 0;
     std::size_t length_width = 0;
     std::size_t type_width = 0;
+    struct Block {
+        std::uint64_t first;
+        std::uint64_t offset;
+        std::uint64_t stride;
+    };
+    std::vector<Block> blocks;
+    Profile profile = Profile::standard;
     RootKind root = RootKind::fields;
     std::uint64_t mode = 0;
     std::uint64_t common_type = 0;
@@ -148,9 +155,56 @@ struct DocumentReader::State {
         return value;
     }
 
+    void read_blocks() {
+        const auto block_count = read_uint(body, length_width);
+        if (block_count > limits.max_fields) {
+            fail(Code::resource_limit, body - length_width);
+        }
+        std::uint64_t first = 0;
+        for (std::uint64_t i = 0; i < block_count; ++i) {
+            const auto descriptor = body;
+            const auto count = read_uint(body, length_width);
+            const auto width = read_uint(body, length_width);
+            if (count == 0 || width == 0 || count > field_count - first) {
+                fail(Code::invalid_structure, descriptor);
+            }
+            if (count > (size - body) / width) {
+                fail(Code::truncated_input, body);
+            }
+            blocks.push_back(Block{first, body, width});
+            first += count;
+            body += count * width;
+        }
+        if (first != field_count || body != size) {
+            fail(Code::invalid_structure, body);
+        }
+    }
+
+    std::optional<FieldValue> scan_blocks(std::optional<std::uint64_t> index) const {
+        if (index) {
+            const auto next = std::ranges::upper_bound(blocks, *index, {}, &Block::first);
+            const auto& block = *std::prev(next);
+            return read_value(common_type, block.offset + (*index - block.first) * block.stride,
+                              block.stride);
+        }
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            const auto& block = blocks[i];
+            const auto end = i + 1 == blocks.size() ? field_count : blocks[i + 1].first;
+            auto offset = block.offset;
+            for (auto ordinal = block.first; ordinal < end; ++ordinal) {
+                static_cast<void>(read_value(common_type, offset, block.stride));
+                offset += block.stride;
+            }
+        }
+        return std::nullopt;
+    }
+
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
         if (index && *index >= field_count) {
             return std::nullopt;
+        }
+        if (mode == 3) {
+            return scan_blocks(index);
         }
         if (index && mode == 2) {
             // Opening the descriptor already checked count times stride.
@@ -218,11 +272,17 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (!std::ranges::equal(magic, std::span{prefix}.first<4>())) {
             fail(Code::invalid_magic, 0);
         }
-        constexpr std::array features{Byte{1}, Byte{0}, Byte{1}, Byte{0}};
-        if (!std::ranges::equal(features, std::span{prefix}.subspan<4, 4>())) {
+        if (prefix[4] != Byte{1} || prefix[5] != Byte{0}) {
             fail(Code::unsupported_feature, 4);
         }
-        if (prefix[13] > Byte{1}) {
+        if (prefix[6] != Byte{1} && prefix[6] != Byte{3}) {
+            fail(Code::unsupported_feature, 6);
+        }
+        state->profile = static_cast<Profile>(std::to_integer<unsigned>(prefix[6]));
+        if (prefix[7] != Byte{0}) {
+            fail(Code::unsupported_feature, 7);
+        }
+        if (prefix[13] > Byte{1} || (state->profile == Profile::packed && prefix[13] != Byte{1})) {
             fail(Code::unsupported_feature, 13);
         }
         for (std::size_t i = 8; i < 13; ++i) {
@@ -283,7 +343,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         state->body = header;
         if (state->root == RootKind::list) {
             state->mode = state->read_uint(state->body, 1);
-            if (state->mode > 2) {
+            const bool packed = state->profile == Profile::packed;
+            if ((packed && (state->mode == 0 || state->mode > 3)) ||
+                (!packed && state->mode > 2)) {
                 fail(Code::unsupported_feature, header);
             }
         }
@@ -309,6 +371,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 fail(Code::invalid_structure, state->body + payload);
             }
         }
+        if (state->mode == 3) {
+            state->read_blocks();
+        }
         return DocumentReader(std::move(state));
     } catch (const DocumentError& error) {
         return error;
@@ -331,6 +396,10 @@ DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::
     }
     state->size = static_cast<std::uint64_t>(end);
     return open(std::move(state));
+}
+
+Profile DocumentReader::profile() const noexcept {
+    return state_->profile;
 }
 
 RootKind DocumentReader::root_kind() const noexcept {

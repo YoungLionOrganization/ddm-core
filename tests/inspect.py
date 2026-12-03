@@ -53,5 +53,23 @@ def main():
             assert broken.returncode == 1 and "truncated_input" in broken.stderr, broken
 
 
+        packed_header = "44 44 4D 00 01 00 03 00 01 01 02 01 02 01 12 00 00 00"
+        for body, width in (
+            ("01 02 00 03 01 00 FF 03 00 00 00 01", 3),
+            ("02 02 00 03 03 00 FF 00 00 00 00 01", 3),
+            ("03 03 00 03 02 00 02 00 01 00 0A FF 01 00 03 00 00 00 01", 3),
+        ):
+            data = bytes.fromhex(packed_header + " " + body)
+            path.write_bytes(data)
+            valid = run("validate", path)
+            assert valid.returncode == 0 and valid.stdout == "Valid PackedDDM list root\n", valid
+            index = 2 if body.startswith("03") else 1
+            element = run("element", path, index)
+            assert element.returncode == 0 and element.stdout == f"UINT {width} bytes 00 00 01\n", element
+            path.write_bytes(data[:-1])
+            broken = run("validate", path)
+            assert broken.returncode == 1 and "truncated_input" in broken.stderr, broken
+
+
 if __name__ == "__main__":
     main()
