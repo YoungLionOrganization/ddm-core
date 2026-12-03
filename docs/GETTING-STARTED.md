@@ -44,3 +44,22 @@ A lookup scans earlier entry framing and skips those payloads. A successful look
 The field command prints the logical type, byte count and payload as hexadecimal. Diagnostics include absolute byte offsets and available field context.
 
 Use `ddm-inspect element FILE INDEX` for a zero-based list index. The C++ equivalent is `reader.at(index)`. A fixed-width list checks its entire extent at open and reads the selected element directly. Heterogeneous and variable-width lists traverse earlier framing to locate the requested element.
+
+## Records and mixed-profile files
+
+For the supported SchemaDDM records and PackedDDM fixed record arrays,
+`reader.record_field(index, id)` resolves a field against the schema
+descriptor. Both IDs and indexes are numeric. Fixed record arrays compute
+the record address by stride. Variable records scan preceding envelopes
+and keep each field inside its owning record.
+
+A ContainerDDM root uses `reader.section(id)` to open a bounded child
+document without loading its payload. The child inherits the original
+source lifetime. It uses its own header widths and registry. Call
+`child.resolve_reference(value)` to open the target section of a
+REFERENCE returned by that child. Calls on a child ordinarily report
+positions starting at the child's byte zero. A parent validation rebases
+child errors into the container. Reference resolution reports target
+opening errors relative to the parent container.
+
+See the [candidate wire rules](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md).
