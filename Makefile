@@ -8,3 +8,9 @@ test:
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp tests/document.cpp $(LDFLAGS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/standard.ddm"
+
+.PHONY: all
+all: ddm-inspect
+
+ddm-inspect: tools/ddm-inspect.cpp src/binary.cpp src/document.cpp include/ddm/binary.hpp include/ddm/document.hpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude tools/ddm-inspect.cpp src/binary.cpp src/document.cpp $(LDFLAGS) -o $@
