@@ -239,6 +239,28 @@ void test_additional_scalars() {
               invalid->field_id == 2, "reject zero-width exponent");
 }
 
+void test_nested_record_and_union() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 29, 0,
+        3, 1, 0x10, 1, 0x72, 2, 3, 1, 0x75, 3, 0x19, 1, 0x76,
+        2, 1, 4, 1, 2, 1, 9, 3, 3, 1, 1, 1,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto record = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+    const auto number = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(*record, 2));
+    check(number && number->type == ddm::ValueType::unsigned_integer &&
+              number->bytes == std::vector{B{9}}, "nested registry field");
+    const auto tagged = std::get<std::optional<ddm::FieldValue>>(reader.field(3));
+    const auto flag = std::get<std::optional<ddm::FieldValue>>(reader.nested_at(*tagged, 0));
+    check(flag && flag->type == ddm::ValueType::boolean && flag->bytes == std::vector{B{1}},
+          "decode union member");
+    bytes[33] = 99;
+    const auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
+    check(invalid && invalid->code == DocumentErrorCode::invalid_structure && invalid->offset == 33,
+          "reject unregistered nested field");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -249,6 +271,7 @@ int main(int argc, char** argv) {
     test_format_features();
     test_nested_values();
     test_additional_scalars();
+    test_nested_record_and_union();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
