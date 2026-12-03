@@ -17,14 +17,14 @@ The milestones below describe engineering work. Release claims require evidence 
 
 | Area | In main | Still required |
 |---|---|---|
-| Bootstrap and registries | Candidate header, width checks, field registry, embedded section registries | Versioned feature envelopes, custom type definitions, registry inheritance, and full schema registry |
-| Logical values | NULL, BOOL, stored arbitrary-width INT and UINT, UTF-8 STRING, BYTES, section-root references | Exact decimal, FLOAT, temporal values, nested records and collections, custom values and canonical comparison |
-| StandardDDM | Field, list and mixed roots. Heterogeneous, variable, fixed and nullable offset-indexed lists. | Block-adaptive and schema-record lists, nested composites, unions, and preservation of opaque optional fields |
+| Bootstrap and registries | Legacy 1.0 and development 1.1, opaque optional feature envelopes, field registry, section-local registries | Custom type definitions, registry inheritance, and full schema registry |
+| Logical values | NULL, BOOL, arbitrary-width integers, exact DECIMAL, FLOAT, temporal scalars, nested RECORD/LIST/TUPLE/UNION, section-root references | MAP/SET, custom values, canonical comparison and remaining compound types |
+| StandardDDM | Field, list and mixed roots. Heterogeneous, variable, fixed and nullable offset-indexed lists. | Block-adaptive and schema-record lists, remaining composites, dynamic registry fields, and opaque optional field preservation |
 | SchemaDDM | Fixed and inline records, nullable and optional fields | Tail and offset record layouts, defaults, dynamic fields, capacity and overflow layouts, schema evolution |
-| PackedDDM | Fixed and variable sequences, adaptive blocks, and fixed record arrays | Full scalar and schema combinations, limit cases, and independent layout-level release evidence |
+| PackedDDM | Fixed and variable sequences, adaptive blocks, fixed record arrays, RLE, bit packing and dictionary reads | Full scalar and schema combinations, limit cases, and independent layout-level release evidence |
 | ContainerDDM | Bounded mixed sections, local headers and registries, unknown optional sections, section-root references | Expanded reference targets, extension framing, transformed sections and release-level compatibility fixtures |
-| Encoding and storage | Bounded reads, checked offsets and strides, indexed access, and candidate StandardDDM field writing | Remaining codecs, general file writing and growth, blob chunks, snapshots, deltas, compression, encryption and mapped views |
-| Tools | `ddm-inspect` reports file framing, validates supported layouts and selects StandardDDM fields and elements | Semantic analyzer, optimizer, loss-aware converter, and complete validation and reporting |
+| Encoding and storage | Bounded reads, checked offsets and strides, indexed access, StandardDDM field writing, atomic file replacement, and read-only mapping | Remaining codecs, general file writing and growth, blob chunks, snapshots, deltas, compression and encryption |
+| Tools | `ddm-inspect` reports file framing, validates supported layouts, selects fields and elements, and upgrades 1.0 files to 1.1 | Semantic analyzer, optimizer, conversion between layouts, and complete validation and reporting |
 
 Current format decisions are in the [bootstrap draft](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md). Each supported layout needs a reviewed positive and negative vector. The release gate records complete results by profile. A passing CI build alone only establishes the behavior exercised by that suite.
 

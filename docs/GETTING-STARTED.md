@@ -73,3 +73,23 @@ payload bytes. The encoder selects shared widths, writes type information in
 the registry, and writes ID, length and value in the body. It returns an
 owned byte vector or a structured error. The output-size limit defaults to
 64 MiB. The encoder validates its result before returning it.
+
+## Work with 1.1 files
+
+Use `ddm-inspect convert INPUT OUTPUT` to validate an existing document and
+write it with a 1.1 outer header. Existing profile payloads, optional feature
+envelopes and embedded document versions are preserved. Conversion validates
+before replacement and has a 64 MiB input budget. It preserves the original
+file if validation or publication fails.
+
+`encode_standard_fields_v1_1` writes a 1.1 field root. For pre-encoded
+compound or decimal payloads, supply the metadata widths already used
+by those payloads. `nested_at` and `nested_field` access bounded child
+values. `decimal_parts` returns byte views of the exact coefficient and
+exponent. The original writer entry point continues to produce 1.0.
+
+`DocumentReader::open_mapped` opens a stable file through a read-only
+mapping when available and falls back to buffered reads. Do not modify or
+truncate the mapped file while a reader or one of its copies is in use.
+`publish_document` validates a same-directory staged file before replacing
+the target. Serialize writes and control the target directory.
