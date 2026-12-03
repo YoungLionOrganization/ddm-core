@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/document.hpp"
+#include "ddm/binary.hpp"
 #include "ddm/writer.hpp"
 #include "ddm/storage.hpp"
 
@@ -325,6 +326,33 @@ void test_schema_offset_tail() {
               invalid->field_id == 9, "offset tail cannot cross record boundary");
 }
 
+void test_packed_uint_writer() {
+    const auto verify = [](std::span<const std::uint64_t> input, ddm::PackedUIntLayout layout) {
+        const auto result = ddm::encode_packed_uint(input);
+        const auto& packed = std::get<ddm::EncodedPackedUInt>(result);
+        check(packed.plan.layout == layout, "select smallest packed layout");
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(packed.bytes));
+        check(!reader.validate_all() && reader.info().entry_count == input.size(), "validate optimized sequence");
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            const auto item = std::get<std::optional<ddm::FieldValue>>(reader.at(i));
+            const auto& payload = item.value().bytes;
+            ddm::BinaryReader bytes(payload);
+            std::uint64_t value = 0;
+            check(bytes.read_uint_le(payload.size(), value) == ddm::BinaryError::none &&
+                      value == input[i], "optimized sequence preserves values");
+        }
+    };
+    constexpr std::array<std::uint64_t, 4> varied{1, 2, 7, 4};
+    const std::vector<std::uint64_t> repeated(256, 42);
+    constexpr std::array<std::uint64_t, 2> wide{0xffffffffffffffffULL, 0xfffffffffffffffeULL};
+    verify(varied, ddm::PackedUIntLayout::bit_packed);
+    verify(repeated, ddm::PackedUIntLayout::run_length);
+    verify(wide, ddm::PackedUIntLayout::fixed);
+    verify({}, ddm::PackedUIntLayout::fixed);
+    check(std::get<DocumentError>(ddm::encode_packed_uint(varied, 8)).code ==
+          DocumentErrorCode::resource_limit, "optimizer respects output limit");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -339,6 +367,7 @@ int main(int argc, char** argv) {
     test_map_and_set();
     test_schema_defaults();
     test_schema_offset_tail();
+    test_packed_uint_writer();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

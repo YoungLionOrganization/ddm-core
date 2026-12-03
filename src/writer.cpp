@@ -150,4 +150,113 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     return encode_fields(fields, features, 1, max_output_bytes, widths);
 }
 
+DocumentResult<EncodedPackedUInt> encode_packed_uint(
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes) {
+    constexpr auto overflow = std::numeric_limits<std::size_t>::max();
+    const auto sum = [](std::size_t left, std::size_t right) {
+        return right > overflow - left ? overflow : left + right;
+    };
+    const auto product = [](std::size_t left, std::size_t right) {
+        return right != 0 && left > overflow / right ? overflow : left * right;
+    };
+    const auto count_width = metadata_width(values.size());
+    const auto largest = values.empty() ? std::uint64_t{0} : *std::ranges::max_element(values);
+    const auto byte_width = metadata_width(largest);
+    const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
+    const auto header = 16 + count_width;  // Empty registry.
+    const auto descriptor = header + 2 + count_width;
+    const auto fixed_bytes = sum(descriptor + count_width, product(values.size(), byte_width));
+    const auto packed_prefix = descriptor + 1;
+    const auto bit_count = product(values.size(), bits);
+    const auto packed_bytes = bit_count == overflow ? overflow
+        : sum(packed_prefix, bit_count / 8 + (bit_count % 8 != 0));
+    auto rle_bytes = descriptor + count_width;
+    std::size_t runs = 0;
+    const auto each_run = [&](auto visit) {
+        for (std::size_t first = 0; first < values.size();) {
+            auto end = first + 1;
+            while (end < values.size() && values[end] == values[first]) {
+                ++end;
+            }
+            visit(end - first, values[first]);
+            first = end;
+        }
+    };
+    each_run([&](std::size_t, std::uint64_t value) {
+        ++runs;
+        rle_bytes = sum(rle_bytes, 2 * count_width + metadata_width(value));
+    });
+
+    PackedUIntPlan plan{PackedUIntLayout::fixed, fixed_bytes, rle_bytes, packed_bytes};
+    auto length = fixed_bytes;
+    if (packed_bytes < length) {
+        plan.layout = PackedUIntLayout::bit_packed;
+        length = packed_bytes;
+    }
+    if (rle_bytes < length) {
+        plan.layout = PackedUIntLayout::run_length;
+        length = rle_bytes;
+    }
+    std::vector<std::byte> output;
+    if (length == overflow || length > max_output_bytes || length > output.max_size()) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    output.resize(length);
+    BinaryWriter writer(output);
+    const auto put = [&](std::size_t width, std::uint64_t value) {
+        return writer.write_uint_le(width, value) == BinaryError::none;
+    };
+    const auto error = [&]() {
+        return DocumentError{DocumentErrorCode::invalid_structure, writer.position(), std::nullopt};
+    };
+    const std::array prefix{
+        std::byte{0x44}, std::byte{0x44}, std::byte{0x4d}, std::byte{0},
+        std::byte{1}, std::byte{1}, std::byte{3}, std::byte{0},
+        std::byte{1}, std::byte{1}, static_cast<std::byte>(count_width),
+        std::byte{1}, std::byte{1}, std::byte{1},
+    };
+    if (writer.write_bytes(prefix) != BinaryError::none || !put(2, header) ||
+        !put(count_width, 0) || !put(1, static_cast<unsigned>(plan.layout)) ||
+        !put(count_width, values.size()) || !put(1, static_cast<unsigned>(ValueType::unsigned_integer))) {
+        return error();
+    }
+    switch (plan.layout) {
+        case PackedUIntLayout::fixed:
+            if (!put(count_width, byte_width)) {
+                return error();
+            }
+            for (const auto value : values) {
+                if (!put(byte_width, value)) {
+                    return error();
+                }
+            }
+            break;
+        case PackedUIntLayout::run_length: {
+            auto ok = put(count_width, runs);
+            each_run([&](std::size_t count, std::uint64_t value) {
+                const auto width = metadata_width(value);
+                ok = ok && put(count_width, count) && put(count_width, width) && put(width, value);
+            });
+            if (!ok) {
+                return error();
+            }
+            break;
+        }
+        case PackedUIntLayout::bit_packed: {
+            if (!put(1, bits)) {
+                return error();
+            }
+            auto data = std::span{output}.subspan(writer.position());
+            std::size_t position = 0;
+            for (auto value : values) {
+                for (std::size_t i = 0; i < bits; ++i, ++position, value >>= 1) {
+                    data[position / 8] |= static_cast<std::byte>((value & 1) << (position % 8));
+                }
+            }
+            break;
+        }
+    }
+    return EncodedPackedUInt{plan, std::move(output)};
+}
+
 }  // namespace ddm

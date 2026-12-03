@@ -38,4 +38,23 @@ struct MetadataWidths {
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
     MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
+
+struct PackedUIntPlan {
+    PackedUIntLayout layout;
+    std::size_t fixed_bytes;
+    std::size_t run_length_bytes;
+    std::size_t bit_packed_bytes;
+};
+
+struct EncodedPackedUInt {
+    PackedUIntPlan plan;
+    std::vector<std::byte> bytes;
+};
+
+// Choose the smallest complete encoding for machine-width UINT values.
+// Ties prefer fixed, then bit-packed, then run-length storage.
+[[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint(
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 }  // namespace ddm
