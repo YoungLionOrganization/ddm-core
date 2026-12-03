@@ -4,6 +4,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/writer.hpp"
 #include "ddm/storage.hpp"
+#include "ddm/transform.hpp"
 
 #include <array>
 #include <cstdio>
@@ -372,6 +373,30 @@ void test_blob_ranges() {
     check(error && error->code == DocumentErrorCode::integrity_failure, "detect corrupted blob chunk");
 }
 
+void test_compressed_blob() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 0x10, 0, 1, 1, 1, 1, 1, 1, 17, 0,
+        0, 10, 1, 1, 18, 9, 0x3b, 0xcb, 0x79, 0x0d,
+        0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x09, 0x49, 0, 0,
+        0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(reader.blob_size() == 9, "read compressed blob metadata without decoding");
+    const auto result = reader.blob_range(2, 3);
+    if (ddm::zstd_available()) {
+        check(std::get<std::vector<B>>(result) == std::vector{B{0x33}, B{0x34}, B{0x35}},
+              "read logical range of compressed blob");
+    } else {
+        check(std::get<DocumentError>(result).code == DocumentErrorCode::provider_unavailable,
+              "report disabled compression provider");
+    }
+    bytes.back() = 0;
+    const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto error = damaged.validate_all();
+    check(error && error->code == DocumentErrorCode::integrity_failure, "verify stored CRC before provider");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -388,6 +413,7 @@ int main(int argc, char** argv) {
     test_schema_offset_tail();
     test_packed_uint_writer();
     test_blob_ranges();
+    test_compressed_blob();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
