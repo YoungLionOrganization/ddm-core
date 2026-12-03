@@ -2,9 +2,12 @@
 
 #pragma once
 
+#include "ddm/transform.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,6 +28,7 @@ enum class DocumentErrorCode {
     provider_unavailable,
     integrity_failure,
     destination_exists,
+    key_unavailable,
 };
 
 struct DocumentError {
@@ -42,6 +46,7 @@ struct ReadLimits {
     std::size_t max_container_depth = 16;
     std::size_t max_value_bytes = 16 * 1024 * 1024;
     std::size_t max_value_depth = 64;
+    std::function<std::optional<Aes256Key>(std::uint64_t)> section_key{};
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, blob = 0x10, container = 0x14 };

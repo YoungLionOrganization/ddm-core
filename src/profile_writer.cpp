@@ -4,6 +4,7 @@
 
 #include "ddm/binary.hpp"
 #include "ddm/transform.hpp"
+#include "section_transform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -72,8 +73,7 @@ public:
         number(widths.length, 0);
     }
 
-    std::vector<std::byte> finish() {
-        ReadLimits limits;
+    std::vector<std::byte> finish(ReadLimits limits = {}) {
         limits.max_value_bytes = limit_;
         const auto reader = DocumentReader::open_memory(bytes_, limits);
         if (const auto* error = std::get_if<DocumentError>(&reader)) {
@@ -85,6 +85,8 @@ public:
         return std::move(bytes_);
     }
 
+    std::vector<std::byte> take() && { return std::move(bytes_); }
+
 private:
     std::vector<std::byte> bytes_;
     std::size_t limit_;
@@ -93,7 +95,7 @@ private:
 }  // namespace
 
 DocumentResult<std::vector<std::byte>> encode_container(std::span<const ContainerSection> sections,
-                                                       std::size_t max_output_bytes) {
+                                                       std::size_t max_output_bytes, ReadLimits verification) {
     try {
         ProfileOutput output(max_output_bytes);
         std::uint64_t max_id = 0;
@@ -118,7 +120,7 @@ DocumentResult<std::vector<std::byte>> encode_container(std::span<const Containe
             }
             output.number(widths.id, section.id);
             output.number(1, section.profile);
-            output.number(1, section.required);
+            output.number(1, (section.required ? 1u : 0u) | (section.encrypted ? 2u : 0u));
             output.number(widths.offset, start);
             output.number(widths.length, section.document.size());
             start += section.document.size();
@@ -126,7 +128,37 @@ DocumentResult<std::vector<std::byte>> encode_container(std::span<const Containe
         for (const auto& section : sections) {
             output.append(section.document);
         }
-        return output.finish();
+        return output.finish(std::move(verification));
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::vector<std::byte>> encode_encrypted_section(
+    ContainerSection plaintext, std::uint64_t key_id, const Aes256Key& key,
+    std::size_t max_output_bytes) {
+    try {
+        ProfileOutput output(max_output_bytes);
+        if (plaintext.encrypted || plaintext.document.empty()) {
+            output.fail(DocumentErrorCode::invalid_structure);
+        }
+        if (output.remaining() < detail::encrypted_section_overhead) {
+            output.fail(DocumentErrorCode::resource_limit);
+        }
+        const auto aad = detail::section_aad(plaintext.id, plaintext.profile, plaintext.required, key_id);
+        auto encrypted = encrypt_aes256_gcm(plaintext.document, key, aad,
+                                           output.remaining() - detail::encrypted_section_overhead);
+        if (const auto* error = std::get_if<TransformError>(&encrypted)) {
+            output.fail(*error == TransformError::provider_unavailable ? DocumentErrorCode::provider_unavailable
+                      : *error == TransformError::resource_limit ? DocumentErrorCode::resource_limit
+                                                                  : DocumentErrorCode::integrity_failure);
+        }
+        const auto& block = std::get<AesGcmBlock>(encrypted);
+        output.number(8, key_id);
+        output.append(block.nonce);
+        output.append(block.tag);
+        output.append(block.ciphertext);
+        return std::move(output).take();
     } catch (const DocumentError& error) {
         return error;
     }

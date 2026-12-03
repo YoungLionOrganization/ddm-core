@@ -3,6 +3,7 @@
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/transform.hpp"
+#include "section_transform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -93,12 +94,14 @@ struct DocumentReader::State {
         std::uint64_t id;
         std::uint64_t profile;
         bool required;
+        bool encrypted;
         std::uint64_t offset;
         std::uint64_t length;
     };
     std::vector<Section> sections;
     std::unordered_map<std::uint64_t, std::size_t> section_index;
     std::span<const Byte> memory;
+    std::vector<Byte> authenticated_bytes;
     std::shared_ptr<const void> mapping;
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
@@ -166,7 +169,7 @@ struct DocumentReader::State {
         if (out.empty()) {
             return;
         }
-        if (parent) {
+        if (parent && authenticated_bytes.empty()) {
             try {
                 parent->read(parent_offset + offset, out);
             } catch (DocumentError& error) {
@@ -614,11 +617,15 @@ struct DocumentReader::State {
             const auto flag = read_uint(body, 1);
             const auto offset = read_uint(body, offset_width);
             const auto length = read_uint(body, length_width);
-            if (length == 0 || flag > 1 || !section_index.emplace(id, sections.size()).second) {
+            const auto max_flags = profile == Profile::container && version.minor == 1 ? 3u : 1u;
+            const bool encrypted = (flag & 2) != 0;
+            if (length == 0 || flag > max_flags ||
+                (encrypted && length <= detail::encrypted_section_overhead) ||
+                !section_index.emplace(id, sections.size()).second) {
                 fail(Code::invalid_structure, start);
             }
             check_range(offset, length);
-            sections.push_back(Section{id, kind, flag == 1, offset, length});
+            sections.push_back(Section{id, kind, (flag & 1) != 0, encrypted, offset, length});
         }
         if (root == RootKind::mixed &&
             (sections.size() != 2 || sections[0].id != 0 || sections[1].id != 1 ||
@@ -637,6 +644,40 @@ struct DocumentReader::State {
         if (next != size) {
             fail(Code::invalid_structure, next);
         }
+    }
+
+    std::vector<Byte> decrypt_section(const Section& item) const {
+        if (!aes_gcm_available()) {
+            fail(Code::provider_unavailable, item.offset);
+        }
+        const auto ciphertext_size = item.length - detail::encrypted_section_overhead;
+        if (ciphertext_size > limits.max_value_bytes) {
+            fail(Code::resource_limit, item.offset);
+        }
+        AesGcmBlock block;
+        if (ciphertext_size > block.ciphertext.max_size()) {
+            fail(Code::resource_limit, item.offset);
+        }
+        auto cursor = item.offset;
+        const auto key_id = read_uint(cursor, 8);
+        const auto key = limits.section_key ? limits.section_key(key_id) : std::nullopt;
+        if (!key) {
+            fail(Code::key_unavailable, item.offset);
+        }
+        read(cursor, block.nonce);
+        cursor += block.nonce.size();
+        read(cursor, block.tag);
+        cursor += block.tag.size();
+        block.ciphertext.resize(static_cast<std::size_t>(ciphertext_size));
+        read(cursor, block.ciphertext);
+        const auto aad = detail::section_aad(item.id, static_cast<std::uint8_t>(item.profile),
+                                             item.required, key_id);
+        auto result = decrypt_aes256_gcm(block, *key, aad, limits.max_value_bytes);
+        if (const auto* error = std::get_if<TransformError>(&result)) {
+            fail(*error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
+                 item.offset);
+        }
+        return std::get<std::vector<Byte>>(std::move(result));
     }
 
     void check_fixed_extent() const {
@@ -1356,6 +1397,9 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
 
 bool DocumentReader::is_mapped() const noexcept {
     for (auto* state = state_.get(); state != nullptr; state = state->parent.get()) {
+        if (!state->authenticated_bytes.empty()) {
+            return false;
+        }
         if (state->mapping) {
             return true;
         }
@@ -1385,14 +1429,23 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
     child->parent_offset = item->offset;
     child->depth = state_->depth + 1;
     child->size = item->length;
+    if (item->encrypted) {
+        try {
+            child->authenticated_bytes = state_->decrypt_section(*item);
+            child->memory = child->authenticated_bytes;
+            child->size = child->authenticated_bytes.size();
+        } catch (const DocumentError& error) {
+            return error;
+        }
+    }
     auto opened = open(std::move(child));
     if (auto* error = std::get_if<DocumentError>(&opened)) {
-        error->offset += item->offset;
+        error->offset = item->encrypted ? item->offset : item->offset + error->offset;
         return *error;
     }
     auto& reader = std::get<DocumentReader>(opened);
     if (static_cast<std::uint64_t>(reader.profile()) != item->profile) {
-        return DocumentError{Code::invalid_structure, item->offset + 6, std::nullopt};
+        return DocumentError{Code::invalid_structure, item->offset + (item->encrypted ? 0u : 6u), std::nullopt};
     }
     if (state_->root == RootKind::mixed &&
         reader.root_kind() != (id == 0 ? RootKind::fields : RootKind::list)) {
@@ -1595,7 +1648,7 @@ std::optional<DocumentError> DocumentReader::validate_all() const {
                 }
                 if (const auto& child = std::get<std::optional<DocumentReader>>(result)) {
                     if (auto error = child->validate_all()) {
-                        error->offset += entry.offset;
+                        error->offset = entry.encrypted ? entry.offset : entry.offset + error->offset;
                         return error;
                     }
                 }

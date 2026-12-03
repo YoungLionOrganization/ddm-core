@@ -62,6 +62,7 @@ struct ContainerSection {
     std::uint8_t profile;
     bool required;
     std::span<const std::byte> document;
+    bool encrypted = false;
 };
 
 struct BlobChunkInput {
@@ -70,7 +71,13 @@ struct BlobChunkInput {
 };
 
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_container(
-    std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits verification = {});
+
+// Prepare an encrypted extent for a directory entry with the same identity.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_encrypted_section(
+    ContainerSection plaintext, std::uint64_t key_id, const Aes256Key& key,
+    std::size_t max_output_bytes = 64 * 1024 * 1024);
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob(
     std::span<const BlobChunkInput> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
 

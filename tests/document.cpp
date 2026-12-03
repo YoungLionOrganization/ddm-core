@@ -486,6 +486,48 @@ void test_schema_writer_layouts() {
     check(resolved && resolved->bytes == std::vector(text.begin(), text.end()), "write schema default");
 }
 
+void test_encrypted_container() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 0x14, 0, 1, 1, 1, 1, 1, 0, 17, 0, 0, 1,
+        7, 1, 3, 23, 54, 9, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xa3, 0x55, 0x7f, 0x8e, 0xa4, 0xd3, 0x05, 0x28,
+        0x3e, 0x64, 0x1e, 0x38, 0xe1, 0xd4, 0xc8, 0x14,
+        0x8a, 0xe3, 0x0d, 0x3d, 0x4c, 0x60, 0x6a, 0x6e, 0x06,
+        0x4f, 0xc4, 0xd2, 0xbb, 0xf3, 0x8c, 0x18, 0x72, 0x60,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto unavailable = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
+    check(unavailable && unavailable->code == (ddm::aes_gcm_available()
+              ? DocumentErrorCode::key_unavailable : DocumentErrorCode::provider_unavailable),
+          "distinguish missing key from disabled provider");
+    if (!ddm::aes_gcm_available()) {
+        return;
+    }
+
+    ddm::ReadLimits limits;
+    limits.section_key = [](std::uint64_t id) -> std::optional<ddm::Aes256Key> {
+        return id == 9 ? std::optional{ddm::Aes256Key{}} : std::nullopt;
+    };
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input, limits));
+    const auto child = std::get<std::optional<DocumentReader>>(reader.section(7));
+    check(child && child->info().entry_count == 0 && !reader.validate_all(),
+          "open independent encrypted section vector");
+    bytes[18] = 8;
+    const auto renamed = std::get<DocumentReader>(DocumentReader::open_memory(input, limits)).validate_all();
+    check(renamed && renamed->code == DocumentErrorCode::integrity_failure && renamed->offset == 23,
+          "authenticate directory identity before parsing");
+
+    const ddm::ContainerSection plain{7, 1, true, fixture};
+    const auto encrypted = std::get<std::vector<B>>(
+        ddm::encode_encrypted_section(plain, 9, ddm::Aes256Key{}));
+    const std::array sections{ddm::ContainerSection{6, 1, true, fixture},
+                              ddm::ContainerSection{7, 1, true, encrypted, true}};
+    const auto output = std::get<std::vector<B>>(ddm::encode_container(sections, 1024, limits));
+    const auto relocated = std::get<DocumentReader>(DocumentReader::open_memory(output, limits));
+    check_document(std::get<std::optional<DocumentReader>>(relocated.section(7)).value());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -505,6 +547,7 @@ int main(int argc, char** argv) {
     test_compressed_blob();
     test_profile_writers();
     test_schema_writer_layouts();
+    test_encrypted_container();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
