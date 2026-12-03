@@ -23,12 +23,17 @@ def main():
 
         valid = run("validate", path)
         assert valid.returncode == 0 and valid.stdout == "Valid StandardDDM field root\n", valid
+        analyzed = run("analyze", path)
+        assert analyzed.returncode == 0 and "File bytes: 61" in analyzed.stdout, analyzed
+        assert "Header bytes: 42" in analyzed.stdout and "Body bytes: 19" in analyzed.stdout, analyzed
+        assert "Root entries: 3" in analyzed.stdout
         field = run("field", path, 2)
         assert field.returncode == 0 and field.stdout == "UINT 1 bytes 14\n", field
         assert run("field", path, 4).returncode == 3
         assert run("field", path, -1).returncode == 2
         path.write_bytes(data[:-1])
         assert run("field", path, 1).returncode == 0
+        assert run("analyze", path).returncode == 0
         broken = run("validate", path)
         assert broken.returncode == 1 and "truncated_input at byte 57" in broken.stderr, broken
 

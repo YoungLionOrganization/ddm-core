@@ -47,7 +47,7 @@ int report(const ddm::DocumentError& error) {
 }
 
 int usage() {
-    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX\n";
+    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect analyze FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX\n";
     return 2;
 }
 
@@ -55,9 +55,10 @@ int usage() {
 
 int main(int argc, char** argv) {
     const bool validate = argc == 3 && std::string_view(argv[1]) == "validate";
+    const bool analyze = argc == 3 && std::string_view(argv[1]) == "analyze";
     const bool field = argc == 4 && std::string_view(argv[1]) == "field";
     const bool element = argc == 4 && std::string_view(argv[1]) == "element";
-    if (!validate && !field && !element) {
+    if (!validate && !analyze && !field && !element) {
         return usage();
     }
 
@@ -76,16 +77,29 @@ int main(int argc, char** argv) {
         return report(*error);
     }
     const auto& reader = std::get<ddm::DocumentReader>(opened);
-    if (validate) {
-        if (const auto error = reader.validate_all()) {
-            return report(*error);
-        }
+    if (validate || analyze) {
         const auto root = reader.root_kind() == ddm::RootKind::sections ? "section"
             : reader.root_kind() == ddm::RootKind::mixed ? "mixed"
             : reader.root_kind() == ddm::RootKind::list ? "list" : "field";
         const auto profile = reader.profile() == ddm::Profile::container ? "ContainerDDM"
             : reader.profile() == ddm::Profile::packed ? "PackedDDM"
             : reader.profile() == ddm::Profile::schema ? "SchemaDDM" : "StandardDDM";
+        if (analyze) {
+            const auto info = reader.info();
+            std::cout << "Profile: " << profile << '\n'
+                      << "Root: " << root << '\n'
+                      << "File bytes: " << info.file_bytes << '\n'
+                      << "Header bytes: " << info.header_bytes << '\n'
+                      << "Body bytes: " << info.file_bytes - info.header_bytes << '\n'
+                      << "Root entries: " << info.entry_count << '\n'
+                      << "Metadata widths (ID/TYPE/LENGTH/REF/OFFSET): "
+                      << info.id_width << '/' << info.type_width << '/' << info.length_width
+                      << '/' << info.ref_width << '/' << info.offset_width << '\n';
+            return 0;
+        }
+        if (const auto error = reader.validate_all()) {
+            return report(*error);
+        }
         std::cout << "Valid " << profile << ' ' << root << " root\n";
         return 0;
     }

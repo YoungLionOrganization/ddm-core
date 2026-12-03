@@ -46,6 +46,19 @@ enum class RootKind { fields, list, sections, mixed };
 
 enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6, reference = 0x15 };
 
+struct DocumentInfo {
+    Profile profile;
+    RootKind root;
+    std::uint64_t file_bytes;
+    std::uint64_t header_bytes;
+    std::uint64_t entry_count;
+    std::size_t id_width;
+    std::size_t type_width;
+    std::size_t length_width;
+    std::size_t ref_width;
+    std::size_t offset_width;
+};
+
 struct FieldValue {
     ValueType type;
     // Integer payloads retain their full little-endian representation.
@@ -63,6 +76,7 @@ public:
 
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;
+    [[nodiscard]] DocumentInfo info() const noexcept;
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;

@@ -87,6 +87,7 @@ struct DocumentReader::State {
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
     std::uint64_t size = 0;
+    std::uint64_t header_size = 0;
     std::size_t id_width = 0;
     std::size_t length_width = 0;
     std::size_t type_width = 0;
@@ -641,6 +642,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (prefix.size() + cursor.position() != header) {
             fail(Code::invalid_structure, prefix.size() + cursor.position());
         }
+        state->header_size = header;
         state->body = header;
         if (state->root == RootKind::list) {
             state->mode = state->read_uint(state->body, 1);
@@ -757,6 +759,12 @@ DocumentResult<DocumentReader> DocumentReader::resolve_reference(const FieldValu
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+DocumentInfo DocumentReader::info() const noexcept {
+    return {state_->profile, state_->root, state_->size, state_->header_size, state_->field_count,
+            state_->id_width, state_->type_width, state_->length_width, state_->ref_width,
+            state_->offset_width};
 }
 
 Profile DocumentReader::profile() const noexcept {
