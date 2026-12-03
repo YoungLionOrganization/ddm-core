@@ -37,6 +37,8 @@ struct ReadLimits {
     std::size_t max_value_bytes = 16 * 1024 * 1024;
 };
 
+enum class RootKind { fields, list };
+
 enum class ValueType { integer = 2, unsigned_integer = 3, string = 5, bytes = 6 };
 
 struct FieldValue {
@@ -54,6 +56,8 @@ public:
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_file(const std::filesystem::path& path, ReadLimits limits = {});
 
+    [[nodiscard]] RootKind root_kind() const noexcept;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
