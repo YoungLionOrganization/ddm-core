@@ -9,6 +9,8 @@ concurrency: ddm-core-release
 jobs:
   gate:
     runs-on: ubuntu-24.04
+    outputs:
+      readiness: ${{ steps.readiness.outputs.state }}
     steps:
       - name: Require main
         run: test "$GITHUB_REF" = refs/heads/main
@@ -16,12 +18,42 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 scripts/release.py gate
+      - name: Determine publication readiness
+        id: readiness
+        run: |
+          state=$(python3 scripts/release.py readiness)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = candidate ]; then
+            {
+              echo "### Source candidate only"
+              echo "The release manifest needs a reviewed conformance report."
+              echo "After CI succeeds, this run packages a commit-stamped source candidate as an Actions artifact."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
   verify:
     needs: gate
     uses: ./.github/workflows/ci.yml
+  candidate:
+    needs: [gate, verify]
+    if: needs.gate.outputs.readiness == 'candidate'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build source candidate and verify checksums
+        run: |
+          python3 scripts/release.py candidate --output dist/candidate
+          cd dist/candidate
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ddm-core-source-candidate
+          path: dist/candidate/*
+          if-no-files-found: error
   stage:
-    needs: verify
+    needs: [gate, verify]
+    if: needs.gate.outputs.readiness == 'release'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

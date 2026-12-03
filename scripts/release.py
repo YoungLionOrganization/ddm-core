@@ -43,9 +43,12 @@ def verify_report(metadata, sha):
             raise SystemExit(f"missing passing conformance result for {profile}")
 
 
-def stage(metadata, sha, output):
-    verify_report(metadata, sha)
+def stage(metadata, sha, output, *, candidate=False):
+    if not candidate:
+        verify_report(metadata, sha)
     tag = f'v{metadata["version"]}'
+    if candidate:
+        tag += f"-candidate-{sha[:12]}"
     prefix = f"ddm-core-{tag}"
     output.mkdir(parents=True, exist_ok=True)
     archives = [output / f"{prefix}.{extension}" for extension in ("tar.gz", "zip")]
@@ -57,16 +60,23 @@ def stage(metadata, sha, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "gate", "stage"))
+    parser.add_argument("action", choices=("check", "gate", "stage", "candidate", "readiness"))
     parser.add_argument("--output", type=Path, default=Path("dist/release"))
     args = parser.parse_args()
     metadata = load_manifest()
     if args.action != "check":
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        if args.action == "readiness":
+            if not metadata["conformance_report"]:
+                print("candidate")
+                return
+            verify_report(metadata, sha)
+            print("release")
+            return
         if args.action == "gate":
             verify_report(metadata, sha)
         else:
-            stage(metadata, sha, args.output)
+            stage(metadata, sha, args.output, candidate=args.action == "candidate")
     print(f'ddm-core v{metadata["version"]}')
 
 
