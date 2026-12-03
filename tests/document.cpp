@@ -261,6 +261,28 @@ void test_nested_record_and_union() {
           "reject unregistered nested field");
 }
 
+void test_map_and_set() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 25, 0,
+        2, 1, 0x12, 1, 0x6d, 2, 0x13, 1, 0x73,
+        2, 1, 7, 1, 3, 1, 1, 5, 1, 0x41,
+        2, 8, 2, 3, 1, 1, 3, 2, 0, 1,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(!reader.validate_all(), "validate scalar-keyed map and set");
+    const auto map = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+    const auto entry = std::get<std::optional<ddm::MapEntry>>(reader.map_entry(*map, 0));
+    check(entry && entry->key.bytes == std::vector{B{1}} &&
+              entry->value.bytes == std::vector{B{0x41}}, "read typed map entry");
+    check(!std::get<std::optional<ddm::MapEntry>>(reader.map_entry(*map, 1)), "absent map entry");
+    bytes[bytes.size() - 2] = 1;
+    bytes.back() = 0;
+    auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
+    check(invalid && invalid->code == DocumentErrorCode::invalid_structure &&
+              invalid->field_id == 2, "reject logically duplicate set elements");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -272,6 +294,7 @@ int main(int argc, char** argv) {
     test_nested_values();
     test_additional_scalars();
     test_nested_record_and_union();
+    test_map_and_set();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

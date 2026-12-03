@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -197,7 +198,51 @@ struct DocumentReader::State {
 
     static bool composite(ValueType type) noexcept {
         return type == ValueType::record || type == ValueType::list ||
-               type == ValueType::tuple || type == ValueType::union_value;
+               type == ValueType::tuple || type == ValueType::union_value ||
+               type == ValueType::map || type == ValueType::set;
+    }
+
+    struct ScalarIdentity {
+        ValueType type;
+        std::span<const Byte> bytes;
+
+        bool operator<(const ScalarIdentity& other) const {
+            if (type != other.type) {
+                return type < other.type;
+            }
+            return std::ranges::lexicographical_compare(bytes, other.bytes);
+        }
+    };
+
+    static ScalarIdentity scalar_identity(const ChildValue& item) {
+        auto bytes = item.bytes;
+        switch (item.type) {
+            case ValueType::unsigned_integer:
+                while (bytes.size() > 1 && bytes.back() == Byte{0}) {
+                    bytes = bytes.first(bytes.size() - 1);
+                }
+                break;
+            case ValueType::integer:
+            case ValueType::timestamp:
+            case ValueType::duration:
+                while (bytes.size() > 1) {
+                    const auto next = std::to_integer<unsigned>(bytes[bytes.size() - 2]);
+                    const auto extension = (next & 0x80) != 0 ? Byte{0xff} : Byte{0};
+                    if (bytes.back() != extension) {
+                        break;
+                    }
+                    bytes = bytes.first(bytes.size() - 1);
+                }
+                break;
+            case ValueType::null:
+            case ValueType::boolean:
+            case ValueType::string:
+            case ValueType::bytes:
+                break;
+            default:
+                fail(Code::unsupported_feature, item.offset);
+        }
+        return {item.type, bytes};
     }
 
     template<class Visitor>
@@ -212,7 +257,13 @@ struct DocumentReader::State {
             }
             return value;
         };
-        const auto count = type == ValueType::union_value ? 1 : next(length_width);
+        auto count = type == ValueType::union_value ? 1 : next(length_width);
+        if (type == ValueType::map) {
+            if (count > limits.max_fields / 2) {
+                fail(Code::resource_limit, offset);
+            }
+            count *= 2;
+        }
         if (count > limits.max_fields) {
             fail(Code::resource_limit, offset);
         }
@@ -284,12 +335,17 @@ struct DocumentReader::State {
             if (depth >= std::min<std::size_t>(limits.max_value_depth, 256)) {
                 fail(Code::resource_limit, offset);
             }
+            std::set<ScalarIdentity> identities;
             visit_children(type, bytes, offset, [&](const ChildValue& item) {
                 if (nodes == limits.max_fields) {
                     fail(Code::resource_limit, item.offset);
                 }
                 ++nodes;
                 validate_value(item.type, item.bytes, item.offset, depth + 1, nodes);
+                if ((type == ValueType::set || (type == ValueType::map && item.key % 2 == 0)) &&
+                    !identities.insert(scalar_identity(item)).second) {
+                    fail(Code::invalid_structure, item.offset);
+                }
             });
             return;
         }
@@ -358,7 +414,7 @@ struct DocumentReader::State {
 
     std::optional<FieldValue> nested_lookup(const FieldValue& value, std::uint64_t key,
                                             bool field) const {
-        if (!composite(value.type) || field != (value.type == ValueType::record)) {
+        if (!composite(value.type) || value.type == ValueType::map || field != (value.type == ValueType::record)) {
             fail(Code::invalid_structure, 0);
         }
         if (value.bytes.size() > limits.max_value_bytes) {
@@ -1275,6 +1331,35 @@ DocumentResult<std::optional<FieldValue>>
 DocumentReader::nested_field(const FieldValue& value, std::uint64_t id) const {
     try {
         return state_->nested_lookup(value, id, true);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::optional<MapEntry>>
+DocumentReader::map_entry(const FieldValue& value, std::uint64_t index) const {
+    try {
+        if (value.type != ValueType::map) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (value.bytes.size() > state_->limits.max_value_bytes) {
+            fail(Code::resource_limit, 0);
+        }
+        std::uint64_t nodes = 0;
+        state_->validate_value(value.type, value.bytes, 0, 0, nodes);
+        std::optional<MapEntry> result;
+        state_->visit_children(value.type, value.bytes, 0, [&](const State::ChildValue& item) {
+            if (item.key / 2 != index) {
+                return;
+            }
+            FieldValue member{item.type, {item.bytes.begin(), item.bytes.end()}};
+            if (item.key % 2 == 0) {
+                result.emplace(MapEntry{std::move(member), FieldValue{ValueType::null, {}}});
+            } else {
+                result->value = std::move(member);
+            }
+        });
+        return result;
     } catch (const DocumentError& error) {
         return error;
     }
