@@ -13,6 +13,21 @@ The milestones below describe engineering work. Release claims require evidence 
 | 7. Storage and transforms | Section publication and reference rules | Verify relocation, overflow, immutable snapshots, deltas, lazy and mapped reads, and chunked blobs. Force a metadata width upgrade independently from payload growth. A previously published snapshot must still resolve its objects. |
 | 8. Tooling and release | Stable file diagnostics and conformance cases | Analyze physical costs, validate structure and convert known layouts. Verify behavior with opaque optional extensions. Publish platform results and known limitations with the corresponding spec and fixture revisions. |
 
+## Current implementation and release gaps
+
+| Area | In main | Still required |
+|---|---|---|
+| Bootstrap and registries | Candidate header, width checks, field registry, embedded section registries | Versioned feature envelopes, custom type definitions, registry inheritance, and full schema registry |
+| Logical values | NULL, BOOL, stored arbitrary-width INT and UINT, UTF-8 STRING, BYTES, section-root references | Exact decimal, FLOAT, temporal values, nested records and collections, custom values and canonical comparison |
+| StandardDDM | Field, list and mixed roots. Heterogeneous, variable, fixed and nullable offset-indexed lists. | Block-adaptive and schema-record lists, nested composites, unions, and preservation of opaque optional fields |
+| SchemaDDM | Fixed and inline records, nullable and optional fields | Tail and offset record layouts, defaults, dynamic fields, capacity and overflow layouts, schema evolution |
+| PackedDDM | Fixed and variable sequences, adaptive blocks, and fixed record arrays | Full scalar and schema combinations, limit cases, and independent layout-level release evidence |
+| ContainerDDM | Bounded mixed sections, local headers and registries, unknown optional sections, section-root references | Expanded reference targets, extension framing, transformed sections and release-level compatibility fixtures |
+| Encoding and storage | Bounded reads, checked offsets and strides, and indexed access in fixed layouts | Remaining codecs, file writing and growth, blob chunks, snapshots, deltas, compression, encryption and mapped views |
+| Tools | `ddm-inspect` validates supported layouts and selects StandardDDM fields and elements | Semantic analyzer, optimizer, loss-aware converter, and complete validation and reporting |
+
+Current format decisions are in the [bootstrap draft](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md). Each supported layout needs a reviewed positive and negative vector. The release gate records complete results by profile. A passing CI build alone only establishes the behavior exercised by that suite.
+
 ## A repeatable release check
 
 1. Construct one logical record with a UINT, a nullable string and a collection. Create compatible StandardDDM, SchemaDDM and PackedDDM representations wherever the chosen layout admits that shape.

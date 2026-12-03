@@ -25,8 +25,8 @@ Field 2 prints `UINT 1 bytes 14`. The payload byte `14` is hexadecimal for 20. T
 | Capability | Current implementation |
 |---|---|
 | Binary primitives | Bounded byte spans and unsigned little-endian metadata of one through eight bytes |
-| Candidate StandardDDM roots | Field roots and heterogeneous, homogeneous variable-width and homogeneous fixed-width and nullable offset-indexed list roots |
-| SchemaDDM | Fixed and inline variable-width records |
+| Candidate StandardDDM roots | Field, list and mixed roots, with heterogeneous, homogeneous variable-width and homogeneous fixed-width and nullable offset-indexed list roots |
+| SchemaDDM | Fixed, inline variable-width, optional and nullable records |
 | PackedDDM | Fixed, variable, block-adaptive sequences and fixed record arrays |
 | ContainerDDM | Bounded mixed-profile sections and section-root references |
 | Payloads | NULL, BOOL, INT, UINT, UTF-8 STRING, BYTES and section references. Integers retain their complete stored representation. |
