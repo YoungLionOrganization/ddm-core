@@ -47,9 +47,32 @@ void check_document(const DocumentReader& reader) {
     check(!reader.validate_all(), "validate fixture");
 }
 
+void test_schema_records() {
+    // Schema 1 revision 1, field 7 is a three-byte UINT and field 8 is a STRING.
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 0, 2, 0, 1, 1, 2, 1, 2, 1, 18, 0, 0, 0,
+        5, 1, 0, 1, 1, 0, 2, 0, 7, 3, 3, 0, 8, 5, 0, 0,
+        6, 0, 0, 1, 0, 1, 0, 0x41,
+    });
+    auto open = [&] { return ddm::DocumentReader::open_memory(std::as_bytes(std::span{bytes})); };
+    auto reader = std::get<ddm::DocumentReader>(open());
+    const auto value = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 7));
+    check(value && value->bytes == std::vector{B{0}, B{1}, B{0}}, "schema fixed field");
+    const auto text = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 8));
+    check(text && text->bytes == std::vector{B{0x41}}, "schema inline field");
+    check(!reader.validate_all(), "validate schema record");
+
+    bytes[39] = 2;
+    reader = std::get<ddm::DocumentReader>(open());
+    const auto error = reader.validate_all();
+    check(error && error->code == ddm::DocumentErrorCode::truncated_input && error->field_id == 8,
+          "schema field must remain within record");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    test_schema_records();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));

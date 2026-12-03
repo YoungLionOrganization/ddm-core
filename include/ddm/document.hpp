@@ -39,7 +39,7 @@ struct ReadLimits {
     std::size_t max_value_bytes = 16 * 1024 * 1024;
 };
 
-enum class Profile { standard = 1, packed = 3 };
+enum class Profile { standard = 1, schema = 2, packed = 3 };
 
 enum class RootKind { fields, list };
 
@@ -64,6 +64,8 @@ public:
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>>
+    record_field(std::uint64_t index, std::uint64_t id) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
 

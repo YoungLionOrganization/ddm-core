@@ -80,7 +80,8 @@ int main(int argc, char** argv) {
             return report(*error);
         }
         const auto root = reader.root_kind() == ddm::RootKind::list ? "list" : "field";
-        const auto profile = reader.profile() == ddm::Profile::packed ? "PackedDDM" : "StandardDDM";
+        const auto profile = reader.profile() == ddm::Profile::packed ? "PackedDDM"
+            : reader.profile() == ddm::Profile::schema ? "SchemaDDM" : "StandardDDM";
         std::cout << "Valid " << profile << ' ' << root << " root\n";
         return 0;
     }

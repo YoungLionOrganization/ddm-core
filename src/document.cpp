@@ -88,6 +88,13 @@ struct DocumentReader::State {
         std::uint64_t stride;
     };
     std::vector<Block> blocks;
+    struct RecordField {
+        std::uint64_t id;
+        std::uint64_t type;
+        std::uint64_t width;
+    };
+    std::vector<RecordField> schema;
+    bool variable_record = false;
     Profile profile = Profile::standard;
     RootKind root = RootKind::fields;
     std::uint64_t mode = 0;
@@ -259,6 +266,103 @@ struct DocumentReader::State {
         return read_value(common_type, body + first, last - first);
     }
 
+    void check_fixed_extent() const {
+        const auto remaining = size - body;
+        if (field_count > remaining / stride) {
+            fail(Code::truncated_input, body);
+        }
+        const auto payload = field_count * stride;
+        if (payload != remaining) {
+            fail(Code::invalid_structure, body + payload);
+        }
+    }
+
+    void read_schema() {
+        static_cast<void>(read_uint(body, id_width));
+        static_cast<void>(read_uint(body, length_width));
+        const auto count = read_uint(body, length_width);
+        if (count == 0) {
+            fail(Code::invalid_structure, body - length_width);
+        }
+        if (count > limits.max_fields ||
+            field_count > limits.max_fields / count) {
+            fail(Code::resource_limit, body - length_width);
+        }
+        std::unordered_set<std::uint64_t> ids;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto start = body;
+            const auto id = read_uint(body, id_width);
+            const auto type = read_uint(body, type_width);
+            const auto width = read_uint(body, length_width);
+            if (!ids.insert(id).second || (width == 0 && profile == Profile::packed)) {
+                fail(Code::invalid_structure, start);
+            }
+            if (width > std::numeric_limits<std::uint64_t>::max() - stride) {
+                fail(Code::invalid_structure, start);
+            }
+            schema.push_back(RecordField{id, type, width});
+            stride += width;
+            variable_record |= width == 0;
+        }
+        if (!variable_record) {
+            check_fixed_extent();
+        }
+    }
+
+    std::optional<FieldValue> scan_records(std::optional<std::uint64_t> index,
+                                           std::optional<std::uint64_t> id) const {
+        if (index && *index >= field_count) {
+            return std::nullopt;
+        }
+        auto offset = body;
+        auto ordinal = std::uint64_t{0};
+        if (index && !variable_record) {
+            ordinal = *index;
+            offset += ordinal * stride;
+        }
+        for (; ordinal < field_count; ++ordinal) {
+            const auto length = variable_record ? read_uint(offset, length_width) : stride;
+            check_range(offset, length);
+            const auto end = offset + length;
+            if (index && *index != ordinal) {
+                offset = end;
+                continue;
+            }
+            std::optional<FieldValue> selected;
+            for (const auto& field : schema) {
+                try {
+                    auto width = field.width;
+                    if (width == 0) {
+                        if (length_width > end - offset) {
+                            fail(Code::truncated_input, offset);
+                        }
+                        width = read_uint(offset, length_width);
+                    }
+                    if (width > end - offset) {
+                        fail(Code::truncated_input, offset);
+                    }
+                    if (!id || *id == field.id) {
+                        selected = read_value(field.type, offset, width);
+                    }
+                    offset += width;
+                } catch (DocumentError& error) {
+                    error.field_id = field.id;
+                    throw;
+                }
+            }
+            if (offset != end) {
+                fail(Code::invalid_structure, offset);
+            }
+            if (index) {
+                return selected;
+            }
+        }
+        if (offset != size) {
+            fail(Code::invalid_structure, offset);
+        }
+        return std::nullopt;
+    }
+
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
         if (index && *index >= field_count) {
             return std::nullopt;
@@ -344,14 +448,14 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (prefix[4] != Byte{1} || prefix[5] != Byte{0}) {
             fail(Code::unsupported_feature, 4);
         }
-        if (prefix[6] != Byte{1} && prefix[6] != Byte{3}) {
+        if (prefix[6] < Byte{1} || prefix[6] > Byte{3}) {
             fail(Code::unsupported_feature, 6);
         }
         state->profile = static_cast<Profile>(std::to_integer<unsigned>(prefix[6]));
         if (prefix[7] != Byte{0}) {
             fail(Code::unsupported_feature, 7);
         }
-        if (prefix[13] > Byte{1} || (state->profile == Profile::packed && prefix[13] != Byte{1})) {
+        if (prefix[13] > Byte{1} || (state->profile != Profile::standard && prefix[13] != Byte{1})) {
             fail(Code::unsupported_feature, 13);
         }
         for (std::size_t i = 8; i < 13; ++i) {
@@ -413,9 +517,12 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         state->body = header;
         if (state->root == RootKind::list) {
             state->mode = state->read_uint(state->body, 1);
-            const bool packed = state->profile == Profile::packed;
-            if ((packed && (state->mode == 0 || state->mode > 3)) ||
-                (!packed && state->mode != 4 && state->mode > 2)) {
+            const bool supported = state->profile == Profile::standard
+                ? state->mode <= 2 || state->mode == 4
+                : state->profile == Profile::schema
+                    ? state->mode == 5
+                    : (state->mode >= 1 && state->mode <= 3) || state->mode == 5;
+            if (!supported) {
                 fail(Code::unsupported_feature, header);
             }
         }
@@ -423,7 +530,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->field_count > state->limits.max_fields) {
             fail(Code::resource_limit, header);
         }
-        if (state->mode != 0) {
+        if (state->mode != 0 && state->mode != 5) {
             state->common_type = state->read_uint(state->body, state->type_width);
         }
         if (state->mode == 2) {
@@ -432,20 +539,16 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             if (state->stride == 0) {
                 fail(Code::invalid_structure, stride_offset);
             }
-            const auto remaining = state->size - state->body;
-            if (state->field_count > remaining / state->stride) {
-                fail(Code::truncated_input, state->body);
-            }
-            const auto payload = state->field_count * state->stride;
-            if (payload != remaining) {
-                fail(Code::invalid_structure, state->body + payload);
-            }
+            state->check_fixed_extent();
         }
         if (state->mode == 3) {
             state->read_blocks();
         }
         if (state->mode == 4) {
             state->read_offset_table();
+        }
+        if (state->mode == 5) {
+            state->read_schema();
         }
         return DocumentReader(std::move(state));
     } catch (const DocumentError& error) {
@@ -481,7 +584,7 @@ RootKind DocumentReader::root_kind() const noexcept {
 
 DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index) const {
     try {
-        if (state_->root != RootKind::list) {
+        if (state_->root != RootKind::list || state_->mode == 5) {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_list(index);
@@ -501,9 +604,23 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
     }
 }
 
+DocumentResult<std::optional<FieldValue>>
+DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
+    try {
+        if (state_->mode != 5) {
+            fail(Code::invalid_structure, 13);
+        }
+        return state_->scan_records(index, id);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
 std::optional<DocumentError> DocumentReader::validate_all() const {
     try {
-        if (state_->root == RootKind::list) {
+        if (state_->mode == 5) {
+            static_cast<void>(state_->scan_records(std::nullopt, std::nullopt));
+        } else if (state_->root == RootKind::list) {
             static_cast<void>(state_->scan_list(std::nullopt));
         } else {
             static_cast<void>(state_->scan(std::nullopt));
