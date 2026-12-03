@@ -35,6 +35,8 @@ std::string_view type_name(ddm::ValueType type) {
         case ddm::ValueType::decimal: return "DECIMAL";
         case ddm::ValueType::timestamp: return "TIMESTAMP";
         case ddm::ValueType::duration: return "DURATION";
+        case ddm::ValueType::opaque: return "OPAQUE";
+        case ddm::ValueType::dynamic: return "DYNAMIC";
         case ddm::ValueType::map: return "MAP";
         case ddm::ValueType::set: return "SET";
         case ddm::ValueType::record: return "RECORD";

@@ -25,6 +25,7 @@ DocumentResult<std::vector<std::byte>> encode_fields(
             (field.type == ValueType::decimal || field.type == ValueType::record ||
              field.type == ValueType::list || field.type == ValueType::tuple ||
              field.type == ValueType::map || field.type == ValueType::set ||
+             field.type == ValueType::dynamic ||
              field.type == ValueType::union_value)) {
             return DocumentError{DocumentErrorCode::invalid_width, 0, field.id};
         }

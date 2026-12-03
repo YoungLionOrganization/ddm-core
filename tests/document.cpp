@@ -599,6 +599,29 @@ void test_persistent_delta(const std::filesystem::path& path) {
               DocumentErrorCode::invalid_structure, "reject invalid stored delta bounds");
 }
 
+void test_dynamic_and_opaque() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 25, 0,
+        2, 1, 0x1b, 1, 0x64, 2, 0x1a, 1, 0x78,
+        2, 1, 2, 3, 0x2a, 2, 2, 0xaa, 0xbb,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(!reader.validate_all(), "validate dynamic and opaque fields");
+    const auto dynamic = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+    check(dynamic && dynamic->type == ddm::ValueType::unsigned_integer &&
+              dynamic->bytes == std::vector{B{42}}, "resolve dynamic discriminator");
+    const auto opaque = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
+    check(opaque && opaque->type == ddm::ValueType::opaque &&
+              opaque->bytes == std::vector{B{0xaa}, B{0xbb}}, "preserve opaque field");
+    check(std::get<DocumentError>(reader.canonical_bytes(*opaque)).code ==
+              DocumentErrorCode::unsupported_feature, "opaque type has no canonical bytes");
+    bytes[28] = 0x1b;
+    const auto error = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
+    check(error && error->code == DocumentErrorCode::unsupported_feature && error->offset == 28,
+          "reject recursive dynamic discriminator");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -620,6 +643,7 @@ int main(int argc, char** argv) {
     test_schema_writer_layouts();
     test_encrypted_container();
     test_canonical_values();
+    test_dynamic_and_opaque();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

@@ -55,7 +55,7 @@ enum class RootKind { fields, list, sections, mixed };
 
 enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, floating = 4, string = 5, bytes = 6,
     decimal = 7, timestamp = 8, duration = 9,
-    record = 0x10, list = 0x11, map = 0x12, set = 0x13, tuple = 0x14, reference = 0x15, union_value = 0x19 };
+    record = 0x10, list = 0x11, map = 0x12, set = 0x13, tuple = 0x14, reference = 0x15, union_value = 0x19, opaque = 0x1a, dynamic = 0x1b };
 
 struct FormatVersion {
     std::uint8_t major;

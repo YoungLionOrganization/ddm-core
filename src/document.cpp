@@ -221,6 +221,27 @@ struct DocumentReader::State {
         std::span<const Byte> bytes;
     };
 
+    ChildValue unwrap_dynamic(ChildValue value) const {
+        if (value.type != ValueType::dynamic) {
+            return value;
+        }
+        if (version.minor == 0) {
+            fail(Code::unsupported_feature, value.offset);
+        }
+        BinaryReader reader(value.bytes);
+        std::uint64_t actual = 0;
+        if (reader.read_uint_le(type_width, actual) != BinaryError::none) {
+            fail(Code::truncated_input, value.offset);
+        }
+        if (actual > 0xff || actual == static_cast<unsigned>(ValueType::dynamic)) {
+            fail(Code::unsupported_feature, value.offset);
+        }
+        value.type = static_cast<ValueType>(actual);
+        value.offset += type_width;
+        value.bytes = value.bytes.subspan(type_width);
+        return value;
+    }
+
     static bool composite(ValueType type) noexcept {
         return type == ValueType::record || type == ValueType::list ||
                type == ValueType::tuple || type == ValueType::union_value ||
@@ -317,7 +338,8 @@ struct DocumentReader::State {
             if (raw_type > 0xff) {
                 fail(Code::unsupported_feature, payload_offset);
             }
-            visit(ChildValue{key, static_cast<ValueType>(raw_type), payload_offset, payload});
+            const auto child = ChildValue{key, static_cast<ValueType>(raw_type), payload_offset, payload};
+            visit(unwrap_dynamic(child));
         }
         if (cursor.position() != bytes.size()) {
             fail(Code::invalid_structure, offset + cursor.position());
@@ -376,7 +398,8 @@ struct DocumentReader::State {
         }
 
         if (version.minor == 0 && (type == ValueType::floating || type == ValueType::decimal ||
-                                   type == ValueType::timestamp || type == ValueType::duration)) {
+                                   type == ValueType::timestamp || type == ValueType::duration ||
+                                   type == ValueType::opaque)) {
             fail(Code::unsupported_feature, offset);
         }
         switch (type) {
@@ -410,6 +433,7 @@ struct DocumentReader::State {
                 validate_utf8(bytes, offset);
                 return;
             case ValueType::bytes:
+            case ValueType::opaque:
                 return;
             case ValueType::reference:
                 static_cast<void>(reference_id(type, bytes, offset));
@@ -433,7 +457,13 @@ struct DocumentReader::State {
         value.bytes.resize(static_cast<std::size_t>(length));
         read(offset, value.bytes);
         std::uint64_t nodes = 0;
-        validate_value(value.type, value.bytes, offset, 0, nodes);
+        const auto actual = unwrap_dynamic({0, value.type, offset, value.bytes});
+        validate_value(actual.type, actual.bytes, actual.offset, 0, nodes);
+        if (value.type == ValueType::dynamic) {
+            value.type = actual.type;
+            value.bytes.erase(value.bytes.begin(), value.bytes.begin() +
+                              static_cast<std::ptrdiff_t>(type_width));
+        }
         return value;
     }
 
@@ -1472,7 +1502,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->root == RootKind::list) {
             state->mode = state->read_uint(state->body, 1);
             const bool supported = state->profile == Profile::standard
-                ? state->mode <= 2 || state->mode == 4
+                ? state->mode <= 2 || state->mode == 4 ||
+                  (state->version.minor == 1 && (state->mode == 3 || state->mode == 5))
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6 ||
                       (state->version.minor == 1 && (state->mode == 7 || state->mode == 8))
