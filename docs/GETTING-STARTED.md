@@ -93,3 +93,25 @@ mapping when available and falls back to buffered reads. Do not modify or
 truncate the mapped file while a reader or one of its copies is in use.
 `publish_document` validates a same-directory staged file before replacing
 the target. Serialize writes and control the target directory.
+
+## Additional 1.1 operations
+
+- `map_entry(value, index)` returns a typed key and value. `nested_at`
+  also supports SET. Scalar identities normalize redundant sign or zero
+  extension. See the format for the admitted key/member types.
+- `schema_info()` identifies the stored descriptor. `record_field()`
+  preserves absence. `resolved_record_field()` applies a descriptor
+  default only to an absent field. Explicit NULL stays NULL.
+- `encode_packed_uint()` compares complete fixed, RLE and bit-packed
+  sizes and writes the smallest candidate. It accepts machine-width UINT
+  values and returns all three sizes with its decision.
+- `blob_range()` checks each touched chunk and reads across boundaries.
+  `publish_snapshot()` uses a fresh path without replacing a prior
+  snapshot. `apply_snapshot_delta()` verifies a SHA-256 base, applies
+  ordered byte edits and validates the result before publication. Delta
+  edits are currently a C++ API representation.
+- Set `DDM_WITH_ZSTD=ON` and `DDM_WITH_OPENSSL=ON` in CMake to enable
+  compressed BlobDDM and SHA-256/AES-256-GCM helpers. The default build
+  has no codec dependencies. AES-GCM helpers authenticate before returning
+  plaintext. Callers provide keys and associated data. CRC32C detects
+  corruption in stored chunks.
