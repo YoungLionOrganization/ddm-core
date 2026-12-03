@@ -190,5 +190,17 @@ def main():
         assert "invalid_structure at byte 33" in run("validate", path).stderr
 
 
+        path.write_bytes(bytes(dictionary[:-1] + b"\x01"))
+        target = path.with_name("repacked.ddm")
+        repacked = run("repack", path, target, "standard", "offsets")
+        assert repacked.returncode == 0, repacked
+        assert "StandardDDM" in run("validate", target).stdout
+        assert run("element", target, 2).stdout == "STRING 2 bytes 42 43\n"
+        path.write_bytes(dictionary)
+        failed = run("repack", path, target, "standard", "offsets")
+        assert failed.returncode == 1 and "invalid_structure" in failed.stderr, failed
+        assert run("element", target, 2).stdout == "STRING 2 bytes 42 43\n"
+
+
 if __name__ == "__main__":
     main()

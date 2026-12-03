@@ -557,4 +557,52 @@ DocumentResult<std::vector<std::byte>> encode_delta_document(
     }
 }
 
+DocumentResult<std::vector<std::byte>> repack_sequence(
+    const DocumentReader& source, Profile target, SequenceLayout layout, std::size_t max_output_bytes) {
+    const auto info = source.info();
+    if (info.root != RootKind::list || source.schema_info() || source.delta_info() ||
+        source.blob_size() || !source.features().empty()) {
+        return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+    }
+    if (info.entry_count > max_output_bytes / sizeof(FieldValue)) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    std::size_t budget = max_output_bytes - static_cast<std::size_t>(info.entry_count) * sizeof(FieldValue);
+    std::vector<FieldValue> stored;
+    stored.reserve(static_cast<std::size_t>(info.entry_count));
+    for (std::uint64_t i = 0; i < info.entry_count; ++i) {
+        auto result = source.at(i);
+        if (const auto* error = std::get_if<DocumentError>(&result)) {
+            return *error;
+        }
+        auto& value = std::get<std::optional<FieldValue>>(result);
+        if (!value) {
+            return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+        }
+        if (value->bytes.size() > budget) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        budget -= value->bytes.size();
+        stored.push_back(std::move(*value));
+    }
+
+    auto type = stored.empty() ? ValueType::null : stored.front().type;
+    if (layout == SequenceLayout::offsets) {
+        const auto value = std::ranges::find_if(stored, [](const FieldValue& item) {
+            return item.type != ValueType::null;
+        });
+        if (value != stored.end()) {
+            type = value->type;
+        }
+    }
+    std::vector<RecordValueInput> values;
+    values.reserve(stored.size());
+    for (const auto& value : stored) {
+        values.push_back(RecordValueInput{value.type, value.bytes});
+    }
+    const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                info.ref_width, info.offset_width};
+    return encode_sequence(target, layout, type, values, widths, max_output_bytes);
+}
+
 }  // namespace ddm

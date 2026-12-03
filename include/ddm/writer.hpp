@@ -120,4 +120,8 @@ enum class SequenceLayout {
     std::span<const RecordInput> records, SchemaLayout layout, MetadataWidths widths,
     std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+[[nodiscard]] DocumentResult<std::vector<std::byte>> repack_sequence(
+    const DocumentReader& source, Profile target, SequenceLayout layout,
+    std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 }  // namespace ddm

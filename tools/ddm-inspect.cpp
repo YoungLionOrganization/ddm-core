@@ -2,6 +2,7 @@
 
 #include "ddm/document.hpp"
 #include "ddm/storage.hpp"
+#include "ddm/writer.hpp"
 
 #include <charconv>
 #include <iomanip>
@@ -64,13 +65,58 @@ int report(const ddm::DocumentError& error) {
 }
 
 int usage() {
-    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect analyze FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX | ddm-inspect convert FILE OUTPUT\n";
+    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect analyze FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX | ddm-inspect convert FILE OUTPUT\n"
+                 "       ddm-inspect repack FILE OUTPUT PROFILE LAYOUT\n";
     return 2;
+}
+
+int repack(const char* source, const char* target, std::string_view profile, std::string_view layout) {
+    ddm::Profile selected;
+    if (profile == "standard") {
+        selected = ddm::Profile::standard;
+    } else if (profile == "packed") {
+        selected = ddm::Profile::packed;
+    } else {
+        return usage();
+    }
+    static constexpr std::pair<std::string_view, ddm::SequenceLayout> layouts[]{
+        {"heterogeneous", ddm::SequenceLayout::heterogeneous}, {"variable", ddm::SequenceLayout::variable},
+        {"fixed", ddm::SequenceLayout::fixed}, {"adaptive", ddm::SequenceLayout::adaptive},
+        {"offsets", ddm::SequenceLayout::offsets}, {"rle", ddm::SequenceLayout::run_length},
+        {"dictionary", ddm::SequenceLayout::dictionary},
+    };
+    std::optional<ddm::SequenceLayout> mode;
+    for (const auto& [name, value] : layouts) {
+        if (name == layout) {
+            mode = value;
+        }
+    }
+    if (!mode) {
+        return usage();
+    }
+    auto output = [&]() -> ddm::DocumentResult<std::vector<std::byte>> {
+        const auto opened = ddm::DocumentReader::open_file(source);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) {
+            return *error;
+        }
+        return ddm::repack_sequence(std::get<ddm::DocumentReader>(opened), selected, *mode);
+    }();
+    if (const auto* error = std::get_if<ddm::DocumentError>(&output)) {
+        return report(*error);
+    }
+    if (const auto error = ddm::publish_document(target, std::get<std::vector<std::byte>>(output))) {
+        return report(*error);
+    }
+    std::cout << "Wrote repacked DDM 1.1 sequence\n";
+    return 0;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 6 && std::string_view(argv[1]) == "repack") {
+        return repack(argv[2], argv[3], argv[4], argv[5]);
+    }
     if (argc == 4 && std::string_view(argv[1]) == "convert") {
         if (const auto error = ddm::upgrade_document_file(argv[2], argv[3])) {
             return report(*error);
