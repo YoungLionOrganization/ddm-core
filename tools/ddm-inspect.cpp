@@ -42,7 +42,7 @@ int report(const ddm::DocumentError& error) {
 }
 
 int usage() {
-    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect field FILE ID\n";
+    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX\n";
     return 2;
 }
 
@@ -51,12 +51,13 @@ int usage() {
 int main(int argc, char** argv) {
     const bool validate = argc == 3 && std::string_view(argv[1]) == "validate";
     const bool field = argc == 4 && std::string_view(argv[1]) == "field";
-    if (!validate && !field) {
+    const bool element = argc == 4 && std::string_view(argv[1]) == "element";
+    if (!validate && !field && !element) {
         return usage();
     }
 
     std::uint64_t id = 0;
-    if (field) {
+    if (field || element) {
         const std::string_view argument(argv[3]);
         const auto end = argument.data() + argument.size();
         const auto [ptr, error] = std::from_chars(argument.data(), end, id);
@@ -74,17 +75,18 @@ int main(int argc, char** argv) {
         if (const auto error = reader.validate_all()) {
             return report(*error);
         }
-        std::cout << "Valid StandardDDM field root\n";
+        const auto root = reader.root_kind() == ddm::RootKind::list ? "list" : "field";
+        std::cout << "Valid StandardDDM " << root << " root\n";
         return 0;
     }
 
-    const auto result = reader.field(id);
+    const auto result = field ? reader.field(id) : reader.at(id);
     if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
         return report(*error);
     }
     const auto& value = std::get<std::optional<ddm::FieldValue>>(result);
     if (!value) {
-        std::cerr << "Missing field " << id << '\n';
+        std::cerr << (field ? "Missing field " : "Missing element ") << id << '\n';
         return 3;
     }
     std::cout << type_name(value->type) << ' ' << value->bytes.size() << " bytes";
