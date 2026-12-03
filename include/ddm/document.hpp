@@ -143,6 +143,8 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     blob_range(std::uint64_t offset, std::size_t length) const;
+    [[nodiscard]] DocumentResult<std::vector<std::byte>>
+    canonical_bytes(const FieldValue& value) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
 

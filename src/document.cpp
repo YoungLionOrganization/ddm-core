@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <fstream>
 #include <limits>
 #include <mutex>
@@ -427,6 +428,172 @@ struct DocumentReader::State {
         std::uint64_t nodes = 0;
         validate_value(value.type, value.bytes, offset, 0, nodes);
         return value;
+    }
+
+    void canonical_append(std::vector<Byte>& output, std::span<const Byte> bytes) const {
+        if (bytes.size() > limits.max_value_bytes - output.size() ||
+            bytes.size() > output.max_size() - output.size()) {
+            fail(Code::resource_limit, 0);
+        }
+        output.insert(output.end(), bytes.begin(), bytes.end());
+    }
+
+    void canonical_number(std::vector<Byte>& output, std::uint64_t value) const {
+        std::array<Byte, 8> bytes{};
+        BinaryWriter writer(bytes);
+        if (writer.write_uint_le(8, value) != BinaryError::none) {
+            fail(Code::invalid_width, 0);
+        }
+        canonical_append(output, bytes);
+    }
+
+    static void negate(std::span<Byte> little_endian) {
+        unsigned carry = 1;
+        for (auto& byte : little_endian) {
+            const auto wide = (std::to_integer<unsigned>(byte) ^ 0xffu) + carry;
+            byte = static_cast<Byte>(wide & 0xffu);
+            carry = wide >> 8;
+        }
+    }
+
+    void canonical_decimal(std::vector<Byte>& output, std::span<const Byte> bytes) const {
+        const auto [coefficient, exponent] = split_decimal(bytes, 0);
+        const auto normalized = scalar_identity({0, ValueType::integer, 0, coefficient}).bytes;
+        const bool negative = normalized.back() >= Byte{0x80};
+        std::vector<Byte> magnitude(normalized.begin(), normalized.end());
+        if (negative) {
+            negate(magnitude);
+        }
+        while (magnitude.size() > 1 && magnitude.back() == Byte{0}) {
+            magnitude.pop_back();
+        }
+
+        auto removed = std::uint64_t{0};
+        auto work = std::size_t{16 * 1024 * 1024};
+        while (magnitude.size() != 1 || magnitude.front() != Byte{0}) {
+            if (magnitude.size() > work) {
+                fail(Code::resource_limit, 0);
+            }
+            work -= magnitude.size();
+            unsigned remainder = 0;
+            for (auto i = magnitude.rbegin(); i != magnitude.rend(); ++i) {
+                remainder = (remainder * 256 + std::to_integer<unsigned>(*i)) % 10;
+            }
+            if (remainder != 0) {
+                break;
+            }
+            for (auto i = magnitude.rbegin(); i != magnitude.rend(); ++i) {
+                const auto value = remainder * 256 + std::to_integer<unsigned>(*i);
+                *i = static_cast<Byte>(value / 10);
+                remainder = value % 10;
+            }
+            if (magnitude.size() > 1 && magnitude.back() == Byte{0}) {
+                magnitude.pop_back();
+            }
+            ++removed;
+        }
+
+        if (magnitude.size() == 1 && magnitude.front() == Byte{0}) {
+            canonical_number(output, 1);
+            canonical_append(output, magnitude);
+            canonical_number(output, 1);
+            canonical_append(output, magnitude);
+            return;
+        }
+        magnitude.push_back(Byte{0});
+        if (negative) {
+            negate(magnitude);
+        }
+        const auto canonical_coefficient =
+            scalar_identity({0, ValueType::integer, 0, magnitude}).bytes;
+
+        const auto normalized_exponent = scalar_identity({0, ValueType::integer, 0, exponent}).bytes;
+        const auto extension = normalized_exponent.back() >= Byte{0x80} ? Byte{0xff} : Byte{0};
+        std::vector<Byte> adjusted(std::max(normalized_exponent.size(), sizeof(removed)) + 1, extension);
+        std::ranges::copy(normalized_exponent, adjusted.begin());
+        for (auto& byte : adjusted) {
+            const auto next = std::to_integer<std::uint64_t>(byte) + (removed & 0xffu);
+            byte = static_cast<Byte>(next & 0xffu);
+            removed = (removed >> 8) + (next >> 8);
+        }
+        const auto canonical_exponent = scalar_identity({0, ValueType::integer, 0, adjusted}).bytes;
+        canonical_number(output, canonical_coefficient.size());
+        canonical_append(output, canonical_coefficient);
+        canonical_number(output, canonical_exponent.size());
+        canonical_append(output, canonical_exponent);
+    }
+
+    void canonical_children(std::vector<Byte>& output, ValueType type,
+                            std::span<const Byte> bytes) const {
+        struct Item {
+            std::uint64_t ordinal;
+            std::vector<Byte> key;
+            std::vector<Byte> value;
+        };
+        std::vector<Item> items;
+        std::size_t payload_size = 0;
+        visit_children(type, bytes, 0, [&](const ChildValue& child) {
+            auto encoded = canonical_node(child.type, child.bytes);
+            if (encoded.size() > limits.max_value_bytes - payload_size) {
+                fail(Code::resource_limit, child.offset);
+            }
+            payload_size += encoded.size();
+            if (type == ValueType::map && child.key % 2 != 0) {
+                items.back().value = std::move(encoded);
+            } else {
+                items.push_back(Item{child.key, std::move(encoded), {}});
+            }
+        });
+        if (type == ValueType::record) {
+            std::ranges::sort(items, {}, &Item::ordinal);
+        } else if (type == ValueType::map || type == ValueType::set) {
+            std::ranges::sort(items, [](const Item& a, const Item& b) {
+                return std::ranges::lexicographical_compare(a.key, b.key);
+            });
+        }
+        canonical_number(output, items.size());
+        for (const auto& item : items) {
+            if (type == ValueType::record) {
+                canonical_number(output, item.ordinal);
+            }
+            canonical_append(output, item.key);
+            canonical_append(output, item.value);
+        }
+    }
+
+    std::vector<Byte> canonical_node(ValueType type, std::span<const Byte> bytes) const {
+        if (type == ValueType::reference) {
+            fail(Code::unsupported_feature, 0);
+        }
+        std::vector<Byte> body_bytes;
+        if (composite(type)) {
+            canonical_children(body_bytes, type, bytes);
+        } else if (type == ValueType::decimal) {
+            canonical_decimal(body_bytes, bytes);
+        } else if (type == ValueType::floating) {
+            BinaryReader reader(bytes);
+            std::uint64_t bits = 0;
+            if (reader.read_uint_le(bytes.size(), bits) != BinaryError::none) {
+                fail(Code::invalid_structure, 0);
+            }
+            constexpr std::uint64_t quiet_nan = 0x7ff8000000000000ULL;
+            if (bytes.size() == 4) {
+                const auto single = static_cast<std::uint32_t>(bits);
+                bits = (single & 0x7fffffffu) > 0x7f800000u ? quiet_nan
+                    : std::bit_cast<std::uint64_t>(static_cast<double>(std::bit_cast<float>(single)));
+            }
+            const auto magnitude = bits & 0x7fffffffffffffffULL;
+            bits = magnitude > 0x7ff0000000000000ULL ? quiet_nan : magnitude == 0 ? 0 : bits;
+            canonical_number(body_bytes, bits);
+        } else {
+            canonical_append(body_bytes, scalar_identity({0, type, 0, bytes}).bytes);
+        }
+        std::vector<Byte> output;
+        const std::array type_byte{static_cast<Byte>(type)};
+        canonical_append(output, type_byte);
+        canonical_number(output, body_bytes.size());
+        canonical_append(output, body_bytes);
+        return output;
     }
 
     std::optional<FieldValue> nested_lookup(const FieldValue& value, std::uint64_t key,
@@ -1633,6 +1800,19 @@ DocumentReader::blob_range(std::uint64_t offset, std::size_t length) const {
             fail(Code::invalid_structure, 6);
         }
         return state_->blob_part(offset, length);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::vector<std::byte>> DocumentReader::canonical_bytes(const FieldValue& value) const {
+    try {
+        if (value.bytes.size() > state_->limits.max_value_bytes) {
+            fail(Code::resource_limit, 0);
+        }
+        std::uint64_t nodes = 0;
+        state_->validate_value(value.type, value.bytes, 0, 0, nodes);
+        return state_->canonical_node(value.type, value.bytes);
     } catch (const DocumentError& error) {
         return error;
     }

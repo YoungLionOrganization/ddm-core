@@ -528,6 +528,29 @@ void test_encrypted_container() {
     check_document(std::get<std::optional<DocumentReader>>(relocated.section(7)).value());
 }
 
+void test_canonical_values() {
+    const auto encoded = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1({}));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    const auto canonical = [&](ddm::ValueType type, std::vector<B> bytes) {
+        return std::get<std::vector<B>>(reader.canonical_bytes({type, std::move(bytes)}));
+    };
+    check(canonical(ddm::ValueType::unsigned_integer, {B{1}, B{0}}) ==
+              std::vector{B{3}, B{1}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{1}},
+          "canonical integer width");
+    check(canonical(ddm::ValueType::floating, {B{0}, B{0}, B{0x80}, B{0x3f}}) ==
+              canonical(ddm::ValueType::floating, {B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0xf0}, B{0x3f}}),
+          "canonical float across widths");
+    check(canonical(ddm::ValueType::decimal, {B{1}, B{120}, B{1}, B{0xfe}}) ==
+              canonical(ddm::ValueType::decimal, {B{1}, B{12}, B{1}, B{0xff}}),
+          "canonical decimal scale");
+    check(canonical(ddm::ValueType::decimal, {B{1}, B{0x88}, B{1}, B{0xfe}}) ==
+              canonical(ddm::ValueType::decimal, {B{1}, B{0xf4}, B{1}, B{0xff}}),
+          "canonical negative decimal scale");
+    check(canonical(ddm::ValueType::set, {B{2}, B{3}, B{1}, B{1}, B{3}, B{1}, B{2}}) ==
+              canonical(ddm::ValueType::set, {B{2}, B{3}, B{1}, B{2}, B{3}, B{2}, B{1}, B{0}}),
+          "canonical set ordering and member identity");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -548,6 +571,7 @@ int main(int argc, char** argv) {
     test_profile_writers();
     test_schema_writer_layouts();
     test_encrypted_container();
+    test_canonical_values();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
