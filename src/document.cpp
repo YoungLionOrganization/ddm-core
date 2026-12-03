@@ -82,6 +82,7 @@ struct DocumentReader::State {
         std::uint64_t length;
     };
     std::vector<Section> sections;
+    std::unordered_map<std::uint64_t, std::size_t> section_index;
     std::span<const Byte> memory;
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
@@ -89,6 +90,7 @@ struct DocumentReader::State {
     std::size_t id_width = 0;
     std::size_t length_width = 0;
     std::size_t type_width = 0;
+    std::size_t ref_width = 0;
     std::size_t offset_width = 0;
     std::uint64_t bitmap = 0;
     std::uint64_t offsets = 0;
@@ -164,7 +166,7 @@ struct DocumentReader::State {
     }
 
     FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
-        if (type > 6 || type == 4) {
+        if ((type > 6 || type == 4) && type != 0x15) {
             fail(Code::unsupported_feature, offset);
         }
         if (length > limits.max_value_bytes) {
@@ -181,6 +183,9 @@ struct DocumentReader::State {
         }
         value.bytes.resize(static_cast<std::size_t>(length));
         read(offset, value.bytes);
+        if (value.type == ValueType::reference) {
+            static_cast<void>(reference_id(value, offset));
+        }
         if (value.type == ValueType::boolean && value.bytes.front() > Byte{1}) {
             fail(Code::invalid_structure, offset);
         }
@@ -286,8 +291,30 @@ struct DocumentReader::State {
         return read_value(common_type, body + first, last - first);
     }
 
+    static bool known_profile(std::uint64_t profile) noexcept {
+        return (profile >= 1 && profile <= 3) || profile == 0x14;
+    }
+
+    std::uint64_t reference_id(const FieldValue& value, std::uint64_t offset) const {
+        if (value.type != ValueType::reference || !parent || value.bytes.size() != ref_width) {
+            fail(Code::invalid_structure, offset);
+        }
+        BinaryReader cursor(value.bytes);
+        std::uint64_t id = 0;
+        if (cursor.read_uint_le(ref_width, id) != BinaryError::none) {
+            fail(Code::invalid_structure, offset);
+        }
+        const auto target = parent->section_index.find(id);
+        if (target == parent->section_index.end()) {
+            fail(Code::invalid_structure, offset);
+        }
+        if (!known_profile(parent->sections[target->second].profile)) {
+            fail(Code::unsupported_feature, offset);
+        }
+        return id;
+    }
+
     void read_sections() {
-        std::unordered_set<std::uint64_t> ids;
         for (std::uint64_t i = 0; i < field_count; ++i) {
             const auto start = body;
             const auto id = read_uint(body, id_width);
@@ -295,7 +322,7 @@ struct DocumentReader::State {
             const auto flag = read_uint(body, 1);
             const auto offset = read_uint(body, offset_width);
             const auto length = read_uint(body, length_width);
-            if (length == 0 || flag > 1 || !ids.insert(id).second) {
+            if (length == 0 || flag > 1 || !section_index.emplace(id, sections.size()).second) {
                 fail(Code::invalid_structure, start);
             }
             check_range(offset, length);
@@ -517,6 +544,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                                 : prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
         state->type_width = std::to_integer<std::size_t>(prefix[9]);
         state->length_width = std::to_integer<std::size_t>(prefix[10]);
+        state->ref_width = std::to_integer<std::size_t>(prefix[11]);
         state->offset_width = std::to_integer<std::size_t>(prefix[12]);
         const auto header = std::to_integer<std::size_t>(prefix[14]) |
                             (std::to_integer<std::size_t>(prefix[15]) << 8);
@@ -633,11 +661,12 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
     if (state_->root != RootKind::sections) {
         return DocumentError{Code::invalid_structure, 13, std::nullopt};
     }
-    const auto item = std::ranges::find(state_->sections, id, &State::Section::id);
-    if (item == state_->sections.end()) {
+    const auto found = state_->section_index.find(id);
+    if (found == state_->section_index.end()) {
         return std::optional<DocumentReader>{};
     }
-    if ((item->profile < 1 || item->profile > 3) && item->profile != 0x14) {
+    const auto* item = &state_->sections[found->second];
+    if (!State::known_profile(item->profile)) {
         return item->required ? Result{DocumentError{Code::unsupported_feature, item->offset, std::nullopt}}
                               : Result{std::optional<DocumentReader>{}};
     }
@@ -659,6 +688,19 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
         return DocumentError{Code::invalid_structure, item->offset + 6, std::nullopt};
     }
     return std::optional<DocumentReader>{std::move(reader)};
+}
+
+DocumentResult<DocumentReader> DocumentReader::resolve_reference(const FieldValue& value) const {
+    try {
+        const auto id = state_->reference_id(value, 0);
+        auto opened = DocumentReader(state_->parent).section(id);
+        if (auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        return std::move(std::get<std::optional<DocumentReader>>(opened).value());
+    } catch (const DocumentError& error) {
+        return error;
+    }
 }
 
 Profile DocumentReader::profile() const noexcept {

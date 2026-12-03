@@ -44,7 +44,7 @@ enum class Profile { standard = 1, schema = 2, packed = 3, container = 0x14 };
 
 enum class RootKind { fields, list, sections };
 
-enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6 };
+enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, string = 5, bytes = 6, reference = 0x15 };
 
 struct FieldValue {
     ValueType type;
@@ -62,6 +62,7 @@ public:
     open_file(const std::filesystem::path& path, ReadLimits limits = {});
 
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;

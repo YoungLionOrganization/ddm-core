@@ -106,5 +106,18 @@ def main():
         assert unknown.returncode == 1 and "unsupported_feature" in unknown.stderr, unknown
 
 
+        # Change the scalar schema field into a section reference to PackedDDM.
+        container[43] = 0
+        schema_offset = 48 + len(standard)
+        container[schema_offset + 27] = 0x15
+        container[schema_offset + 30] = 3
+        path.write_bytes(container)
+        assert run("validate", path).returncode == 0
+        container[schema_offset + 30] = 9
+        path.write_bytes(container)
+        dangling = run("validate", path)
+        assert dangling.returncode == 1 and "invalid_structure" in dangling.stderr, dangling
+
+
 if __name__ == "__main__":
     main()
