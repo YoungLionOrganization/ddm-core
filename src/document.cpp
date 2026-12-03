@@ -105,6 +105,7 @@ struct DocumentReader::State {
         std::uint64_t id;
         std::uint64_t type;
         std::uint64_t width;
+        std::uint64_t flags;
     };
     std::vector<RecordField> schema;
     bool variable_record = false;
@@ -369,6 +370,7 @@ struct DocumentReader::State {
             field_count > limits.max_fields / count) {
             fail(Code::resource_limit, body - length_width);
         }
+        variable_record = mode == 6;
         std::unordered_set<std::uint64_t> ids;
         for (std::uint64_t i = 0; i < count; ++i) {
             const auto start = body;
@@ -381,7 +383,11 @@ struct DocumentReader::State {
             if (width > std::numeric_limits<std::uint64_t>::max() - stride) {
                 fail(Code::invalid_structure, start);
             }
-            schema.push_back(RecordField{id, type, width});
+            const auto flags = mode == 6 ? read_uint(body, 1) : 0;
+            if (flags > 3) {
+                fail(Code::unsupported_feature, body - 1);
+            }
+            schema.push_back(RecordField{id, type, width, flags});
             stride += width;
             variable_record |= width == 0;
         }
@@ -410,8 +416,43 @@ struct DocumentReader::State {
                 continue;
             }
             std::optional<FieldValue> selected;
-            for (const auto& field : schema) {
+            std::vector<Byte> presence;
+            std::vector<Byte> validity;
+            if (mode == 6) {
+                const auto bitmap_size = schema.size() / 8 + (schema.size() % 8 != 0);
+                if (bitmap_size > (end - offset) / 2) {
+                    fail(Code::truncated_input, offset);
+                }
+                presence.resize(bitmap_size);
+                validity.resize(bitmap_size);
+                read(offset, presence);
+                offset += bitmap_size;
+                read(offset, validity);
+                offset += bitmap_size;
+            }
+            for (std::size_t i = 0; i < schema.size(); ++i) {
+                const auto& field = schema[i];
                 try {
+                    if (mode == 6) {
+                        const auto mask = 1u << (i % 8);
+                        const bool present = (std::to_integer<unsigned>(presence[i / 8]) & mask) != 0;
+                        const bool valid = (std::to_integer<unsigned>(validity[i / 8]) & mask) != 0;
+                        if (!present) {
+                            if (valid || (field.flags & 1) == 0) {
+                                fail(Code::invalid_structure, offset);
+                            }
+                            continue;
+                        }
+                        if (!valid) {
+                            if ((field.flags & 2) == 0) {
+                                fail(Code::invalid_structure, offset);
+                            }
+                            if (id && *id == field.id) {
+                                selected = FieldValue{ValueType::null, {}};
+                            }
+                            continue;
+                        }
+                    }
                     auto width = field.width;
                     if (width == 0) {
                         if (length_width > end - offset) {
@@ -606,7 +647,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             const bool supported = state->profile == Profile::standard
                 ? state->mode <= 2 || state->mode == 4
                 : state->profile == Profile::schema
-                    ? state->mode == 5
+                    ? state->mode == 5 || state->mode == 6
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5;
             if (!supported) {
                 fail(Code::unsupported_feature, header);
@@ -623,7 +664,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->read_sections();
             return DocumentReader(std::move(state));
         }
-        if (state->mode != 0 && state->mode != 5) {
+        if (state->mode != 0 && state->mode < 5) {
             state->common_type = state->read_uint(state->body, state->type_width);
         }
         if (state->mode == 2) {
@@ -640,7 +681,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->mode == 4) {
             state->read_offset_table();
         }
-        if (state->mode == 5) {
+        if (state->mode >= 5) {
             state->read_schema();
         }
         return DocumentReader(std::move(state));
@@ -739,7 +780,7 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::at(std::uint64_t index
         return result;
     }
     try {
-        if (state_->root != RootKind::list || state_->mode == 5) {
+        if (state_->root != RootKind::list || state_->mode >= 5) {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_list(index);
@@ -773,7 +814,7 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
 DocumentResult<std::optional<FieldValue>>
 DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
     try {
-        if (state_->mode != 5) {
+        if (state_->mode < 5) {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_records(index, id);
@@ -797,7 +838,7 @@ std::optional<DocumentError> DocumentReader::validate_all() const {
                     }
                 }
             }
-        } else if (state_->mode == 5) {
+        } else if (state_->mode >= 5) {
             static_cast<void>(state_->scan_records(std::nullopt, std::nullopt));
         } else if (state_->root == RootKind::list) {
             static_cast<void>(state_->scan_list(std::nullopt));

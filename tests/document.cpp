@@ -88,11 +88,32 @@ void test_packed_record_array() {
           "reject truncated packed record array before indexed access");
 }
 
+void test_nullable_schema() {
+    constexpr auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 0, 2, 0, 1, 1, 2, 1, 2, 1, 18, 0, 0, 0,
+        6, 2, 0, 1, 1, 0, 2, 0, 7, 3, 1, 0, 0, 8, 5, 0, 0, 3,
+        3, 0, 1, 1, 0x14,
+        3, 0, 3, 1, 0x15,
+    });
+    const auto reader = std::get<ddm::DocumentReader>(
+        ddm::DocumentReader::open_memory(std::as_bytes(std::span{bytes})));
+    check(!reader.validate_all(), "validate nullable records");
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 8)), "absent field");
+    const auto value = std::get<std::optional<ddm::FieldValue>>(reader.record_field(1, 8));
+    check(value && value->type == ddm::ValueType::null, "explicitly null field");
+    auto bad = bytes;
+    bad[39] = 3;  // Validity cannot mark the absent field as valid.
+    const auto invalid = std::get<ddm::DocumentReader>(
+        ddm::DocumentReader::open_memory(std::as_bytes(std::span{bad})));
+    check(invalid.validate_all().has_value(), "reject inconsistent presence and validity");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     test_schema_records();
     test_packed_record_array();
+    test_nullable_schema();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
