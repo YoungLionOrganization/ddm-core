@@ -306,6 +306,25 @@ void test_schema_defaults() {
               DocumentErrorCode::invalid_structure, "default requires optional field");
 }
 
+void test_schema_offset_tail() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 2, 0, 1, 1, 2, 1, 2, 1, 18, 0, 0, 0,
+        8, 1, 0, 1, 1, 0, 3, 0, 7, 3, 3, 0, 8, 5, 0, 0, 9, 5, 0, 0,
+        12, 0, 0, 1, 0, 0, 0, 1, 0, 3, 0, 0x41, 0x42, 0x43,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(!reader.validate_all(), "validate offset-tail record");
+    const auto fixed = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 7));
+    check(fixed && fixed->bytes == std::vector{B{0}, B{1}, B{0}}, "read fixed prefix field");
+    const auto text = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 9));
+    check(text && text->bytes == std::vector{B{0x42}, B{0x43}}, "read indexed tail field");
+    bytes[47] = 4;
+    const auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
+    check(invalid && invalid->code == DocumentErrorCode::invalid_structure &&
+              invalid->field_id == 9, "offset tail cannot cross record boundary");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -319,6 +338,7 @@ int main(int argc, char** argv) {
     test_nested_record_and_union();
     test_map_and_set();
     test_schema_defaults();
+    test_schema_offset_tail();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
