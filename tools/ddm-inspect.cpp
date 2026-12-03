@@ -20,6 +20,8 @@ std::string_view error_name(ddm::DocumentErrorCode code) {
         case unsupported_feature: return "unsupported_feature";
         case invalid_structure: return "invalid_structure";
         case invalid_utf8: return "invalid_utf8";
+        case provider_unavailable: return "provider_unavailable";
+        case integrity_failure: return "integrity_failure";
         case resource_limit: return "resource_limit";
     }
     return "unknown_error";
@@ -100,6 +102,7 @@ int main(int argc, char** argv) {
             : reader.root_kind() == ddm::RootKind::mixed ? "mixed"
             : reader.root_kind() == ddm::RootKind::list ? "list" : "field";
         const auto profile = reader.profile() == ddm::Profile::container ? "ContainerDDM"
+            : reader.profile() == ddm::Profile::blob ? "BlobDDM"
             : reader.profile() == ddm::Profile::packed ? "PackedDDM"
             : reader.profile() == ddm::Profile::schema ? "SchemaDDM" : "StandardDDM";
         if (analyze) {

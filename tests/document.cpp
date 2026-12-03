@@ -353,6 +353,25 @@ void test_packed_uint_writer() {
           DocumentErrorCode::resource_limit, "optimizer respects output limit");
 }
 
+void test_blob_ranges() {
+    auto bytes = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 0x10, 0, 1, 1, 1, 1, 1, 1, 17, 0,
+        0, 10, 2,
+        0, 9, 9, 0x83, 0x92, 0x06, 0xe3, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+        0, 9, 9, 0x83, 0x92, 0x06, 0xe3, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+    });
+    const auto input = std::as_bytes(std::span{bytes});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(reader.blob_size() == 18 && !reader.validate_all(), "validate chunked resource");
+    const auto range = std::get<std::vector<B>>(reader.blob_range(7, 4));
+    check(range == std::vector{B{0x38}, B{0x39}, B{0x31}, B{0x32}}, "read cross-chunk range");
+    bytes.back() = 0;
+    const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    check(std::get<std::vector<B>>(damaged.blob_range(0, 9)).size() == 9, "read unaffected chunk");
+    const auto error = damaged.validate_all();
+    check(error && error->code == DocumentErrorCode::integrity_failure, "detect corrupted blob chunk");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -368,6 +387,7 @@ int main(int argc, char** argv) {
     test_schema_defaults();
     test_schema_offset_tail();
     test_packed_uint_writer();
+    test_blob_ranges();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

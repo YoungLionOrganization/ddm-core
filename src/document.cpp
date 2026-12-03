@@ -2,6 +2,7 @@
 
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
+#include "ddm/transform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -122,6 +123,16 @@ struct DocumentReader::State {
         std::uint64_t offset;
         std::uint64_t length;
     };
+    struct BlobChunk {
+        std::uint64_t first;
+        std::uint64_t stored_offset;
+        std::uint64_t stored_length;
+        std::uint64_t logical_length;
+        std::uint64_t checksum;
+        std::uint64_t codec;
+    };
+    std::vector<BlobChunk> chunks;
+    std::uint64_t logical_size = 0;
     std::vector<Extent> dictionary;
     struct RecordField {
         std::uint64_t id;
@@ -572,7 +583,7 @@ struct DocumentReader::State {
     }
 
     static bool known_profile(std::uint64_t profile) noexcept {
-        return (profile >= 1 && profile <= 3) || profile == 0x14;
+        return (profile >= 1 && profile <= 3) || profile == 0x10 || profile == 0x14;
     }
 
     std::uint64_t reference_id(ValueType type, std::span<const Byte> bytes,
@@ -928,6 +939,77 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
+    void read_blob_chunks() {
+        for (std::uint64_t i = 0; i < field_count; ++i) {
+            const auto start = body;
+            const auto codec = read_uint(body, 1);
+            const auto stored = read_uint(body, length_width);
+            const auto logical = read_uint(body, length_width);
+            const auto checksum = read_uint(body, 4);
+            if (codec > 1) {
+                fail(Code::unsupported_feature, start);
+            }
+            if (stored == 0 || logical == 0 || (codec == 0 && stored != logical) ||
+                logical > std::numeric_limits<std::uint64_t>::max() - logical_size) {
+                fail(Code::invalid_structure, start);
+            }
+            check_range(body, stored);
+            chunks.push_back(BlobChunk{logical_size, body, stored, logical, checksum, codec});
+            body += stored;
+            logical_size += logical;
+        }
+        if (body != size) {
+            fail(Code::invalid_structure, body);
+        }
+    }
+
+    FieldValue read_blob_chunk(const BlobChunk& chunk) const {
+        if (chunk.logical_length > limits.max_value_bytes) {
+            fail(Code::resource_limit, chunk.stored_offset);
+        }
+        auto stored = read_value(static_cast<unsigned>(ValueType::bytes),
+                                 chunk.stored_offset, chunk.stored_length);
+        if (crc32c(stored.bytes) != chunk.checksum) {
+            fail(Code::integrity_failure, chunk.stored_offset);
+        }
+        if (chunk.codec == 0) {
+            return stored;
+        }
+        auto decoded = decompress_zstd(stored.bytes, static_cast<std::size_t>(chunk.logical_length),
+                                       limits.max_value_bytes);
+        if (const auto* problem = std::get_if<TransformError>(&decoded)) {
+            const auto code = *problem == TransformError::provider_unavailable ? Code::provider_unavailable
+                : *problem == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure;
+            fail(code, chunk.stored_offset);
+        }
+        return FieldValue{ValueType::bytes, std::get<std::vector<Byte>>(std::move(decoded))};
+    }
+
+    std::vector<Byte> blob_part(std::uint64_t offset, std::size_t length) const {
+        if (offset > logical_size || length > logical_size - offset) {
+            fail(Code::invalid_structure, offset);
+        }
+        std::vector<Byte> result;
+        if (length > limits.max_value_bytes || length > result.max_size()) {
+            fail(Code::resource_limit, offset);
+        }
+        if (length == 0) {
+            return result;
+        }
+        result.reserve(length);
+        auto chunk = std::prev(std::ranges::upper_bound(chunks, offset, {}, &BlobChunk::first));
+        while (result.size() < length) {
+            const auto bytes = read_blob_chunk(*chunk);
+            const auto within = static_cast<std::size_t>(offset - chunk->first);
+            const auto count = std::min(length - result.size(), bytes.bytes.size() - within);
+            const auto range = std::span{bytes.bytes}.subspan(within, count);
+            result.insert(result.end(), range.begin(), range.end());
+            offset += count;
+            ++chunk;
+        }
+        return result;
+    }
+
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
         if (index && *index >= field_count) {
             return std::nullopt;
@@ -960,6 +1042,15 @@ struct DocumentReader::State {
         }
         if (mode == 9) {
             return scan_dictionary(index);
+        }
+        if (mode == 10) {
+            if (index) {
+                return read_blob_chunk(chunks[static_cast<std::size_t>(*index)]);
+            }
+            for (const auto& chunk : chunks) {
+                static_cast<void>(read_blob_chunk(chunk));
+            }
+            return std::nullopt;
         }
         if (index && mode == 2) {
             // Opening the descriptor already checked count times stride.
@@ -1031,7 +1122,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             fail(Code::unsupported_feature, 4);
         }
         state->version.minor = std::to_integer<std::uint8_t>(prefix[5]);
-        if ((prefix[6] < Byte{1} || prefix[6] > Byte{3}) && prefix[6] != Byte{0x14}) {
+        if (!State::known_profile(std::to_integer<unsigned>(prefix[6])) ||
+            (prefix[6] == Byte{0x10} && state->version.minor == 0)) {
             fail(Code::unsupported_feature, 6);
         }
         state->profile = static_cast<Profile>(std::to_integer<unsigned>(prefix[6]));
@@ -1134,6 +1226,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6 ||
                       (state->version.minor == 1 && (state->mode == 7 || state->mode == 8))
+                    : state->profile == Profile::blob ? state->mode == 10
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
                       (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9));
             if (!supported) {
@@ -1151,7 +1244,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->read_sections();
             return DocumentReader(std::move(state));
         }
-        if (state->mode != 0 && !state->record_mode()) {
+        if (state->mode != 0 && state->mode != 10 && !state->record_mode()) {
             state->common_type = state->read_uint(state->body, state->type_width);
         }
         if (state->mode == 2) {
@@ -1176,6 +1269,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         if (state->mode == 9) {
             state->read_dictionary();
+        }
+        if (state->mode == 10) {
+            state->read_blob_chunks();
         }
         if (state->record_mode()) {
             state->read_schema();
@@ -1468,6 +1564,22 @@ DocumentResult<DecimalParts> DocumentReader::decimal_parts(const FieldValue& val
             fail(Code::resource_limit, 0);
         }
         return state_->split_decimal(value.bytes, 0);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+std::optional<std::uint64_t> DocumentReader::blob_size() const noexcept {
+    return state_->profile == Profile::blob ? std::optional{state_->logical_size} : std::nullopt;
+}
+
+DocumentResult<std::vector<std::byte>>
+DocumentReader::blob_range(std::uint64_t offset, std::size_t length) const {
+    try {
+        if (state_->profile != Profile::blob) {
+            fail(Code::invalid_structure, 6);
+        }
+        return state_->blob_part(offset, length);
     } catch (const DocumentError& error) {
         return error;
     }

@@ -8,14 +8,14 @@ test: test-transforms
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/writer.cpp src/storage.cpp tests/document.cpp $(LDFLAGS) -o "$$scratch/test"; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/storage.cpp tests/document.cpp $(LDFLAGS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/standard.ddm"
 
 .PHONY: all
 all: ddm-inspect
 
-ddm-inspect: tools/ddm-inspect.cpp src/binary.cpp src/document.cpp src/storage.cpp include/ddm/storage.hpp include/ddm/binary.hpp include/ddm/document.hpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude tools/ddm-inspect.cpp src/binary.cpp src/document.cpp src/storage.cpp $(LDFLAGS) -o $@
+ddm-inspect: tools/ddm-inspect.cpp src/binary.cpp src/document.cpp src/transform.cpp src/storage.cpp include/ddm/storage.hpp include/ddm/binary.hpp include/ddm/document.hpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude tools/ddm-inspect.cpp src/binary.cpp src/document.cpp src/transform.cpp src/storage.cpp $(LDFLAGS) -o $@
 
 .PHONY: test-inspect
 test-inspect: ddm-inspect
@@ -26,7 +26,7 @@ fuzz-smoke:
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
 	mkdir "$$scratch/corpus"; \
 	python3 -c 'import sys; from pathlib import Path; Path(sys.argv[1]).write_bytes(bytes.fromhex(Path("tests/fixtures/standard-field.hex").read_text()))' "$$scratch/corpus/standard"; \
-	$(CXX) $(CPPFLAGS) -std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Iinclude src/binary.cpp src/document.cpp tests/fuzz_document.cpp $(LDFLAGS) -o "$$scratch/fuzz"; \
+	$(CXX) $(CPPFLAGS) -std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Iinclude src/binary.cpp src/document.cpp src/transform.cpp tests/fuzz_document.cpp $(LDFLAGS) -o "$$scratch/fuzz"; \
 	"$$scratch/fuzz" -runs=2000 -max_len=4096 -print_final_stats=1 "$$scratch/corpus"
 
 

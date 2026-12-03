@@ -22,6 +22,8 @@ enum class DocumentErrorCode {
     invalid_structure,
     invalid_utf8,
     resource_limit,
+    provider_unavailable,
+    integrity_failure,
 };
 
 struct DocumentError {
@@ -41,7 +43,7 @@ struct ReadLimits {
     std::size_t max_value_depth = 64;
 };
 
-enum class Profile { standard = 1, schema = 2, packed = 3, container = 0x14 };
+enum class Profile { standard = 1, schema = 2, packed = 3, blob = 0x10, container = 0x14 };
 
 enum class RootKind { fields, list, sections, mixed };
 
@@ -132,6 +134,9 @@ public:
     map_entry(const FieldValue& value, std::uint64_t index) const;
     // Returned parts borrow the supplied field's storage.
     [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
+    [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
+    [[nodiscard]] DocumentResult<std::vector<std::byte>>
+    blob_range(std::uint64_t offset, std::size_t length) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
 
