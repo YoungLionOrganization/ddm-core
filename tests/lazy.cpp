@@ -6,7 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
-#include <thread>
+#include <future>
 
 namespace {
 
@@ -164,8 +164,10 @@ void test_record_blob_and_concurrency() {
         }
     };
     {
-        std::jthread first(cache_read);
-        std::jthread second(cache_read);
+        auto first = std::async(std::launch::async, cache_read);
+        auto second = std::async(std::launch::async, cache_read);
+        first.get();
+        second.get();
     }
     check(blob_reader.stats().hits == 200 && blob_reader.stats().entries == 3, "concurrent readers share consistent owning values");
 }
