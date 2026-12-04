@@ -3,6 +3,7 @@
 """Exercise the installed command with the independent STD-FIELD-001 vector."""
 from pathlib import Path
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,11 @@ def main():
         assert analyzed.returncode == 0 and "File bytes: 61" in analyzed.stdout, analyzed
         assert "Header bytes: 42" in analyzed.stdout and "Body bytes: 19" in analyzed.stdout, analyzed
         assert "Root entries: 3" in analyzed.stdout
+        info = json.loads(run("analyze", path, "--json").stdout)
+        assert info["version"] == {"major": 1, "minor": 0}
+        assert info["profile"] == "StandardDDM" and info["file_bytes"] == 61
+        assert info["metadata_widths"]["offset"] == 2
+        assert run("validate", path, "--full").returncode == 0
         field = run("field", path, 2)
         assert field.returncode == 0 and field.stdout == "UINT 1 bytes 14\n", field
         assert run("field", path, 4).returncode == 3
@@ -200,6 +206,17 @@ def main():
         failed = run("repack", path, target, "standard", "offsets")
         assert failed.returncode == 1 and "invalid_structure" in failed.stderr, failed
         assert run("element", target, 2).stdout == "STRING 2 bytes 42 43\n"
+
+
+        schema = bytes.fromhex("44 44 4D 00 01 01 02 00 01 01 02 01 02 01 12 00 00 00"
+                               " 07 02 00 01 02 00 01 00 07 03 01 00 07 01 00 2A"
+                               " 02 00 00 00 02 00 01 00")
+        path.write_bytes(schema)
+        info = json.loads(run("analyze", path, "--json").stdout)
+        assert info["schema"] == {"id": 1, "revision": 2}
+        assert run("record", path, 0, 7).returncode == 3
+        assert run("record", path, 0, 7, "--resolved").stdout == "UINT 1 bytes 2a\n"
+        assert run("record", path, 1, 7, "--resolved").stdout == "NULL 0 bytes\n"
 
 
 if __name__ == "__main__":

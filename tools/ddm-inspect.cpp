@@ -64,10 +64,55 @@ int report(const ddm::DocumentError& error) {
     return 1;
 }
 
+void help(std::ostream& stream) {
+    stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
+              "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
+              "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
+              "       ddm-inspect --help | version\n";
+}
+
 int usage() {
-    std::cerr << "Usage: ddm-inspect validate FILE | ddm-inspect analyze FILE | ddm-inspect field FILE ID | ddm-inspect element FILE INDEX | ddm-inspect convert FILE OUTPUT\n"
-                 "       ddm-inspect repack FILE OUTPUT PROFILE LAYOUT\n";
+    help(std::cerr);
     return 2;
+}
+
+std::optional<std::uint64_t> identifier(std::string_view argument) {
+    if (argument.empty()) {
+        return std::nullopt;
+    }
+    std::uint64_t id = 0;
+    const auto* end = argument.data() + argument.size();
+    const auto [ptr, error] = std::from_chars(argument.data(), end, id);
+    if (error != std::errc{} || ptr != end) {
+        return std::nullopt;
+    }
+    return id;
+}
+
+void analyze_json(const ddm::DocumentReader& reader, std::string_view profile, std::string_view root) {
+    const auto info = reader.info();
+    const auto version = reader.version();
+    std::cout << "{\"version\":{\"major\":" << unsigned(version.major)
+              << ",\"minor\":" << unsigned(version.minor) << "},\"profile\":\"" << profile
+              << "\",\"root\":\"" << root << "\",\"file_bytes\":" << info.file_bytes
+              << ",\"header_bytes\":" << info.header_bytes
+              << ",\"body_bytes\":" << info.file_bytes - info.header_bytes
+              << ",\"entry_count\":" << info.entry_count
+              << ",\"metadata_widths\":{\"id\":" << info.id_width
+              << ",\"type\":" << info.type_width << ",\"length\":" << info.length_width
+              << ",\"reference\":" << info.ref_width << ",\"offset\":" << info.offset_width << '}';
+    if (const auto schema = reader.schema_info()) {
+        std::cout << ",\"schema\":{\"id\":" << schema->id
+                  << ",\"revision\":" << schema->revision << '}';
+    }
+    if (const auto size = reader.blob_size()) {
+        std::cout << ",\"logical_blob_bytes\":" << *size;
+    }
+    if (const auto delta = reader.delta_info()) {
+        std::cout << ",\"delta\":{\"base_bytes\":" << delta->base_bytes
+                  << ",\"target_bytes\":" << delta->target_bytes << '}';
+    }
+    std::cout << ",\"optional_feature_count\":" << reader.features().size() << "}\n";
 }
 
 int repack(const char* source, const char* target, std::string_view profile, std::string_view layout) {
@@ -114,6 +159,14 @@ int repack(const char* source, const char* target, std::string_view profile, std
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        help(std::cout);
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "version") {
+        std::cout << "ddm-inspect supports DDM formats 1.0 and 1.1\n";
+        return 0;
+    }
     if (argc == 6 && std::string_view(argv[1]) == "repack") {
         return repack(argv[2], argv[3], argv[4], argv[5]);
     }
@@ -124,22 +177,23 @@ int main(int argc, char** argv) {
         std::cout << "Wrote DDM 1.1 document\n";
         return 0;
     }
-    const bool validate = argc == 3 && std::string_view(argv[1]) == "validate";
-    const bool analyze = argc == 3 && std::string_view(argv[1]) == "analyze";
-    const bool field = argc == 4 && std::string_view(argv[1]) == "field";
-    const bool element = argc == 4 && std::string_view(argv[1]) == "element";
-    if (!validate && !analyze && !field && !element) {
+    const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    const bool validate = command == "validate" &&
+        (argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--full"));
+    const bool json = argc == 4 && command == "analyze" && std::string_view(argv[3]) == "--json";
+    const bool analyze = (argc == 3 && (command == "analyze" || command == "inspect")) || json;
+    const bool field = argc == 4 && command == "field";
+    const bool element = argc == 4 && command == "element";
+    const bool resolved = argc == 6 && command == "record" && std::string_view(argv[5]) == "--resolved";
+    const bool record = (argc == 5 && command == "record") || resolved;
+    if (!validate && !analyze && !field && !element && !record) {
         return usage();
     }
 
-    std::uint64_t id = 0;
-    if (field || element) {
-        const std::string_view argument(argv[3]);
-        const auto end = argument.data() + argument.size();
-        const auto [ptr, error] = std::from_chars(argument.data(), end, id);
-        if (error != std::errc{} || ptr != end) {
-            return usage();
-        }
+    const auto id = (field || element || record) ? identifier(argv[3]) : std::optional<std::uint64_t>{0};
+    const auto field_id = record ? identifier(argv[4]) : std::optional<std::uint64_t>{0};
+    if (!id || !field_id) {
+        return usage();
     }
 
     const auto opened = ddm::DocumentReader::open_file(argv[2]);
@@ -156,6 +210,10 @@ int main(int argc, char** argv) {
             : reader.profile() == ddm::Profile::blob ? "BlobDDM"
             : reader.profile() == ddm::Profile::packed ? "PackedDDM"
             : reader.profile() == ddm::Profile::schema ? "SchemaDDM" : "StandardDDM";
+        if (json) {
+            analyze_json(reader, profile, root);
+            return 0;
+        }
         if (analyze) {
             const auto info = reader.info();
             const auto version = reader.version();
@@ -178,13 +236,15 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    const auto result = field ? reader.field(id) : reader.at(id);
+    const auto result = field ? reader.field(*id) : element ? reader.at(*id)
+        : resolved ? reader.resolved_record_field(*id, *field_id) : reader.record_field(*id, *field_id);
     if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
         return report(*error);
     }
     const auto& value = std::get<std::optional<ddm::FieldValue>>(result);
     if (!value) {
-        std::cerr << (field ? "Missing field " : "Missing element ") << id << '\n';
+        std::cerr << (field ? "Missing field " : record ? "Missing record field " : "Missing element ")
+                  << (record ? *field_id : *id) << '\n';
         return 3;
     }
     std::cout << type_name(value->type) << ' ' << value->bytes.size() << " bytes";
