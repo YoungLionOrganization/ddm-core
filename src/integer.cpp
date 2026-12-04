@@ -16,7 +16,6 @@ namespace {
 using Limb = std::uint32_t;
 using Wide = std::uint64_t;
 constexpr std::size_t limb_bits = 32;
-constexpr Wide limb_base = Wide{1} << limb_bits;
 using enum IntegerError;
 
 struct Work {
