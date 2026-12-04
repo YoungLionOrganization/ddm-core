@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "ddm/revisions.hpp"
+#include "ddm/writer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <string_view>
+
+namespace {
+
+using namespace ddm;
+using B = std::byte;
+using Code = DocumentErrorCode;
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "%s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+void check_error(const std::optional<DocumentError>& error, Code code, const char* message) {
+    check(error && error->code == code, message);
+}
+
+void write_bytes(const std::filesystem::path& path, std::span<const B> bytes) {
+    std::ofstream output(path, std::ios::binary);
+    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    output.close();
+    check(static_cast<bool>(output), "write the revision fixture");
+}
+
+std::vector<B> read_bytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto size = input.tellg();
+    check(size >= 0, "open the revision output");
+    std::vector<B> bytes(static_cast<std::size_t>(size));
+    input.seekg(0);
+    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    check(static_cast<bool>(input), "read the revision output");
+    return bytes;
+}
+
+std::vector<B> document(std::string_view content) {
+    const std::array fields{StandardField{1, "content", ValueType::string,
+                                         std::as_bytes(std::span{content})}};
+    return std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+}
+
+void exercise_revisions(const std::filesystem::path& directory) {
+    const auto base = directory / "base.ddm";
+    const auto revised = directory / "revised.ddm";
+    const auto snapshot = directory / "snapshot.ddm";
+    const auto delta = directory / "change.ddm";
+    const auto applied = directory / "applied.ddm";
+    const auto invalid = directory / "invalid.ddm";
+    const auto base_bytes = document("first fox and common suffix");
+    const auto revised_bytes = document("first cat and common suffix");
+    write_bytes(base, base_bytes);
+    write_bytes(revised, revised_bytes);
+
+    check(!copy_snapshot_file(base, snapshot, base_bytes.size()), "copy a snapshot at the exact input limit");
+    check(read_bytes(snapshot) == base_bytes, "copy the exact encoded bytes");
+    check_error(copy_snapshot_file(revised, snapshot), Code::destination_exists, "reject a snapshot overwrite");
+    check_error(copy_snapshot_file(base, applied, base_bytes.size() - 1), Code::resource_limit,
+                "bound snapshot file reads");
+    check(read_bytes(snapshot) == base_bytes && !std::filesystem::exists(applied),
+          "leave destination bytes intact after snapshot failures");
+
+    const std::array flag{B{1}};
+    const std::array fields{StandardField{1, "flag", ValueType::boolean, flag}};
+    auto malformed = std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+    malformed.back() = B{2};
+    write_bytes(invalid, malformed);
+    check_error(copy_snapshot_file(invalid, applied), Code::invalid_structure, "validate snapshot payloads");
+    check(!std::filesystem::exists(applied), "reject publication of an invalid snapshot");
+    check_error(create_delta_file(invalid, revised, delta), Code::invalid_structure, "validate delta bases");
+    check_error(create_delta_file(base, invalid, delta), Code::invalid_structure, "validate revised payloads");
+
+    if (std::holds_alternative<TransformError>(sha256(base_bytes))) {
+        check_error(create_delta_file(base, revised, delta), Code::provider_unavailable, "report missing SHA-256");
+        check(!std::filesystem::exists(delta), "reject publication without SHA-256");
+        return;
+    }
+
+    check_error(create_delta_file(base, revised, delta, base_bytes.size()), Code::resource_limit,
+                "bound the encoded patch size");
+    check(!std::filesystem::exists(delta), "reject publication of invalid and over-limit patches");
+
+    check(!create_delta_file(base, revised, delta), "generate a persistent patch");
+    auto patch_bytes = read_bytes(delta);
+    {
+        const auto opened = std::get<DocumentReader>(DocumentReader::open_memory(patch_bytes));
+        const auto info = opened.delta_info().value();
+        check(info.base_bytes == base_bytes.size() && info.target_bytes == revised_bytes.size() &&
+              info.base_digest == std::get<Sha256Digest>(sha256(base_bytes)) &&
+              info.target_digest == std::get<Sha256Digest>(sha256(revised_bytes)),
+              "store complete document sizes and digests");
+        const auto edit = std::get<std::optional<StoredDeltaEdit>>(opened.delta_edit(0)).value();
+        check(opened.info().entry_count == 1 && edit.remove_bytes == 3 &&
+              edit.inserted == std::vector{B{'c'}, B{'a'}, B{'t'}} &&
+              std::equal(edit.inserted.begin(), edit.inserted.end(), revised_bytes.begin() +
+                         static_cast<std::ptrdiff_t>(edit.offset)), "exclude the common prefix and suffix");
+    }
+    check_error(create_delta_file(revised, base, delta), Code::destination_exists, "reject patch overwrite");
+    check(read_bytes(delta) == patch_bytes, "retain the existing patch");
+    check_error(apply_delta_file(revised, delta, applied), Code::integrity_failure, "reject a wrong base digest");
+    check_error(apply_delta_file(base, revised, applied), Code::invalid_structure, "reject a non-delta patch");
+    check_error(apply_delta_file(base, delta, applied, patch_bytes.size() - 1), Code::resource_limit,
+                "bound patch file reads");
+    patch_bytes.back() ^= B{1};
+    write_bytes(invalid, patch_bytes);
+    check_error(apply_delta_file(base, invalid, applied), Code::integrity_failure, "reject a wrong target digest");
+    check(!std::filesystem::exists(applied), "publish no snapshot after patch failures");
+
+    check(!apply_delta_file(base, delta, applied), "apply the persistent patch");
+    check(read_bytes(applied) == revised_bytes && read_bytes(base) == base_bytes, "preserve both revisions");
+    check_error(apply_delta_file(base, delta, snapshot), Code::destination_exists, "reject an applied overwrite");
+    check(read_bytes(snapshot) == base_bytes, "retain the original snapshot after a patch conflict");
+
+    std::filesystem::remove(delta);
+    std::filesystem::remove(applied);
+    check(!create_delta_file(base, snapshot, delta), "generate a no-op patch for identical documents");
+    {
+        const auto empty_patch = std::get<DocumentReader>(DocumentReader::open_file(delta));
+        check(empty_patch.info().entry_count == 0, "encode zero edits for identical documents");
+    }
+    check(!apply_delta_file(base, delta, applied) && read_bytes(applied) == base_bytes,
+          "apply an empty patch without changing the bytes");
+
+    std::filesystem::remove(delta);
+    std::filesystem::remove(applied);
+    const std::string common_suffix(128, 'z');
+    const auto shorter = document("alpha" + common_suffix);
+    const auto longer = document("alpha inserted" + common_suffix);
+    write_bytes(base, shorter);
+    write_bytes(revised, longer);
+    check(!create_delta_file(base, revised, delta), "generate a patch for a larger revision");
+    check(read_bytes(delta).size() <= shorter.size(), "make the output bound smaller than only the target");
+    check_error(apply_delta_file(base, delta, applied, shorter.size()), Code::resource_limit,
+                "bound reconstruction before publishing");
+    check(!std::filesystem::exists(applied), "leave over-limit reconstruction unpublished");
+    check(!apply_delta_file(base, delta, applied) && read_bytes(applied) == longer,
+          "apply a larger revision");
+
+    std::filesystem::remove(delta);
+    std::filesystem::remove(applied);
+    check(!create_delta_file(revised, base, delta), "generate a patch for a smaller revision");
+    check(!apply_delta_file(revised, delta, applied) && read_bytes(applied) == shorter,
+          "apply a smaller revision");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    check(argc == 2, "provide a dedicated revision test directory");
+    const std::filesystem::path directory(argv[1]);
+    check(std::filesystem::create_directory(directory), "create a fresh revision test directory");
+    exercise_revisions(directory);
+    std::filesystem::remove_all(directory);
+}

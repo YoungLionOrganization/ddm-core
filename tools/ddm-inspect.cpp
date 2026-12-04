@@ -2,6 +2,7 @@
 
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
+#include "ddm/revisions.hpp"
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
@@ -70,6 +71,8 @@ void help(std::ostream& stream) {
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
+              "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT\n"
+              "       ddm-inspect delta-apply BASE DELTA OUTPUT\n"
               "       ddm-inspect --help | version\n";
 }
 
@@ -227,7 +230,25 @@ int main(int argc, char** argv) {
         std::cout << "ddm-inspect supports DDM formats 1.0 and 1.1\n";
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "optimize") {
+    const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (argc == 4 && command == "snapshot") {
+        if (const auto error = ddm::copy_snapshot_file(argv[2], argv[3])) {
+            return report(*error);
+        }
+        std::cout << "Wrote validated snapshot\n";
+        return 0;
+    }
+    if (argc == 5 && (command == "delta-create" || command == "delta-apply")) {
+        const auto error = command == "delta-create"
+            ? ddm::create_delta_file(argv[2], argv[3], argv[4])
+            : ddm::apply_delta_file(argv[2], argv[3], argv[4]);
+        if (error) {
+            return report(*error);
+        }
+        std::cout << (command == "delta-create" ? "Wrote DeltaDDM\n" : "Wrote reconstructed document\n");
+        return 0;
+    }
+    if (argc == 4 && command == "optimize") {
         return optimize(argv[2], argv[3]);
     }
     if (argc == 6 && std::string_view(argv[1]) == "repack") {
@@ -240,7 +261,6 @@ int main(int argc, char** argv) {
         std::cout << "Wrote DDM 1.1 document\n";
         return 0;
     }
-    const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
     const bool validate = command == "validate" &&
         (argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--full"));
     const bool json = argc == 4 && command == "analyze" && std::string_view(argv[3]) == "--json";

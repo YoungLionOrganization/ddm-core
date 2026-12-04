@@ -242,5 +242,23 @@ def main():
         assert run("element", target, 2).stdout == "UINT 1 bytes 07\n"
 
 
+        snapshot = path.with_name("snapshot.ddm")
+        result = run("snapshot", path, snapshot)
+        assert result.returncode == 0, result
+        assert path.read_bytes() == snapshot.read_bytes()
+        assert "destination_exists" in run("snapshot", target, snapshot).stderr
+        delta = path.with_name("change.ddm")
+        restored = path.with_name("restored.ddm")
+        result = run("delta-create", path, target, delta)
+        if "provider_unavailable" in result.stderr:
+            assert result.returncode == 1 and not delta.exists(), result
+        else:
+            assert result.returncode == 0, result
+            assert "DeltaDDM" in run("validate", delta).stdout
+            applied = run("delta-apply", path, delta, restored)
+            assert applied.returncode == 0, applied
+            assert restored.read_bytes() == target.read_bytes()
+
+
 if __name__ == "__main__":
     main()

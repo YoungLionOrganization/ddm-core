@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
+
+#include "ddm/document.hpp"
+
+namespace ddm {
+
+// These operations bound each input and output by max_file_bytes. Source
+// files must remain stable while being read. Publication requires a fresh path.
+[[nodiscard]] std::optional<DocumentError> copy_snapshot_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+// Encode a SHA-256-identified DeltaDDM after validating both input documents.
+// A replacement edit covers the changed range between the common prefix and
+// suffix, with its insertion subject to limits.max_value_bytes. Identical
+// documents produce no edits. Creation and application require SHA-256.
+[[nodiscard]] std::optional<DocumentError> create_delta_file(
+    const std::filesystem::path& base, const std::filesystem::path& revised,
+    const std::filesystem::path& target,
+    std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+// Verify the base and reconstructed target against the persisted delta.
+[[nodiscard]] std::optional<DocumentError> apply_delta_file(
+    const std::filesystem::path& base, const std::filesystem::path& delta,
+    const std::filesystem::path& target,
+    std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+}  // namespace ddm
