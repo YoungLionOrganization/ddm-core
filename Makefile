@@ -3,7 +3,7 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
 .PHONY: test
-test: test-transforms test-lazy test-view test-integer test-decimal
+test: test-transforms test-lazy test-view test-integer test-decimal test-blob-stream
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -70,4 +70,11 @@ ddm-bench: benchmarks/bench.cpp src/binary.cpp src/document.cpp src/transform.cp
 test-decimal:
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/integer.cpp src/decimal.cpp tests/decimal.cpp $(LDFLAGS) -o "$$executable"; \
+	"$$executable"
+
+
+.PHONY: test-blob-stream
+test-blob-stream:
+	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/profile_writer.cpp src/blob_stream.cpp tests/blob_stream.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
 	"$$executable"
