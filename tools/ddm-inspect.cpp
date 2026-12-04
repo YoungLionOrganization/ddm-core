@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/document.hpp"
+#include "ddm/binary.hpp"
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
@@ -68,6 +69,7 @@ void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
+              "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
               "       ddm-inspect --help | version\n";
 }
 
@@ -156,6 +158,64 @@ int repack(const char* source, const char* target, std::string_view profile, std
     return 0;
 }
 
+ddm::DocumentResult<ddm::EncodedPackedUInt> optimize_uint_file(const char* path) {
+    const auto opened = ddm::DocumentReader::open_file(path);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
+    if (!reader.features().empty()) {
+        return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+    }
+    const auto values = reader.list_values();
+    if (const auto* error = std::get_if<ddm::DocumentError>(&values)) {
+        return *error;
+    }
+    std::vector<std::uint64_t> integers;
+    const auto& items = std::get<std::vector<ddm::FieldValue>>(values);
+    integers.reserve(items.size());
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        if (item.type != ddm::ValueType::unsigned_integer) {
+            return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+        }
+        auto bytes = std::span{item.bytes};
+        while (bytes.size() > 1 && bytes.back() == std::byte{0}) {
+            bytes = bytes.first(bytes.size() - 1);
+        }
+        std::uint64_t value = 0;
+        ddm::BinaryReader numeric(bytes);
+        if (numeric.read_uint_le(bytes.size(), value) != ddm::BinaryError::none) {
+            return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+        }
+        integers.push_back(value);
+    }
+    return ddm::encode_packed_uint(integers);
+}
+
+int optimize(const char* source, const char* target) {
+    const auto result = optimize_uint_file(source);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
+        return report(*error);
+    }
+    const auto& optimized = std::get<ddm::EncodedPackedUInt>(result);
+    const auto option = std::string_view(target);
+    if (option != "--dry-run" && option != "--explain") {
+        if (const auto error = ddm::publish_document(target, optimized.bytes)) {
+            return report(*error);
+        }
+    }
+    const auto& plan = optimized.plan;
+    const auto layout = plan.layout == ddm::PackedUIntLayout::fixed ? "fixed"
+        : plan.layout == ddm::PackedUIntLayout::run_length ? "rle" : "bit-packed";
+    std::cout << "Selected layout: " << layout << '\n'
+              << "Fixed bytes: " << plan.fixed_bytes << '\n'
+              << "RLE bytes: " << plan.run_length_bytes << '\n'
+              << "Bit-packed bytes: " << plan.bit_packed_bytes << '\n'
+              << "Encoded bytes: " << optimized.bytes.size() << '\n';
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -166,6 +226,9 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "version") {
         std::cout << "ddm-inspect supports DDM formats 1.0 and 1.1\n";
         return 0;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "optimize") {
+        return optimize(argv[2], argv[3]);
     }
     if (argc == 6 && std::string_view(argv[1]) == "repack") {
         return repack(argv[2], argv[3], argv[4], argv[5]);

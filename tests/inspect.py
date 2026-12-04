@@ -230,5 +230,17 @@ def main():
         assert run("element", target, 1).stdout == "STRING 2 bytes 42 43\n"
 
 
+        path.write_bytes(bytes.fromhex("44 44 4D 00 01 01 03 00 01 01 02 01 02 01 12 00 00 00"
+                                       " 08 04 00 03 03 D1 09"))
+        explanation = run("optimize", path, "--dry-run")
+        assert explanation.returncode == 0 and "Selected layout: bit-packed" in explanation.stdout, explanation
+        target = path.with_name("optimized.ddm")
+        assert run("optimize", path, target).returncode == 0
+        assert run("element", target, 2).stdout == "UINT 1 bytes 07\n"
+        path.write_bytes(variable)
+        assert run("optimize", path, target).returncode == 1
+        assert run("element", target, 2).stdout == "UINT 1 bytes 07\n"
+
+
 if __name__ == "__main__":
     main()
