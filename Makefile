@@ -3,7 +3,7 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
 .PHONY: test
-test: test-transforms
+test: test-transforms test-lazy
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -34,4 +34,11 @@ fuzz-smoke:
 test-transforms:
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/transform.cpp tests/transform.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
+	"$$executable"
+
+
+.PHONY: test-lazy
+test-lazy:
+	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/profile_writer.cpp src/lazy.cpp tests/lazy.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
 	"$$executable"

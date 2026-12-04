@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
+
+#include "ddm/document.hpp"
+
+namespace ddm {
+
+enum class LazyCachePolicy { none, lru, clock, size_bounded };
+
+struct LazyOptions {
+    LazyCachePolicy policy = LazyCachePolicy::lru;
+    // Budget for retained entries, including a fixed metadata charge and the
+    // capacity of each cached byte buffer. The reader and returned values
+    // retain their own storage.
+    std::size_t cache_bytes = 1024 * 1024;
+    // Synchronously read at most one extra item after two consecutive
+    // successful list reads or reads of the same field across records.
+    bool sequential_prefetch = false;
+};
+
+struct LazyStats {
+    // Hits and misses count requested reads. Prefetched counts insertions
+    // caused by speculative reads.
+    std::uint64_t hits;
+    std::uint64_t misses;
+    std::uint64_t evictions;
+    std::uint64_t prefetched;
+    std::size_t entries;
+    std::size_t bytes;
+};
+
+// Copies share a thread-safe cache for the same immutable reader. Memory input
+// still follows DocumentReader's lifetime contract. size_bounded evicts in
+// insertion order. Policy none and a zero budget disable caching and prefetch.
+class LazyReader {
+public:
+    explicit LazyReader(DocumentReader reader, LazyOptions options = {});
+
+    // Access structural metadata, sections, references and full validation.
+    // The reference borrows from this reader and its copies.
+    [[nodiscard]] const DocumentReader& reader() const noexcept;
+    [[nodiscard]] LazyStats stats() const;
+
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>>
+    record_field(std::uint64_t index, std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>>
+    resolved_record_field(std::uint64_t index, std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<std::vector<std::byte>>
+    blob_range(std::uint64_t offset, std::size_t length) const;
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
+}  // namespace ddm

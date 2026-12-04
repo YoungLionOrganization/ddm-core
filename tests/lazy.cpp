@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "ddm/lazy.hpp"
+#include "ddm/writer.hpp"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+namespace {
+
+using namespace ddm;
+using B = std::byte;
+using Bytes = std::vector<B>;
+using Value = std::optional<FieldValue>;
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "%s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+auto encode_items(ValueType type) {
+    constexpr std::array values{B{0}, B{1}, B{0}, B{1}, B{0}};
+    std::array<RecordValueInput, values.size()> input;
+    for (std::size_t index = 0; index < input.size(); ++index) {
+        input[index] = {type, std::span(values).subspan(index, 1)};
+    }
+    return std::get<Bytes>(encode_sequence(Profile::standard, SequenceLayout::fixed, type,
+                                           input, {1, 1, 1, 1, 1}));
+}
+
+void expect_item(const LazyReader& reader, std::uint64_t index) {
+    const auto item = std::get<Value>(reader.at(index));
+    check(item && item->bytes == Bytes{B{static_cast<unsigned char>(index % 2)}},
+          "read indexed value");
+}
+
+void test_eviction() {
+    const auto bytes = encode_items(ValueType::unsigned_integer);
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const LazyReader probe(source);
+    expect_item(probe, 0);
+    const auto unit = probe.stats().bytes;
+    check(unit > 1 && probe.stats().entries == 1, "charge payload and entry metadata");
+
+    const LazyReader lru(source, {LazyCachePolicy::lru, 2 * unit});
+    const auto copy = lru;
+    expect_item(lru, 0);
+    expect_item(lru, 1);
+    expect_item(copy, 0);
+    expect_item(lru, 2);
+    expect_item(lru, 0);
+    check(copy.stats().hits == 2 && lru.stats().evictions == 1, "LRU promotes recently used entries");
+    expect_item(lru, 1);
+    check(lru.stats().misses == 4 && lru.stats().bytes == 2 * unit, "LRU evicts within budget");
+
+    const LazyReader fifo(source, {LazyCachePolicy::size_bounded, 2 * unit});
+    expect_item(fifo, 0);
+    expect_item(fifo, 1);
+    expect_item(fifo, 0);
+    expect_item(fifo, 2);
+    expect_item(fifo, 0);
+    check(fifo.stats().hits == 1 && fifo.stats().evictions == 2, "size bounded cache evicts oldest insertions");
+
+    const LazyReader clock(source, {LazyCachePolicy::clock, 3 * unit});
+    expect_item(clock, 0);
+    expect_item(clock, 1);
+    expect_item(clock, 2);
+    expect_item(clock, 3);
+    expect_item(clock, 1);
+    expect_item(clock, 4);
+    expect_item(clock, 1);
+    check(clock.stats().hits == 2 && clock.stats().evictions == 2, "CLOCK gives referenced entries a second chance");
+    expect_item(clock, 2);
+    check(clock.stats().misses == 6 && clock.stats().bytes == 3 * unit, "CLOCK replaces an unreferenced entry");
+
+    const LazyReader disabled(source, {LazyCachePolicy::none, 2 * unit, true});
+    expect_item(disabled, 0);
+    expect_item(disabled, 1);
+    expect_item(disabled, 0);
+    check(disabled.stats().hits == 0 && disabled.stats().entries == 0 && disabled.stats().prefetched == 0,
+          "disabled cache skips caching and prefetch");
+
+    const LazyReader tiny(source, {LazyCachePolicy::lru, unit - 1});
+    expect_item(tiny, 0);
+    expect_item(tiny, 0);
+    check(tiny.stats().hits == 0 && tiny.stats().bytes == 0, "individual entry must fit the budget");
+}
+
+void test_prefetch() {
+    auto bytes = encode_items(ValueType::boolean);
+    auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const LazyReader reader(source, {LazyCachePolicy::lru, 4096, true});
+    expect_item(reader, 0);
+    expect_item(reader, 3);
+    check(reader.stats().prefetched == 0, "random reads do not prefetch");
+    expect_item(reader, 1);
+    expect_item(reader, 2);
+    check(reader.stats().prefetched == 0, "prefetch skips an already cached item");
+    expect_item(reader, 3);
+    check(reader.stats().prefetched == 1, "prefetch next sequential item");
+    expect_item(reader, 4);
+    check(reader.stats().hits == 2 && reader.stats().prefetched == 1, "prefetch respects list end");
+
+    auto damaged = bytes;
+    damaged.back() = B{2};
+    source = std::get<DocumentReader>(DocumentReader::open_memory(damaged));
+    const LazyReader partial(source, {LazyCachePolicy::lru, 4096, true});
+    expect_item(partial, 2);
+    expect_item(partial, 3);
+    check(partial.stats().prefetched == 0, "speculative value validation failure is not cached");
+    const auto original = std::get<DocumentError>(source.at(4));
+    const auto failure = std::get<DocumentError>(partial.at(4));
+    check(failure.code == original.code && failure.offset == original.offset, "direct read still validates its value");
+}
+
+void test_fields() {
+    constexpr std::array payload{B{5}, B{6}};
+    const std::array fields{StandardField{7, "item", ValueType::bytes, payload}};
+    const auto bytes = std::get<Bytes>(encode_standard_fields(fields));
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const LazyReader reader(source);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto value = std::get<Value>(reader.field(7));
+        check(value && value->bytes == Bytes{B{5}, B{6}}, "read field by ID");
+        check(!std::get<Value>(reader.field(8)), "missing field stays absent");
+        check(std::holds_alternative<DocumentError>(reader.at(7)), "list lookup preserves root mismatch");
+    }
+    check(reader.stats().hits == 2 && reader.stats().misses == 4 && reader.stats().entries == 2,
+          "cache valid absence and keep lookup failures out of the cache");
+}
+
+void test_record_blob_and_concurrency() {
+    constexpr std::array payload{B{5}, B{6}, B{7}};
+    constexpr std::array fields{SchemaFieldInput{3, ValueType::bytes, 1}};
+    const std::array values{std::optional{RecordValueInput{ValueType::bytes, std::span(payload).first(1)}}};
+    const std::array records{RecordInput{values}, RecordInput{values}, RecordInput{values}};
+    const auto bytes = std::get<Bytes>(
+        encode_schema_records({3, 4}, fields, records, SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const LazyReader reader(source, {LazyCachePolicy::lru, 4096, true});
+    for (std::uint64_t index = 0; index < 3; ++index) {
+        const auto field = std::get<Value>(reader.record_field(index, 3));
+        check(field && field->bytes == Bytes{B{5}}, "read record field");
+    }
+    check(reader.stats().hits == 1 && reader.stats().prefetched == 1, "prefetch same field from next record");
+    check(std::get<Value>(reader.resolved_record_field(0, 3)).has_value(), "read resolved record field");
+    check(reader.stats().misses == 3, "field resolution has its own cache identity");
+
+    const std::array chunks{BlobChunkInput{payload}};
+    const auto blob = std::get<Bytes>(encode_blob(chunks));
+    const LazyReader blob_reader(std::get<DocumentReader>(DocumentReader::open_memory(blob)));
+    check(std::get<Bytes>(blob_reader.blob_range(0, 2)) == Bytes{B{5}, B{6}}, "read blob range");
+    check(std::get<Bytes>(blob_reader.blob_range(0, 1)) == Bytes{B{5}}, "range length participates in cache identity");
+    check(std::get<Bytes>(blob_reader.blob_range(1, 2)) == Bytes{B{6}, B{7}}, "range offset participates in cache identity");
+    auto cache_read = [blob_reader] {
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            auto copy = std::get<Bytes>(blob_reader.blob_range(1, 2));
+            check(copy == Bytes{B{6}, B{7}}, "read blob range from shared cache");
+            copy.front() = B{0};
+        }
+    };
+    {
+        std::jthread first(cache_read);
+        std::jthread second(cache_read);
+    }
+    check(blob_reader.stats().hits == 200 && blob_reader.stats().entries == 3, "concurrent readers share consistent owning values");
+}
+
+}  // namespace
+
+int main() {
+    test_eviction();
+    test_prefetch();
+    test_fields();
+    test_record_blob_and_concurrency();
+}

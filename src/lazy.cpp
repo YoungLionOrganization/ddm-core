@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#include "ddm/lazy.hpp"
+
+#include <compare>
+#include <iterator>
+#include <list>
+#include <map>
+#include <mutex>
+#include <utility>
+
+namespace ddm {
+namespace {
+
+enum class Operation { field, item, record_field, resolved_record_field, blob_range };
+
+struct Key {
+    Operation operation;
+    std::uint64_t index;
+    std::uint64_t argument = 0;
+
+    auto operator<=>(const Key&) const = default;
+};
+
+using Value = std::optional<FieldValue>;
+using Bytes = std::vector<std::byte>;
+
+struct Entry {
+    Key key;
+    std::variant<Value, Bytes> data;
+    std::size_t bytes;
+    bool referenced;
+};
+
+std::size_t capacity(const Value& value) {
+    return value ? value->bytes.capacity() : 0;
+}
+
+std::size_t capacity(const Bytes& bytes) {
+    return bytes.capacity();
+}
+
+}  // namespace
+
+struct LazyReader::State {
+    using Entries = std::list<Entry>;
+    using Index = std::map<Key, Entries::iterator>;
+    static constexpr auto entry_charge =
+        sizeof(Entry) + sizeof(Index::value_type) + 6 * sizeof(void*);
+
+    const DocumentReader reader;
+    const LazyOptions options;
+    mutable std::mutex mutex;
+    Entries entries;
+    Index index;
+    std::optional<Key> last_indexed_read;
+    LazyStats stats{};
+
+    State(DocumentReader source, LazyOptions config)
+        : reader(std::move(source)), options(config) {}
+
+    bool enabled() const {
+        return options.policy != LazyCachePolicy::none && options.cache_bytes >= entry_charge;
+    }
+
+    void touch(Entries::iterator entry) {
+        if (options.policy == LazyCachePolicy::lru) {
+            entries.splice(entries.begin(), entries, entry);
+        }
+        entry->referenced = true;
+    }
+
+    void evict() {
+        if (options.policy == LazyCachePolicy::clock) {
+            while (entries.back().referenced) {
+                entries.back().referenced = false;
+                entries.splice(entries.begin(), entries, std::prev(entries.end()));
+            }
+        }
+        stats.bytes -= entries.back().bytes;
+        index.erase(entries.back().key);
+        entries.pop_back();
+        ++stats.evictions;
+    }
+
+    template<class T>
+    void remember(const Key& key, const T& data, bool speculative) {
+        if (index.contains(key) || capacity(data) > options.cache_bytes - entry_charge) {
+            return;
+        }
+        // Charge the retained copy, whose vector capacity may differ from data.
+        Entry entry{key, data, entry_charge, !speculative};
+        const auto retained = capacity(std::get<T>(entry.data));
+        if (retained > options.cache_bytes - entry_charge) {
+            return;
+        }
+        entry.bytes += retained;
+        while (entry.bytes > options.cache_bytes - stats.bytes) {
+            evict();
+        }
+        entries.push_front(std::move(entry));
+        try {
+            index.emplace(key, entries.begin());
+        } catch (...) {
+            entries.pop_front();
+            throw;
+        }
+        stats.bytes += entries.front().bytes;
+        if (speculative) {
+            ++stats.prefetched;
+        }
+    }
+
+    template<class T, class Read>
+    DocumentResult<T> load(const Key& key, Read&& read, bool speculative = false) {
+        {
+            const std::lock_guard lock(mutex);
+            if (const auto found = index.find(key); found != index.end()) {
+                if (speculative) {
+                    return T{};
+                }
+                ++stats.hits;
+                touch(found->second);
+                return std::get<T>(found->second->data);
+            }
+            if (!speculative) {
+                ++stats.misses;
+            }
+        }
+        auto result = read(key.index);
+        if (enabled()) {
+            if (const auto* value = std::get_if<T>(&result)) {
+                const std::lock_guard lock(mutex);
+                remember(key, *value, speculative);
+            }
+        }
+        return result;
+    }
+
+    template<class Read>
+    DocumentResult<Value> load_indexed(const Key& key, std::uint64_t count, Read&& read) {
+        auto result = load<Value>(key, read);
+        if (!enabled() || !options.sequential_prefetch) {
+            return result;
+        }
+        const auto* value = std::get_if<Value>(&result);
+        bool sequential = false;
+        {
+            const std::lock_guard lock(mutex);
+            sequential = value && *value && last_indexed_read && key.index != 0 &&
+                         *last_indexed_read == Key{key.operation, key.index - 1, key.argument};
+            last_indexed_read = value && *value ? std::optional{key} : std::nullopt;
+        }
+        if (sequential && count != 0 && key.index < count - 1) {
+            auto next = key;
+            ++next.index;
+            static_cast<void>(load<Value>(next, read, true));
+        }
+        return result;
+    }
+};
+
+LazyReader::LazyReader(DocumentReader reader, LazyOptions options)
+    : state_(std::make_shared<State>(std::move(reader), options)) {}
+
+const DocumentReader& LazyReader::reader() const noexcept {
+    return state_->reader;
+}
+
+LazyStats LazyReader::stats() const {
+    const std::lock_guard lock(state_->mutex);
+    auto result = state_->stats;
+    result.entries = state_->entries.size();
+    return result;
+}
+
+DocumentResult<Value> LazyReader::field(std::uint64_t id) const {
+    return state_->load<Value>({Operation::field, id},
+                               [&](auto key) { return reader().field(key); });
+}
+
+DocumentResult<Value> LazyReader::at(std::uint64_t index) const {
+    const auto info = reader().info();
+    const auto count = info.root == RootKind::list ? info.entry_count : 0;
+    return state_->load_indexed({Operation::item, index}, count,
+                                [&](auto position) { return reader().at(position); });
+}
+
+DocumentResult<Value> LazyReader::record_field(std::uint64_t index, std::uint64_t id) const {
+    return state_->load_indexed({Operation::record_field, index, id}, reader().info().entry_count,
+                                [&](auto position) { return reader().record_field(position, id); });
+}
+
+DocumentResult<Value> LazyReader::resolved_record_field(std::uint64_t index, std::uint64_t id) const {
+    return state_->load_indexed({Operation::resolved_record_field, index, id}, reader().info().entry_count,
+                                [&](auto position) { return reader().resolved_record_field(position, id); });
+}
+
+DocumentResult<Bytes> LazyReader::blob_range(std::uint64_t offset, std::size_t length) const {
+    return state_->load<Bytes>({Operation::blob_range, offset, length},
+                               [&](auto position) { return reader().blob_range(position, length); });
+}
+
+}  // namespace ddm
