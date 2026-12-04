@@ -158,7 +158,20 @@ void fixed_sequences() {
 
 }  // namespace
 
+void legacy_float_view() {
+    const auto values = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 0, 3, 0, 1, 1, 1, 1, 1, 1, 17, 0,
+        0, 2, 1, 4, 4, 0, 0, 0x80, 0x3f,
+    });
+    const auto bytes = std::as_bytes(std::span{values});
+    const auto reader = std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(bytes));
+    check(std::get<ddm::DocumentError>(reader.fixed_sequence_view()).code ==
+              ddm::DocumentErrorCode::unsupported_feature, "legacy typed view rejects unsupported FLOAT");
+    check(std::get<ddm::ByteView>(reader.byte_view(21, 4)).size() == 4, "legacy raw range remains accessible");
+}
+
 int main(int argc, char** argv) {
+    legacy_float_view();
     check(argc == 2, "supply the fixture path");
     shared_and_borrowed_memory();
     mapped_and_buffered_file(argv[1]);

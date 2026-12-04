@@ -856,7 +856,8 @@ struct DocumentReader::State {
         }
     }
 
-    FieldValue read_offset_element(std::uint64_t index) const {
+    FieldValue read_offset_element(std::uint64_t index,
+                                   std::size_t budget = std::numeric_limits<std::size_t>::max()) const {
         auto entry = offsets + index * offset_width;
         const auto first = read_uint(entry, offset_width);
         const auto last = read_uint(entry, offset_width);
@@ -869,6 +870,9 @@ struct DocumentReader::State {
                 }
                 return FieldValue{ValueType::null, {}};
             }
+        }
+        if (last - first > budget) {
+            fail(Code::resource_limit, body + first);
         }
         return read_value(common_type, body + first, last - first);
     }
@@ -1268,7 +1272,8 @@ struct DocumentReader::State {
         }
     }
 
-    FieldValue bit_value(std::uint64_t index) const {
+    FieldValue bit_value(std::uint64_t index,
+                         std::size_t budget = std::numeric_limits<std::size_t>::max()) const {
         const auto start = index * bit_width;
         const auto shift = start % 8;
         const auto width = static_cast<std::size_t>((shift + bit_width + 7) / 8);
@@ -1280,14 +1285,16 @@ struct DocumentReader::State {
             const auto byte = std::to_integer<std::uint64_t>(input[static_cast<std::size_t>(bit / 8)]);
             value |= ((byte >> (bit % 8)) & 1) << i;
         }
-        FieldValue result{ValueType::unsigned_integer, {}};
-        do {
-            if (result.bytes.size() == limits.max_value_bytes) {
-                fail(Code::resource_limit, body + start / 8);
-            }
-            result.bytes.push_back(static_cast<Byte>(value & 0xff));
+        const auto count = std::max<std::size_t>(1,
+            (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
+        if (count > std::min(budget, limits.max_value_bytes)) {
+            fail(Code::resource_limit, body + start / 8);
+        }
+        FieldValue result{ValueType::unsigned_integer, std::vector<Byte>(count)};
+        for (auto& byte : result.bytes) {
+            byte = static_cast<Byte>(value & 0xff);
             value >>= 8;
-        } while (value != 0);
+        }
         return result;
     }
 
@@ -1532,18 +1539,49 @@ struct DocumentReader::State {
             budget -= value.bytes.capacity();
             output.push_back(std::move(value));
         };
+        const auto bounded_value = [&](auto type, auto offset, auto length) {
+            if (length > budget) {
+                fail(Code::resource_limit, offset);
+            }
+            return read_value(type, offset, length);
+        };
         if (mode <= 2) {
             visit_sized_list(std::nullopt, [&](auto type, auto offset, auto length) {
-                if (length > budget) {
-                    fail(Code::resource_limit, offset);
-                }
-                append(read_value(type, offset, length));
+                append(bounded_value(type, offset, length));
             });
-        } else {
-            // Validate the layout first, including unreferenced dictionary entries.
-            static_cast<void>(scan_list(std::nullopt));
+        } else if (mode == 3 || mode == 7) {
+            const auto& entries = mode == 3 ? blocks : runs;
+            for (std::size_t index = 0; index < entries.size(); ++index) {
+                const auto& entry = entries[index];
+                const auto end = index + 1 == entries.size() ? field_count : entries[index + 1].first;
+                const auto count = end - entry.first;
+                if (entry.stride != 0 && count > budget / entry.stride) {
+                    fail(Code::resource_limit, entry.offset);
+                }
+                if (mode == 3) {
+                    auto offset = entry.offset;
+                    for (std::uint64_t i = 0; i < count; ++i, offset += entry.stride) {
+                        append(bounded_value(common_type, offset, entry.stride));
+                    }
+                } else {
+                    const auto value = bounded_value(common_type, entry.offset, entry.stride);
+                    for (std::uint64_t i = 0; i < count; ++i) {
+                        append(value);
+                    }
+                }
+            }
+        } else if (mode == 4 || mode == 8) {
             for (std::uint64_t i = 0; i < field_count; ++i) {
-                append(scan_list(i).value());
+                append(mode == 4 ? read_offset_element(i, budget) : bit_value(i, budget));
+            }
+        } else if (mode == 9) {
+            // Unused dictionary entries must also be valid within the scratch budget.
+            for (const auto& entry : dictionary) {
+                static_cast<void>(bounded_value(common_type, entry.offset, entry.length));
+            }
+            for (std::uint64_t i = 0; i < field_count; ++i) {
+                const auto entry = dictionary[dictionary_index(i)];
+                append(bounded_value(common_type, entry.offset, entry.length));
             }
         }
         return output;
@@ -2067,7 +2105,8 @@ DocumentResult<FixedSequenceView> DocumentReader::fixed_sequence_view() const {
         (length != 0 && state_->stride > state_->limits.max_value_bytes)) {
         return DocumentError{Code::resource_limit, state_->body, std::nullopt};
     }
-    if (state_->common_type > 0xff) {
+    if (state_->common_type > 0xff ||
+        (state_->version.minor == 0 && state_->common_type == static_cast<unsigned>(ValueType::floating))) {
         return DocumentError{Code::unsupported_feature, state_->body, std::nullopt};
     }
     auto payload = byte_view(state_->body, static_cast<std::size_t>(length));
