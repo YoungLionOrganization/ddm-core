@@ -67,3 +67,39 @@ jobs:
           cmake -S tests/consumer -B build-consumer -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/ddm-install"
           cmake --build build-consumer
           ctest --test-dir build-consumer --output-on-failure
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and test local files and mapping
+        run: |
+          uname -m
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+  conformance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: YoungLionOrganization/ddm-conformance
+          ref: 9e0750e84bc6a7041b2c73afd823fdfaf881b120a5ae279ec557557ddeac7a45
+          path: independent-conformance
+          persist-credentials: false
+      - name: Run independent golden vectors
+        run: |
+          test "$(git -C independent-conformance rev-parse HEAD)" = 9e0750e84bc6a7041b2c73afd823fdfaf881b120a5ae279ec557557ddeac7a45
+          make all
+          python3 independent-conformance/tools/run_vectors.py \
+            --cli ./ddm-inspect --implementation-revision "$GITHUB_SHA" --report conformance-results.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ddm-conformance-observations
+          path: conformance-results.json
+          if-no-files-found: warn
