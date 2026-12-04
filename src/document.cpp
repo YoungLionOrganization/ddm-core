@@ -16,10 +16,10 @@
 #include <unordered_set>
 
 
-#ifdef _WIN32
+#if !defined(DDM_DISABLE_MMAP) && defined(_WIN32)
 #define NOMINMAX
 #include <windows.h>
-#else
+#elif !defined(DDM_DISABLE_MMAP)
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -82,6 +82,74 @@ void validate_utf8(std::span<const Byte> bytes, std::uint64_t offset) {
 
 }  // namespace
 
+std::optional<ByteView> ByteView::subview(std::size_t offset, std::size_t length) const noexcept {
+    if (offset > size() || length > size() - offset) {
+        return std::nullopt;
+    }
+    return ByteView(owner_, bytes_.subspan(offset, length));
+}
+
+std::optional<std::uint64_t> ByteView::read_uint_le(std::size_t offset, std::size_t width) const noexcept {
+    if (offset > size()) {
+        return std::nullopt;
+    }
+    BinaryReader cursor(bytes_.subspan(offset));
+    std::uint64_t value = 0;
+    if (cursor.read_uint_le(width, value) != BinaryError::none) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+std::optional<ByteView> FixedSequenceView::at(std::size_t index) const noexcept {
+    return index < size() ? payload_.subview(index * width_, width_) : std::nullopt;
+}
+
+std::optional<std::uint64_t> FixedSequenceView::unsigned_at(std::size_t index) const noexcept {
+    if (type_ != ValueType::unsigned_integer || index >= size()) {
+        return std::nullopt;
+    }
+    return payload_.read_uint_le(index * width_, width_);
+}
+
+std::optional<std::int64_t> FixedSequenceView::signed_at(std::size_t index) const noexcept {
+    if (type_ != ValueType::integer || index >= size()) {
+        return std::nullopt;
+    }
+    const auto value = payload_.read_uint_le(index * width_, width_);
+    if (!value) {
+        return std::nullopt;
+    }
+    const auto sign = std::uint64_t{1} << (width_ * 8 - 1);
+    const auto extended = (*value ^ sign) - sign;
+    return static_cast<std::int64_t>(extended);
+}
+
+namespace {
+
+template<class Float, class UInt>
+std::optional<Float> read_float(ValueType type, std::size_t width, const ByteView& payload,
+                                std::size_t index) noexcept {
+    if constexpr (sizeof(Float) == sizeof(UInt) && std::numeric_limits<Float>::is_iec559 &&
+                  (std::endian::native == std::endian::little || std::endian::native == std::endian::big)) {
+        if (type == ValueType::floating && width == sizeof(UInt) && index < payload.size() / sizeof(UInt)) {
+            const auto bits = payload.read_uint_le(index * sizeof(UInt), sizeof(UInt));
+            return std::bit_cast<Float>(static_cast<UInt>(*bits));
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<float> FixedSequenceView::float32_at(std::size_t index) const noexcept {
+    return read_float<float, std::uint32_t>(type_, width_, payload_, index);
+}
+
+std::optional<double> FixedSequenceView::float64_at(std::size_t index) const noexcept {
+    return read_float<double, std::uint64_t>(type_, width_, payload_, index);
+}
+
 struct DocumentReader::State {
     explicit State(ReadLimits requested) : limits(requested) {}
 
@@ -102,6 +170,7 @@ struct DocumentReader::State {
     std::vector<Section> sections;
     std::unordered_map<std::uint64_t, std::size_t> section_index;
     std::span<const Byte> memory;
+    std::shared_ptr<const std::vector<Byte>> shared_memory;
     std::vector<Byte> authenticated_bytes;
     std::shared_ptr<const void> mapping;
     mutable std::ifstream file;
@@ -170,6 +239,17 @@ struct DocumentReader::State {
         if (offset > size || count > size - offset) {
             fail(Code::truncated_input, offset);
         }
+    }
+
+    std::optional<std::span<const Byte>> direct_bytes(std::uint64_t offset, std::size_t count) const {
+        check_range(offset, count);
+        if (mapping || shared_memory || !authenticated_bytes.empty()) {
+            return memory.subspan(static_cast<std::size_t>(offset), count);
+        }
+        if (parent) {
+            return parent->direct_bytes(parent_offset + offset, count);
+        }
+        return std::nullopt;
     }
 
     void read(std::uint64_t offset, std::span<Byte> out) const {
@@ -443,13 +523,17 @@ struct DocumentReader::State {
         }
     }
 
-    FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
+    void check_value_size(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
         if (type > 0xff) {
             fail(Code::unsupported_feature, offset);
         }
         if (length > limits.max_value_bytes) {
             fail(Code::resource_limit, offset);
         }
+    }
+
+    FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
+        check_value_size(type, offset, length);
         FieldValue value{static_cast<ValueType>(type), {}};
         if (length > value.bytes.max_size()) {
             fail(Code::resource_limit, offset);
@@ -1423,7 +1507,9 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
-    std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
+    template<class Load>
+    auto scan(std::optional<std::uint64_t> target, Load load) const
+        -> std::optional<decltype(load(0, 0, 0))> {
         std::unordered_set<std::uint64_t> seen;
         auto offset = body;
         for (std::uint64_t i = 0; i < field_count; ++i) {
@@ -1437,7 +1523,7 @@ struct DocumentReader::State {
                 const auto length = read_uint(offset, length_width);
                 check_range(offset, length);
                 if (!target || *target == id) {
-                    auto value = read_value(type->second, offset, length);
+                    auto value = load(type->second, offset, length);
                     if (target) {
                         return value;
                     }
@@ -1452,6 +1538,10 @@ struct DocumentReader::State {
             fail(Code::invalid_structure, offset);
         }
         return std::nullopt;
+    }
+
+    std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
+        return scan(target, [&](auto type, auto offset, auto length) { return read_value(type, offset, length); });
     }
 };
 
@@ -1641,6 +1731,18 @@ DocumentResult<DocumentReader> DocumentReader::open_memory(std::span<const Byte>
     return open(std::move(state));
 }
 
+DocumentResult<DocumentReader>
+DocumentReader::open_shared_memory(std::shared_ptr<const std::vector<Byte>> bytes, ReadLimits limits) {
+    if (!bytes) {
+        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+    }
+    auto state = std::make_shared<State>(limits);
+    state->memory = *bytes;
+    state->size = bytes->size();
+    state->shared_memory = std::move(bytes);
+    return open(std::move(state));
+}
+
 DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::path& path, ReadLimits limits) {
     auto state = std::make_shared<State>(limits);
     state->file.open(path, std::ios::binary | std::ios::ate);
@@ -1654,6 +1756,9 @@ DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::
 
 DocumentResult<DocumentReader>
 DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits) {
+#ifdef DDM_DISABLE_MMAP
+    return open_file(path, limits);
+#else
     auto state = std::make_shared<State>(limits);
     std::size_t length = 0;
 #ifdef _WIN32
@@ -1664,7 +1769,7 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
     }
     LARGE_INTEGER size{};
     if (GetFileSizeEx(file, &size) && size.QuadPart > 0 &&
-        static_cast<std::uint64_t>(size.QuadPart) <= std::numeric_limits<std::size_t>::max()) {
+        static_cast<std::uint64_t>(size.QuadPart) <= std::numeric_limits<std::ptrdiff_t>::max()) {
         length = static_cast<std::size_t>(size.QuadPart);
     }
     const auto mapping = length != 0 ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
@@ -1685,7 +1790,7 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
     }
     struct stat status {};
     if (fstat(file, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0 &&
-        static_cast<std::uintmax_t>(status.st_size) <= std::numeric_limits<std::size_t>::max()) {
+        static_cast<std::uintmax_t>(status.st_size) <= std::numeric_limits<std::ptrdiff_t>::max()) {
         length = static_cast<std::size_t>(status.st_size);
     }
     auto* view = length != 0 ? mmap(nullptr, length, PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
@@ -1704,6 +1809,7 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
     state->size = length;
     state->memory = std::span(static_cast<const Byte*>(state->mapping.get()), length);
     return open(std::move(state));
+#endif
 }
 
 bool DocumentReader::is_mapped() const noexcept {
@@ -1842,6 +1948,92 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+DocumentResult<ByteView> DocumentReader::byte_view(std::uint64_t offset, std::size_t length) const {
+    try {
+        if (const auto direct = state_->direct_bytes(offset, length)) {
+            return ByteView(state_, *direct);
+        }
+        if (length == 0) {
+            return ByteView({}, {});
+        }
+        if (length > state_->limits.max_value_bytes || length > std::vector<Byte>{}.max_size()) {
+            fail(Code::resource_limit, offset);
+        }
+        const auto buffer = std::make_shared<std::vector<Byte>>(length);
+        state_->read(offset, *buffer);
+        return ByteView(buffer, *buffer);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::optional<FieldValueView>> DocumentReader::field_view(std::uint64_t id) const {
+    if (state_->root == RootKind::mixed) {
+        auto child = section(0);
+        if (const auto* error = std::get_if<DocumentError>(&child)) {
+            return *error;
+        }
+        auto result = std::get<std::optional<DocumentReader>>(child).value().field_view(id);
+        if (auto* error = std::get_if<DocumentError>(&result)) {
+            error->offset += state_->sections[0].offset;
+        }
+        return result;
+    }
+    try {
+        if (state_->root != RootKind::fields) {
+            fail(Code::invalid_structure, 13);
+        }
+        return state_->scan(id, [&](std::uint64_t type, std::uint64_t offset, std::uint64_t length) {
+            state_->check_value_size(type, offset, length);
+            auto storage = byte_view(offset, static_cast<std::size_t>(length));
+            if (const auto* error = std::get_if<DocumentError>(&storage)) {
+                throw *error;
+            }
+            auto payload = std::get<ByteView>(std::move(storage));
+            const auto actual = state_->unwrap_dynamic({id, static_cast<ValueType>(type), offset, payload.bytes()});
+            std::uint64_t nodes = 0;
+            state_->validate_value(actual.type, actual.bytes, actual.offset, 0, nodes);
+            if (type == static_cast<std::uint64_t>(ValueType::dynamic)) {
+                payload = *payload.subview(state_->type_width, actual.bytes.size());
+            }
+            return FieldValueView{actual.type, std::move(payload)};
+        });
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<FixedSequenceView> DocumentReader::fixed_sequence_view() const {
+    if (state_->root == RootKind::mixed) {
+        auto child = section(1);
+        if (const auto* error = std::get_if<DocumentError>(&child)) {
+            return *error;
+        }
+        auto result = std::get<std::optional<DocumentReader>>(child).value().fixed_sequence_view();
+        if (auto* error = std::get_if<DocumentError>(&result)) {
+            error->offset += state_->sections[1].offset;
+        }
+        return result;
+    }
+    if (state_->root != RootKind::list || state_->mode != 2) {
+        return DocumentError{Code::unsupported_feature, state_->header_size, std::nullopt};
+    }
+    const auto length = state_->size - state_->body;
+    if (length > std::numeric_limits<std::size_t>::max() || state_->stride > std::numeric_limits<std::size_t>::max() ||
+        (length != 0 && state_->stride > state_->limits.max_value_bytes)) {
+        return DocumentError{Code::resource_limit, state_->body, std::nullopt};
+    }
+    if (state_->common_type > 0xff) {
+        return DocumentError{Code::unsupported_feature, state_->body, std::nullopt};
+    }
+    auto payload = byte_view(state_->body, static_cast<std::size_t>(length));
+    if (const auto* error = std::get_if<DocumentError>(&payload)) {
+        return *error;
+    }
+    return FixedSequenceView(static_cast<ValueType>(state_->common_type), static_cast<std::size_t>(state_->stride),
+                             std::get<ByteView>(std::move(payload)));
 }
 
 DocumentResult<std::optional<FieldValue>>

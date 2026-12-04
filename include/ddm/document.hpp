@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ddm/transform.hpp"
+#include "ddm/view.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -121,6 +122,9 @@ public:
     // Memory input must remain alive and unchanged for every copy of the reader.
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_memory(std::span<const std::byte> bytes, ReadLimits limits = {});
+    // Share an immutable buffer with readers and any views that outlive them.
+    [[nodiscard]] static DocumentResult<DocumentReader>
+    open_shared_memory(std::shared_ptr<const std::vector<std::byte>> bytes, ReadLimits limits = {});
     // File contents must remain unchanged while the reader is in use.
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_file(const std::filesystem::path& path, ReadLimits limits = {});
@@ -140,6 +144,13 @@ public:
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
+    // Bounded encoded document bytes. Mapped, shared and decoded storage is
+    // retained directly. Borrowed memory and file I/O use a bounded copy.
+    [[nodiscard]] DocumentResult<ByteView> byte_view(std::uint64_t offset, std::size_t length) const;
+    // Return the validated field payload, resolving any dynamic type prefix.
+    [[nodiscard]] DocumentResult<std::optional<FieldValueView>> field_view(std::uint64_t id) const;
+    // Return the encoded payload of a contiguous homogeneous fixed-width list.
+    [[nodiscard]] DocumentResult<FixedSequenceView> fixed_sequence_view() const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     record_field(std::uint64_t index, std::uint64_t id) const;
     [[nodiscard]] std::optional<SchemaInfo> schema_info() const noexcept;

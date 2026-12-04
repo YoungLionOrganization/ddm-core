@@ -3,7 +3,7 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
 .PHONY: test
-test: test-transforms test-lazy
+test: test-transforms test-lazy test-view
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -42,3 +42,10 @@ test-lazy:
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/profile_writer.cpp src/lazy.cpp tests/lazy.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
 	"$$executable"
+
+
+.PHONY: test-view
+test-view:
+	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/profile_writer.cpp tests/view.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
+	"$$scratch/test" "$$scratch/view.ddm"

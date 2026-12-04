@@ -201,7 +201,11 @@ void test_atomic_publication(const std::filesystem::path& path) {
     check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
     {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_mapped(path));
+#ifdef DDM_DISABLE_MMAP
+        check(!reader.is_mapped(), "use buffered fallback when mapping is disabled");
+#else
         check(reader.is_mapped(), "map a regular fixture file");
+#endif
         const auto copy = reader;
         check_document(copy);
     }
@@ -724,7 +728,11 @@ int main(int argc, char** argv) {
     check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
     {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_mapped(path));
+#ifdef DDM_DISABLE_MMAP
+        check(!reader.is_mapped(), "use buffered fallback when mapping is disabled");
+#else
         check(reader.is_mapped(), "map a regular fixture file");
+#endif
         const auto copy = reader;
         check_document(copy);
     }
