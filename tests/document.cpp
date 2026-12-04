@@ -667,6 +667,24 @@ void test_schema_capacity() {
           failure->offset == 30, "detect nonzero slot padding");
 }
 
+void test_registry_only_definitions() {
+    const std::array registry{ddm::FieldDefinition{1, "r", ddm::ValueType::record},
+                              ddm::FieldDefinition{2, "n", ddm::ValueType::unsigned_integer}};
+    constexpr std::array record_bytes{B{1}, B{2}, B{1}, B{42}};
+    const std::array values{ddm::FieldInput{1, record_bytes}};
+    const auto output = std::get<std::vector<B>>(
+        ddm::encode_standard_document_v1_1(registry, values, {1, 1, 1, 1, 1}));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(output));
+    check(reader.info().entry_count == 1, "registry-only definition does not add a root field");
+    const auto record = std::get<std::optional<ddm::FieldValue>>(reader.field(1)).value();
+    const auto nested = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(record, 2));
+    check(nested && nested->bytes == std::vector{B{42}}, "write nested-only registered field");
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.field(2)), "preserve root absence");
+    const auto failure = std::get<DocumentError>(ddm::encode_standard_document_v1_1(
+        std::span{registry}.first(1), values, {1, 1, 1, 1, 1}));
+    check(failure.code == DocumentErrorCode::invalid_structure, "reject unresolved nested definition");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -691,6 +709,7 @@ int main(int argc, char** argv) {
     test_dynamic_and_opaque();
     test_general_sequence_writer();
     test_schema_capacity();
+    test_registry_only_definitions();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

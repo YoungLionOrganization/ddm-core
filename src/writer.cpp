@@ -15,12 +15,14 @@ std::size_t metadata_width(std::uint64_t value) {
     return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
 }
 
+template<class Definition, class StoredValue>
 DocumentResult<std::vector<std::byte>> encode_fields(
-    std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
+    std::span<const Definition> registry, std::span<const StoredValue> fields,
+    std::span<const FeatureEnvelope> features,
     unsigned minor, std::size_t max_output_bytes, std::optional<MetadataWidths> requested = std::nullopt) {
     std::uint64_t max_id = 0;
-    std::uint64_t max_length = fields.size();
-    for (const auto& field : fields) {
+    std::uint64_t max_length = std::max(registry.size(), fields.size());
+    for (const auto& field : registry) {
         if (minor == 1 && !requested &&
             (field.type == ValueType::decimal || field.type == ValueType::record ||
              field.type == ValueType::list || field.type == ValueType::tuple ||
@@ -30,7 +32,11 @@ DocumentResult<std::vector<std::byte>> encode_fields(
             return DocumentError{DocumentErrorCode::invalid_width, 0, field.id};
         }
         max_id = std::max(max_id, field.id);
-        max_length = std::max<std::uint64_t>({max_length, field.name.size(), field.bytes.size()});
+        max_length = std::max<std::uint64_t>(max_length, field.name.size());
+    }
+    for (const auto& field : fields) {
+        max_id = std::max(max_id, field.id);
+        max_length = std::max<std::uint64_t>(max_length, field.bytes.size());
     }
     const auto natural_id = metadata_width(max_id);
     const auto natural_length = metadata_width(max_length);
@@ -58,7 +64,7 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     if (!add(16 + length_width)) {
         return limited();
     }
-    for (const auto& field : fields) {
+    for (const auto& field : registry) {
         if (!add(id_width + widths.type + length_width) || !add(field.name.size())) {
             return limited();
         }
@@ -93,10 +99,10 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     };
     if (writer.write_bytes(prefix) != BinaryError::none || !put(1, id_width) ||
         !put(1, widths.type) || !put(1, length_width) || !put(1, widths.reference) || !put(1, widths.offset) ||
-        !put(1, 0) || !put(2, header) || !put(length_width, fields.size())) {
+        !put(1, 0) || !put(2, header) || !put(length_width, registry.size())) {
         return limited();
     }
-    for (const auto& field : fields) {
+    for (const auto& field : registry) {
         const auto name = std::as_bytes(std::span(field.name.data(), field.name.size()));
         if (!put(id_width, field.id) || !put(widths.type, static_cast<unsigned>(field.type)) ||
             !put(length_width, name.size()) || writer.write_bytes(name) != BinaryError::none) {
@@ -120,7 +126,7 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     }
 
     ReadLimits limits;
-    limits.max_fields = fields.size();
+    limits.max_fields = std::max<std::uint64_t>({limits.max_fields, fields.size(), registry.size()});
     limits.max_value_bytes = max_output_bytes;
     const auto opened = DocumentReader::open_memory(output, limits);
     if (const auto* error = std::get_if<DocumentError>(&opened)) {
@@ -136,19 +142,26 @@ DocumentResult<std::vector<std::byte>> encode_fields(
 
 DocumentResult<std::vector<std::byte>> encode_standard_fields(
     std::span<const StandardField> fields, std::size_t max_output_bytes) {
-    return encode_fields(fields, {}, 0, max_output_bytes);
+    return encode_fields(fields, fields, {}, 0, max_output_bytes);
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
     std::size_t max_output_bytes) {
-    return encode_fields(fields, features, 1, max_output_bytes);
+    return encode_fields(fields, fields, features, 1, max_output_bytes);
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
     MetadataWidths widths, std::size_t max_output_bytes) {
-    return encode_fields(fields, features, 1, max_output_bytes, widths);
+    return encode_fields(fields, fields, features, 1, max_output_bytes, widths);
+}
+
+DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(
+    std::span<const FieldDefinition> registry, std::span<const FieldInput> values,
+    MetadataWidths widths, std::span<const FeatureEnvelope> features,
+    std::size_t max_output_bytes) {
+    return encode_fields(registry, values, features, 1, max_output_bytes, widths);
 }
 
 DocumentResult<EncodedPackedUInt> encode_packed_uint(
