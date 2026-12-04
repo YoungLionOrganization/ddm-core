@@ -3,7 +3,7 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
 .PHONY: test
-test: test-transforms test-lazy test-view
+test: test-transforms test-lazy test-view test-integer
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -49,3 +49,10 @@ test-view:
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/profile_writer.cpp tests/view.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/view.ddm"
+
+
+.PHONY: test-integer
+test-integer:
+	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/integer.cpp tests/integer.cpp $(LDFLAGS) -o "$$executable"; \
+	"$$executable"
