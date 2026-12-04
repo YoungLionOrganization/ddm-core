@@ -2,8 +2,17 @@
 
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
+ifeq ($(DDM_WITH_LZ4),1)
+CPPFLAGS += -DDDM_WITH_LZ4
+LDLIBS += -llz4
+endif
+ifeq ($(DDM_WITH_DEFLATE),1)
+CPPFLAGS += -DDDM_WITH_DEFLATE
+LDLIBS += -lz
+endif
+
 .PHONY: test
-test: test-transforms test-lazy test-view test-integer test-decimal test-blob-stream test-revisions
+test: test-transforms test-lazy test-view test-integer test-decimal test-blob-stream test-revisions test-compression
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -84,3 +93,9 @@ test-revisions:
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp src/document.cpp src/transform.cpp src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp tests/revisions.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/revisions"
+
+.PHONY: test-compression
+test-compression:
+	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/compression.cpp src/transform.cpp tests/compression.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
+	"$$executable"
