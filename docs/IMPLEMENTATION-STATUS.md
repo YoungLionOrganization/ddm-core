@@ -1,0 +1,151 @@
+# Implementation status
+
+This is the technical audit baseline for core commit `35363e92c63fdf4eaed8ea7994b5e0d14a31dd3df8ddc314a5e64555c41fe33b`.
+It compares the public headers, implementations, executable tests, draft
+wire rules and release tooling at that revision. Record later implementation
+changes and their verification below so this baseline remains reproducible.
+The companion revisions inspected are [ddm-spec `741201b`][spec] and
+[ddm-conformance `e143653`][conformance].
+
+## Status definitions
+
+| Status | Meaning |
+| --- | --- |
+| COMPLETE | An implemented and exercised capability within the narrow scope of the row |
+| PARTIALLY_IMPLEMENTED | A working subset with specific gaps |
+| READ_ONLY | A parser exists for the layout and there is no corresponding layout writer |
+| WRITE_ONLY | An encoder exists for the layout and there is no corresponding layout reader |
+| IMPLEMENTED_BUT_UNTESTED | Code exists and the audited suite has no direct exercise for the named behavior |
+| SPECIFICATION_ONLY | A design or draft rule exists and core has no implementation |
+| NOT_IMPLEMENTED | The requested behavior has no implementation in core |
+| BLOCKED | Completion requires a specific external decision or evidence |
+
+`COMPLETE` on a narrow API row does not imply profile release readiness.
+Compatibility below identifies the observed reader dispatch and writer version,
+not an independent producer-by-reader compatibility result.
+
+## Bootstrap and wire layout matrix
+
+Versions in this table are wire versions. A layout marked R/W has both an
+implementation that reads it and a public way to write it. Coverage evidence
+uses `D` for [C++ document tests](../tests/document.cpp), `I` for [CLI tests](../tests/inspect.py),
+and `F` for a draft fixture in the [companion inventory][fixtures].
+A round trip checks the same implementation. Independent fixture testing here
+means a checked-in vector was consumed or matched by an executable test.
+Interoperability across implementations is `NOT_TESTED` for every layout.
+An F reference by itself establishes draft fixture availability only.
+
+| Profile and layout | Reader / writer versions | Logical data and coverage | Status and remaining work |
+| --- | --- | --- | --- |
+| Bootstrap, widths and field registry framing | R 1.0/1.1, W 1.0/1.1 | 16-byte prefix, five 1–8-byte width selections, little-endian header extent, UTF-8 registry names. Golden field vector and malformed width, magic/flags and truncation paths exercised through D/I. | PARTIALLY_IMPLEMENTED. Wider metadata and expanded header framing need a versioned design. |
+| 1.1 optional feature envelopes | R/W 1.1 for field-root rebuilding | D/F cover opaque bytes, order and rejection for unsupported required features. The upgrade path preserves unchanged bytes. | PARTIALLY_IMPLEMENTED. Other profile builders lack envelope inputs. The repacker declines all envelopes. |
+| StandardDDM field root | R/W 1.0/1.1 | Registry teaches static field types. Bodies store ID, length and value. D/I/F exercise the original 61-byte file, arbitrary-width integer preservation, lookup, writer and truncation. The candidate writer matches the golden field bytes. 1.1 supports dynamic, opaque and additional typed payloads. | PARTIALLY_IMPLEMENTED. The encoder couples registry declarations to body fields. It cannot express a declaration used only by a nested RECORD. No public field-registry enumeration, mutation or streaming writer. |
+| StandardDDM list mode 0, heterogeneous | R 1.0/1.1, W 1.1 | Typed, length-delimited items including explicit NULL; I/F reader examples and truncated bodies. The heterogeneous writer mode has no direct baseline round-trip test. | PARTIALLY_IMPLEMENTED. Variable-size lookup scans prior framing. Nested RECORD keys need a registry, which list roots currently cannot carry. |
+| StandardDDM list modes 1 and 2, homogeneous inline and fixed | R 1.0/1.1, W 1.1 | Shared logical type and individual lengths (1) or shared positive stride (2). I/F exercise non-native integer widths and truncated extents. | PARTIALLY_IMPLEMENTED. Mode 1 scans; mode 2 indexes directly. Fixed and homogeneous inline framing have no per-element nullability. Test every writer mode independently. |
+| StandardDDM list mode 3, adaptive | R/W 1.1 | Shared type and per-block positive stride. General writer groups contiguous equal-width values. Existing PackedDDM adaptive cases exercise the same parser. | PARTIALLY_IMPLEMENTED. StandardDDM-specific boundary and independent fixture evidence remains incomplete. No planner, block-local mutation or per-block encoding variation. |
+| StandardDDM list mode 4, offsets | R 1.0/1.1, W 1.1 | Optional validity bitmap and monotone offset table. I exercises valid empty vs NULL and invalid offsets; I also exercises repack to mode 4. | PARTIALLY_IMPLEMENTED. Writer interoperability and random nested access evidence are incomplete. |
+| StandardDDM list mode 5, schema sequence | R/W 1.1 | Fixed or inline-variable fields share one schema descriptor. `encode_record_sequence` uses the schema writer and matching reader code. | IMPLEMENTED_BUT_UNTESTED. No dedicated StandardDDM mode 5 round-trip or independent exact-layout fixture is wired into the baseline. |
+| StandardDDM mixed root | R 1.0/1.1 | Bounded field and list children in required directory entries 0 and 1. I covers both child access paths and a wrong child kind. | READ_ONLY. `encode_container` emits ContainerDDM. Add a mixed-root writer using bounded directory framing and independent child validation. |
+| SchemaDDM mode 5, fixed and inline variable | R 1.0/1.1, W 1.1 | Shared schema ID, revision and physical widths. D/F cover fixed access, inline fields and truncated record boundaries. | PARTIALLY_IMPLEMENTED. Fixed records derive addresses directly, variable records scan envelopes. No schema constraint engine or record mutation. |
+| SchemaDDM mode 6, presence and validity | R 1.0/1.1 | D/F cover missing, typed NULL and malformed bitmaps. | READ_ONLY. The writer emits successor mode 7 even when every field has no default. |
+| SchemaDDM mode 7, presence, validity and defaults | R/W 1.1 | D/F cover raw absence, default resolution and present NULL. Defaults are length-delimited values. | PARTIALLY_IMPLEMENTED. No constraint enforcement beyond physical framing, required/optional and nullable checks. Revision does not drive migration. |
+| SchemaDDM mode 8, fixed prefix and offset tail | R/W 1.1 | D/F cover fixed fields, variable spans, empty spans, record length and offset rejection. | PARTIALLY_IMPLEMENTED. Indexed fields within the chosen record, with sequential lookup of the record envelope. No bitmap or overflow combinations in this mode. |
+| SchemaDDM mode 9, capacity and inline overflow tail | R/W 1.1 | D/F cover capacity boundaries, zero padding and contiguous overflow extents. Overflow is addressed within the same bounded record. | PARTIALLY_IMPLEMENTED. No shared overflow store, object relocation or transactional growth API. |
+| SchemaDDM versioned or general hybrid layout | No general parser or writer | Dynamic descriptors are understood in existing layouts. The schema identity includes a revision. | SPECIFICATION_ONLY for coexisting physical schema revisions and independent logical schema evolution. A versioned descriptor and migration rules are needed. |
+| PackedDDM modes 1, 2 and 3, inline, fixed and adaptive | R 1.0/1.1, W 1.1 | Shared type; inline lengths, positive shared stride or block-level strides. I/F cover non-native widths, block boundaries and truncation. D covers the general sequence writer. | PARTIALLY_IMPLEMENTED. No general adaptive encoding planner or block replacement API. |
+| PackedDDM mode 5, fixed records | R 1.0/1.1, W 1.1 | D/F reader vectors; `encode_record_sequence` accepts fixed schema descriptors for this profile. A zero-width field is rejected. | PARTIALLY_IMPLEMENTED. Dedicated PackedDDM writer round-trip and independent writer comparison are missing. |
+| PackedDDM mode 7, RLE | R/W 1.1 | Positive repeats and bounded runs for a shared type. I/F exercise run boundaries and nonpositive repeat or truncation rejection. D exercises the general writer and UINT convenience path. | PARTIALLY_IMPLEMENTED. No adaptive block integration or mutable runs. |
+| PackedDDM mode 8, bit-packed UINT | R/W 1.1 for 1–64 bits | I/F exercise unused bits, truncation and non-byte-aligned indexing. D exercises `encode_packed_uint`, which can emit mode 8 when it wins its size comparison. | PARTIALLY_IMPLEMENTED. No explicit general writer mode, signed packing, null bitmap or widths above 64 bits. Those extensions need assigned framing. |
+| PackedDDM mode 9, dictionary | R/W 1.1 | Shared logical type, payload entries, ordinal indices; I/F exercise index bounds and repack, D exercises writing. Writer deduplicates byte-identical entries. | PARTIALLY_IMPLEMENTED. No per-block dictionaries, logical interning or mutation. |
+| Additional PackedDDM transforms | No profile dispatch | Width table, frame of reference, delta and composed encodings are design concepts. | SPECIFICATION_ONLY for their PackedDDM wire composition. |
+| ContainerDDM bounded directory | R 1.0/1.1, W 1.1 | Nested complete child documents, section IDs, independent child widths, contiguous extents. D/I/F cover known and opaque optional sections and required unknown rejection during validation. Multi-level nesting and depth limits need direct vectors. | PARTIALLY_IMPLEMENTED. No directory enumeration/edit API, typed opaque section views, compaction, or section relocation workflow. |
+| ContainerDDM authenticated section | R/W 1.1, OpenSSL required | AES-256-GCM extent with key ID, nonce, tag, and AAD tying it to the directory identity. D/F cover valid data, missing keys, AAD tampering and optional-provider behavior. | PARTIALLY_IMPLEMENTED. Whole section is authenticated into memory. No general transform descriptor, key lifecycle or authenticated blob chunks. |
+| ContainerDDM section-root reference | R 1.0/1.1, raw payload input in 1.1 formats | Immediate-parent ContainerDDM section ID with child-local REF width. I validates known and dangling references. | PARTIALLY_IMPLEMENTED. No object-level target, identity registry, traversal limit, or writer API accepting parent context. Standalone validating writers cannot build children with these references directly. |
+| ImmutableDDM snapshot semantics | Existing formats at fresh paths | D covers atomic fresh-path publication and existing-destination rejection, including delta output. No separate wire profile. | PARTIALLY_IMPLEMENTED. No content-addressed blocks, manifests, copy-on-write roots, Merkle verification, version management or garbage collection. |
+| DeltaDDM mode 11, persistent byte edits | R/W 1.1; applying uses OpenSSL SHA-256 | D/F cover ordered base-coordinate edits, digest verification for both inputs and output, malformed extents and fresh-path publication. | PARTIALLY_IMPLEMENTED. No patch generation, semantic operations, streaming apply, chain validation or compaction. |
+| LazyDDM access semantics | Existing readable formats via `open_file` | Bounded random file reads with deferred payload validation. D/I exercise selective access; many layouts still scan framing. No separate wire profile. | PARTIALLY_IMPLEMENTED. No reusable source interface, cursor iterator, cache, prefetch or deferred-error policy. |
+| MappedDDM access semantics | Existing readable formats via `open_mapped` | D tests read-only mapping and copying reader ownership. POSIX and Windows have mapping paths with file fallback. | PARTIALLY_IMPLEMENTED. Public values are copies. No zero-copy or typed views, explicit fallback exercise, mutable mappings or transaction model. |
+| BlobDDM mode 10, raw and single-frame Zstd chunks | R/W 1.1; raw built in, Zstd optional | D/F cover raw and compressed round trips, ranges spanning chunks, CRC errors and provider status. | PARTIALLY_IMPLEMENTED. No streaming import/export, append or range replacement, codec negotiation, per-chunk encryption or general large-blob memory evidence. |
+
+Sources for layout dispatch and construction are [document.cpp](../src/document.cpp),
+[writer.cpp](../src/writer.cpp), [profile_writer.cpp](../src/profile_writer.cpp),
+the [1.0 bootstrap draft][bootstrap] and the [1.1 draft][format].
+
+## Public API and common systems
+
+| Public API or subsystem | Status | Implemented behavior and gap |
+| --- | --- | --- |
+| `BinaryReader::position/read_bytes/read_uint_le`, `BinaryWriter::position/write_bytes/write_uint_le` | PARTIALLY_IMPLEMENTED | Native-width integers and checked cursor operations. [Binary tests](../tests/binary.cpp) exercise success at widths 1–8, cursor/output preservation and overlapping writes. No arbitrary-width unsigned metadata or separately checked host-size narrowing. |
+| `DocumentReader::open_memory/open_file/open_mapped/is_mapped` | PARTIALLY_IMPLEMENTED | Validates bootstrap and applicable descriptors, defers values, and shares backing state. File access is seek/read, with shared-state locking. Mapped data requires a stable file; untrusted external truncation is outside that lifetime contract. |
+| `version/features/info/profile/root_kind` | COMPLETE | Expose parsed header and profile facts, widths and raw optional envelope order. Values remain tied to the reader lifetime where the API returns a span. |
+| `field/at/section` | PARTIALLY_IMPLEMENTED | Selective bounded queries and absence. Coverage follows the layout matrix. No complete streaming iterator, typed registry enumeration or public descriptor enumeration. |
+| `record_field/schema_info/resolved_record_field` | PARTIALLY_IMPLEMENTED | Logical schema ID/revision, original record lookup and fallback only for an absent field in an existing record. No distinct physical layout revision or registry selection. |
+| `nested_at/nested_field/map_entry` | PARTIALLY_IMPLEMENTED | 1.1 supports LIST, TUPLE, RECORD, UNION, SET and MAP access. MAP values can nest. MAP keys and SET identities are restricted to the draft scalar identity set with padded-integer duplicate detection. No composite key equality or canonical reference-key design. |
+| `FieldValue`, built-in INT/UINT and temporal types | PARTIALLY_IMPLEMENTED | Preserve raw arbitrary-width little-endian values under one logical ID per type. No public checked arithmetic, text conversion, signed/unsigned conversion, growth logic or native fast path for arithmetic. |
+| FLOAT | PARTIALLY_IMPLEMENTED | Preserves IEEE binary32/binary64, validates payload width and canonicalizes signed zero and NaNs. No public FLOAT arithmetic, checked conversion, explicit rounding, or independent full bit-pattern matrix. |
+| `decimal_parts` and DECIMAL | PARTIALLY_IMPLEMENTED | Validates and borrows the exact signed coefficient and exponent. Canonicalization removes trailing decimal zeros under a work budget. No arithmetic, scale/precision policy, rounding or text conversion. |
+| `canonical_bytes` | PARTIALLY_IMPLEMENTED | Canonicalizes draft scalar and composite data, sorting RECORD fields and MAP/SET identities. Correctly excludes opaque and context-dependent references. Missing registry namespaces, public compare/equal/hash APIs and compatibility evidence for cross-registry identities. |
+| Field registry and DYNAMIC/OPAQUE | PARTIALLY_IMPLEMENTED | Resolves document-local static declarations and version-gated dynamic descriptors; 1.1 OPAQUE preserves explicitly framed bytes. Unknown raw type IDs are unsupported when examined. No generic fallback for unknown field registry entries or undeclared IDs. No standalone registry API. |
+| Type, Schema, Object, Reference and Profile registries | PARTIALLY_IMPLEMENTED | Built-in dispatch, a local schema descriptor and a container section index provide subsets. No custom type metadata, versioned registry catalog, inheritance/overrides, safe registry transactions, or object identities. |
+| Encoding and Codec registries | NOT_IMPLEMENTED | Profile-specific code implements RAW, inline, fixed/adaptive widths, offsets, RLE, dictionary, bounded bit packing and optional Zstd. Reusable descriptors, registry dispatch and encoding pipelines are missing. |
+| `resolve_reference` | PARTIALLY_IMPLEMENTED | Resolves the immediate container parent's section by ID, verifies target profile on open and keeps state alive. Full validation checks identity without recursively following reference edges. No arbitrary path or chain resolution. |
+| `blob_size/blob_range` | PARTIALLY_IMPLEMENTED | Logical size and bounded range lookup across checksummed chunks, with exact Zstd output validation. The reader materializes each touched chunk and the returned range. |
+| `delta_info/delta_edit/encode_delta_document/apply_delta_document/apply_snapshot_delta` | PARTIALLY_IMPLEMENTED | Persist and interpret base-coordinate byte edits, verify stored content identity with SHA-256 and validate the resulting document before publication. Edit enumeration copies insertion payloads. No semantic patching or chain management. |
+| `encode_standard_fields`, both `encode_standard_fields_v1_1` overloads | PARTIALLY_IMPLEMENTED | Minimal bootstrap widths or explicit 1.1 context widths, retained feature envelopes and validation of the output. Context-dependent nested payloads are supplied preframed. No separate nested-only declarations or caller-defined general writer limits. |
+| `encode_sequence/encode_record_sequence/encode_schema_records/encode_packed_uint` | PARTIALLY_IMPLEMENTED | Implements the modes in the layout matrix. Callers supply valid payload spans and explicit context widths except for the UINT helper. The helper compares fixed, RLE and bit-packed output sizes for machine-width UINT. |
+| `encode_container/encode_encrypted_section/encode_blob` | PARTIALLY_IMPLEMENTED | Builders use bounded output buffers. Section encryption produces a standalone encrypted extent for a matching directory entry. No streaming sink or chunk/section mutation. |
+| `publish_document/publish_snapshot/upgrade_document_file` | PARTIALLY_IMPLEMENTED | Same-directory staging, file flush and validation before replace or fresh-path publication. Upgrade changes the outer minor byte and preserves exact body bytes and child versions. No file conflict protocol, portable durability contract or crash/short-write fault harness. |
+| `repack_sequence` and converter | PARTIALLY_IMPLEMENTED | Repack preserves selected values for supported list layouts and rejects records, structured profiles and feature envelopes. The CLI stages replacement after validation. No cross-schema or general cross-profile converter, streaming conversion, or automatic metadata width migration. |
+| `crc32c` and `sha256` | PARTIALLY_IMPLEMENTED | CRC32C primitive and OpenSSL SHA-256 primitive tested with known digests. CRC32C checks stored blob chunks; SHA-256 verifies whole snapshot/delta bytes. No checksummed general sections, Merkle integrity or signatures. |
+| `zstd_available/compress_zstd/decompress_zstd` | PARTIALLY_IMPLEMENTED | Optional bounded single-frame provider and exact expected output size. LZ4, DEFLATE, codec registry and a configurable decompression ratio are absent. |
+| `aes_gcm_available/encrypt_aes256_gcm/decrypt_aes256_gcm` | PARTIALLY_IMPLEMENTED | Optional authenticated encryption using OpenSSL, random nonces, caller-owned AAD/key policy and distinct authentication/provider failures. No common provider interface or key rotation workflow. |
+| `validate_all`, `ReadLimits` and errors | PARTIALLY_IMPLEMENTED | Typed reason, byte offset and optional field ID. Traverses known sections and recursively validates known values. Current limits cover header bytes, entries, value bytes, value depth and container depth. Missing aggregate work/allocation budget, independent limit classes and categorized diagnostics/reporting. |
+| Analyzer, optimizer and CLI | PARTIALLY_IMPLEMENTED | `ddm-inspect` validates, analyzes basic header metrics, inspects one field or element, upgrades and repacks. Exit behavior and safe replacement have executable tests. No machine-readable reports, sections/records/keys tooling, full cost model, workload analyzer or deployment-grade command surface. |
+| Test and benchmark infrastructure | PARTIALLY_IMPLEMENTED | Local binary, document, transform and CLI suites, a parser fuzz target, CI provider variants and platform builds. No benchmark executable, comprehensive property tests, dedicated per-layout fuzz targets or storage fault injection. |
+| Conformance and release | BLOCKED | Draft companion vectors and a source candidate workflow are present. Reviewed executable compatibility evidence and a report assigning passing results to all four gate profiles are required for v0.1.0 release. |
+
+Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.hpp),
+[document.hpp](../include/ddm/document.hpp), [writer.hpp](../include/ddm/writer.hpp),
+[storage.hpp](../include/ddm/storage.hpp), [transform.hpp](../include/ddm/transform.hpp),
+[ddm-inspect.cpp](../tools/ddm-inspect.cpp) and the [release script](../scripts/release.py).
+
+## Priority findings and dependencies
+
+| Order | Finding | Affected code and required work |
+| --- | --- | --- |
+| 1 | Metadata and logical integer limits are separate. The format can preserve wide INT/UINT payloads today; core size/count/offset metadata uses `uint64_t`, width markers 1–8, fixed 16-byte bootstrap and two-byte header extent. | Start with [binary.cpp](../src/binary.cpp), [document.cpp](../src/document.cpp) and both writer paths. Add checked arbitrary-width primitives and a native narrowing boundary. A wire representation beyond the draft's 1–8 octets requires an explicit negotiated format decision and legacy vectors. Keep the current candidate bootstrap and field-body framing readable. |
+| 2 | Resource budgets do not bound the complete operation. Entry and value limits can be spent repeatedly across values, records or sections. Delta apply copies all edits before checking the actual reconstruction, and canonicalization builds recursive intermediate buffers. Allocation errors are outside the current document error type's implemented handling. | Add aggregate allocation, logical output, work and recursion budgets to shared read/write paths. Apply bounds before allocation and distinguish resource failure from malformed spans and provider errors. Add injected failure and pathological-but-valid cases. |
+| 3 | A type ID can be accepted without validation if no value exercises it. Homogeneous list/dictionary types are assigned at open, and schema types are stored in descriptors; empty sequences and zero-record schemas can therefore pass full validation with a declared type that would fail on a populated input. | Define version- and context-aware type checks for descriptor sites and enforce them independently of payload iteration. Keep intentionally opaque features and sections governed by their own optionality rules. Add positive empty and negative unsupported-descriptor vectors. |
+| 4 | Dynamic framing is accepted more broadly in the reader than the current 1.1 description. The reader unwraps `DYNAMIC` in each typed child and selected sequence values. The draft assigns `DYNAMIC` to field-registry and schema descriptors and defines LIST/TUPLE items and UNION discriminators as types of actual values. | Resolve whether a typed item may carry a dynamic descriptor. Apply the resulting rule consistently across direct access, full validation and writing. Compatibility vectors should cover valid field use and the allowed outcome in item positions. |
+| 5 | A reference-bearing child requires its enclosing directory during validation. The standalone builders fully validate their output before they can return it, so a caller cannot compose section-root references through those builders without separately constructing child bytes. Optional unknown sections have no public opaque-body accessor. | Provide container-aware child staging and validation, an opaque section enumeration/view API, and stable identity rules for nested and relocated objects. Add read/write evidence for valid reference composition, dangling IDs and preservation of unknown optional sections. |
+| 6 | Composite framing gets parsed and copied more than once. Field/sequence scans validate owning vectors. Nested access validates the tree and then iterates again. Repacking indexes each item; modes 0 and 1 rescan from the start for each ordinal. Repacking also retains source widths even when the destination introduces a larger ordinal or offset. | Introduce shared bounded cursors or borrowed spans with explicit lifetime. Stream repacking in one pass, then plan destination widths, especially for context-dependent payloads. Budget both staged payloads and metadata arrays. Use the logical model to check preservation, including NULL vs missing and opaque data. |
+| 7 | Schema evolution, canonical semantics and growth depend on stable registries. Currently a nested RECORD resolves the document field registry even when inside a list root whose registry must be empty. Canonical RECORD bytes sort numeric IDs with no namespace. The overflow tail is a local record encoding and supplies no general relocation machinery. | Extend schema/registry identity first. Version logical schema separately from physical layouts, define constraints and compatible width growth, and specify canonical namespace/reference identity before exposing cross-document hashes. Preserve original IDs, explicit nulls, unknown optional bytes and field lengths. |
+| 8 | Several independent writer and reader paths duplicate framing or policy. Field roots, UINT packing and the general profile writer produce their own bootstraps. Memory payload parsing and random file parsing use different cursor paths. Some widths are dictated by the format, while `encode_container` derives length and offset widths from the output budget rather than actual size. | Keep wire-constant fields fixed where the draft assigns them, and centralize checked metadata emit/read rules for configurable widths. Keep both paths under the same tests before reducing duplication. Large blobs require a bounded source and sink, chunk budgets and incremental transforms. |
+| 9 | Atomic visibility is tested for basic publication, but recovery and concurrent use need evidence. On POSIX the file is synced before rename or link; the parent directory is not synced after publication. A mapped reader also relies on stable underlying bytes during its lifetime. | Specify the durability guarantee per platform, add file and parent-directory persistence where promised, and test interrupted publication, existing-target preservation, disk-full/short I/O and mapping failure. These properties underpin the immutable block, delta chain and future mutation APIs. |
+| 10 | Missing reusable encoders and transforms restrict profile parity and optimization. Current planner minimizes three machine-width UINT encodings; metadata, nested types, compression and random-access cost are outside the comparison. | Grow shared encoding descriptors, version negotiation, codec provider integration and schema-aware conversion before adding a general planner. Couple each wire addition with an assigned identifier, malformed tests and an independent vector. Add comparable workload measurements before claiming performance. |
+| 11 | No published interoperability result closes the release gate. A documentation vector, same-core round trip, candidate archive and green CI build each supply different evidence. | Turn the companion vectors into a reviewed runnable corpus with exact revision pins. Record positive, negative, version and legacy-producer cases per layout, and record results for StandardDDM, SchemaDDM, PackedDDM and ContainerDDM in the manifest's reviewed report. |
+
+## Verification at the baseline revision
+
+- The exact core commit passed the five observed CI jobs. These covered Linux
+  GCC and Clang Make builds, the Windows MSVC CMake build, Linux ASan/UBSan
+  and the 2,000-run single-seed parser fuzz smoke, and a Linux CMake build
+  with Zstd and OpenSSL enabled. [GitHub Actions run][ci]
+- CMake registers four test groups for binary primitives, documents,
+  transforms and the inspect CLI. Make exposes corresponding test commands and the fuzz smoke.
+  CI coverage builds shared code paths with providers enabled and disabled.
+  macOS, AArch64, ThreadSanitizer, dedicated target fuzzing, fault injection,
+  independently executed full conformance and benchmark metrics are
+  `NOT_TESTED` for this baseline. [CI workflow](../.github/workflows/ci.yml)
+- The local release-manifest commands returned `ddm-core v0.1.0` from
+  `check`, `candidate` from `readiness`, and a nonzero gate result
+  requesting a reviewed conformance report. The manifest's report field is
+  unset. The workflow can stage a commit-stamped candidate when CI passes.
+  [Release manifest](../release/release.json) · [Publish workflow](../.github/workflows/publish.yml)
+
+[spec]: https://github.com/YoungLionOrganization/ddm-spec/tree/741201b4b2b0d17d37f938e7b98ee978e0460f3ba8602b3f6e898c969701f436
+[bootstrap]: https://github.com/YoungLionOrganization/ddm-spec/blob/741201b4b2b0d17d37f938e7b98ee978e0460f3ba8602b3f6e898c969701f436/BOOTSTRAP-DRAFT.md
+[format]: https://github.com/YoungLionOrganization/ddm-spec/blob/741201b4b2b0d17d37f938e7b98ee978e0460f3ba8602b3f6e898c969701f436/FORMAT-1.1.md
+[conformance]: https://github.com/YoungLionOrganization/ddm-conformance/tree/e143653adda5cfc2249e0aeb12a9f90e583d1406e6117a774caabe770b670e46
+[fixtures]: https://github.com/YoungLionOrganization/ddm-conformance/tree/e143653adda5cfc2249e0aeb12a9f90e583d1406e6117a774caabe770b670e46/fixtures
+[ci]: https://github.com/YoungLionOrganization/ddm-core/actions/runs/47182392195
