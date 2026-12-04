@@ -143,6 +143,9 @@ public:
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
+    // Decodes the whole standalone scalar/composite list under one memory budget.
+    [[nodiscard]] DocumentResult<std::vector<FieldValue>>
+    list_values(std::size_t max_materialized_bytes = 64 * 1024 * 1024) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     // Bounded encoded document bytes. Mapped, shared and decoded storage is
     // retained directly. Borrowed memory and file I/O use a bounded copy.

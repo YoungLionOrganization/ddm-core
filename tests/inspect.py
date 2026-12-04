@@ -219,5 +219,16 @@ def main():
         assert run("record", path, 1, 7, "--resolved").stdout == "NULL 0 bytes\n"
 
 
+        variable = bytes.fromhex("44 44 4D 00 01 01 03 00 01 01 02 01 02 01 12 00 00 00"
+                                 " 01 02 00 05 01 00 41 02 00 42 43")
+        path.write_bytes(variable + b"\x00")
+        failed = run("repack", path, target, "standard", "offsets")
+        assert failed.returncode == 1 and "invalid_structure" in failed.stderr, failed
+        assert run("element", target, 2).stdout == "STRING 2 bytes 42 43\n"
+        path.write_bytes(variable)
+        assert run("repack", path, target, "standard", "offsets").returncode == 0
+        assert run("element", target, 1).stdout == "STRING 2 bytes 42 43\n"
+
+
 if __name__ == "__main__":
     main()

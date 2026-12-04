@@ -1488,15 +1488,27 @@ struct DocumentReader::State {
             return read_value(common_type, body + *index * stride, stride);
         }
 
+        std::optional<FieldValue> selected;
+        visit_sized_list(index, [&](auto type, auto offset, auto length) {
+            auto value = read_value(type, offset, length);
+            if (index) {
+                selected = std::move(value);
+            }
+        });
+        return selected;
+    }
+
+    template<class Visit>
+    void visit_sized_list(std::optional<std::uint64_t> index, Visit visit) const {
         auto offset = body;
         for (std::uint64_t i = 0; i < field_count; ++i) {
             const auto type = mode == 0 ? read_uint(offset, type_width) : common_type;
             const auto length = mode == 2 ? stride : read_uint(offset, length_width);
             check_range(offset, length);
             if (!index || *index == i) {
-                auto value = read_value(type, offset, length);
+                visit(type, offset, length);
                 if (index) {
-                    return value;
+                    return;
                 }
             }
             offset += length;
@@ -1504,7 +1516,37 @@ struct DocumentReader::State {
         if (offset != size) {
             fail(Code::invalid_structure, offset);
         }
-        return std::nullopt;
+    }
+
+    std::vector<FieldValue> collect_list(std::size_t budget) const {
+        std::vector<FieldValue> output;
+        if (field_count > budget / sizeof(FieldValue) || field_count > output.max_size()) {
+            fail(Code::resource_limit, body);
+        }
+        output.reserve(static_cast<std::size_t>(field_count));
+        budget -= static_cast<std::size_t>(field_count) * sizeof(FieldValue);
+        const auto append = [&](FieldValue value) {
+            if (value.bytes.capacity() > budget) {
+                fail(Code::resource_limit, body);
+            }
+            budget -= value.bytes.capacity();
+            output.push_back(std::move(value));
+        };
+        if (mode <= 2) {
+            visit_sized_list(std::nullopt, [&](auto type, auto offset, auto length) {
+                if (length > budget) {
+                    fail(Code::resource_limit, offset);
+                }
+                append(read_value(type, offset, length));
+            });
+        } else {
+            // Validate the layout first, including unreferenced dictionary entries.
+            static_cast<void>(scan_list(std::nullopt));
+            for (std::uint64_t i = 0; i < field_count; ++i) {
+                append(scan_list(i).value());
+            }
+        }
+        return output;
     }
 
     template<class Load>
@@ -2043,6 +2085,19 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
             fail(Code::invalid_structure, 13);
         }
         return state_->scan_records(index, id);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t max_materialized_bytes) const {
+    try {
+        if (state_->root != RootKind::list ||
+            (state_->profile != Profile::standard && state_->profile != Profile::packed) ||
+            state_->record_mode()) {
+            fail(Code::unsupported_feature, 13);
+        }
+        return state_->collect_list(max_materialized_bytes);
     } catch (const DocumentError& error) {
         return error;
     }

@@ -564,27 +564,11 @@ DocumentResult<std::vector<std::byte>> repack_sequence(
         source.blob_size() || !source.features().empty()) {
         return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
     }
-    if (info.entry_count > max_output_bytes / sizeof(FieldValue)) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    const auto decoded = source.list_values(max_output_bytes);
+    if (const auto* error = std::get_if<DocumentError>(&decoded)) {
+        return *error;
     }
-    std::size_t budget = max_output_bytes - static_cast<std::size_t>(info.entry_count) * sizeof(FieldValue);
-    std::vector<FieldValue> stored;
-    stored.reserve(static_cast<std::size_t>(info.entry_count));
-    for (std::uint64_t i = 0; i < info.entry_count; ++i) {
-        auto result = source.at(i);
-        if (const auto* error = std::get_if<DocumentError>(&result)) {
-            return *error;
-        }
-        auto& value = std::get<std::optional<FieldValue>>(result);
-        if (!value) {
-            return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
-        }
-        if (value->bytes.size() > budget) {
-            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-        }
-        budget -= value->bytes.size();
-        stored.push_back(std::move(*value));
-    }
+    const auto& stored = std::get<std::vector<FieldValue>>(decoded);
 
     auto type = stored.empty() ? ValueType::null : stored.front().type;
     if (layout == SequenceLayout::offsets) {
