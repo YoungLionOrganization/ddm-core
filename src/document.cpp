@@ -1551,7 +1551,7 @@ struct DocumentReader::State {
 
     template<class Load>
     auto scan(std::optional<std::uint64_t> target, Load load) const
-        -> std::optional<decltype(load(0, 0, 0))> {
+        -> std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> {
         std::unordered_set<std::uint64_t> seen;
         auto offset = body;
         for (std::uint64_t i = 0; i < field_count; ++i) {
