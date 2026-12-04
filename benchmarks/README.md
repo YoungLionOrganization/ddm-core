@@ -1,0 +1,97 @@
+# DDM Core benchmarks
+
+Build and run the benchmark from the repository root. No external benchmark
+framework or input files are needed. Turn on the optional providers to measure
+Zstd compression and SHA-256-verified delta chains.
+
+```sh
+cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DDDM_BUILD_BENCHMARKS=ON
+cmake --build build-bench --target ddm-bench
+./build-bench/ddm-bench 3 all
+```
+
+The same executable can be built directly with GCC or Clang on a POSIX system.
+
+```sh
+c++ -std=c++20 -O2 -Iinclude benchmarks/bench.cpp src/*.cpp -o /tmp/ddm-bench
+/tmp/ddm-bench 3 all
+```
+
+Acceptable suites are `all`, `uint`, `records`, `strings`, `blob`, and
+`snapshots`. The default is three measured samples per operation and one
+discarded warmup. The runner accepts 1 to 100 samples. It puts file-backed
+fixtures in a unique directory under the system temporary directory and removes
+them at exit. Choose a different temporary filesystem through the platform's
+temporary-directory setting when testing storage behavior.
+
+For a published result, include the Git revision, CPU model, compiler and
+linker flags, provider versions, operating system, architecture, and exact
+command. The runner prints the compiler and provider availability. It also
+prints the operating system and architecture where the platform exposes them
+through `uname`. The environment variables `DDM_BENCH_CPU` and
+`DDM_BENCH_BUILD_FLAGS` copy the supplied machine and build metadata into the
+output. With CMake, a build with `--verbose` gives the compile and link commands.
+
+## Datasets and operations
+
+| Suite | Deterministic data | Measured operations |
+| --- | --- | --- |
+| `uint` | 1,000,000 UINT values with three-byte logical representations. A fixed-seed generator also selects 4,096 indices. | PackedDDM layout selection and encoding, sequential materialization from memory and a true mapping, random lookup from memory, file I/O and a true mapping. |
+| `records` | 512 records with a three-byte UINT, a signed 16-byte INT and a three-byte string. A nullable version replaces half the strings with NULL. A second fixture wraps two levels of nested records in 64 ContainerDDM sections. | Same fixed records encoded, validated and decoded under StandardDDM, SchemaDDM and PackedDDM. SchemaDDM presence layout, ContainerDDM encode and validate, and nested lookup with and without a container. |
+| `strings` | A 4 MiB string, 16,384 strings drawn from four 128-byte values, and a variant with every eighth item replaced by NULL. | StandardDDM encode and decode, StandardDDM to PackedDDM dictionary conversion, dictionary reads and StandardDDM offset-based nullable reads and writes. |
+| `blob` | 32 MiB split into 128 chunks. Each chunk combines repeatable bytes and fixed-seed pseudorandom bytes. | Raw and Zstd BlobDDM encoding, sequential 64 KiB file reads, and cross-chunk range reads. |
+| `snapshots` | A StandardDDM document with a 1 MiB value and four persisted deltas. Each delta changes the last payload byte and carries the digests of its base and target. | Validation and publication at a fresh path, and a four-step DeltaDDM chain where each step consumes the published output of its predecessor. |
+
+The generic sequence and record writers retain their normal verification
+costs. Materialized reads include result allocation, value access and fixture
+checks. `validate_all()` timings describe validation where listed. File and
+mapped timings use warmed fixtures. Mapping fallback is reported as a skip for
+mapped timings. Snapshot timings include the file-size check and removal.
+Delta timings include parsing each delta, verifying and publishing a new
+snapshot, reading back and checking its bytes, and removing it. The operating
+system, filesystem, available providers, and concurrent host activity can all
+affect the results.
+
+Output records have these meanings.
+
+- `time` reports median and minimum wall-clock sample duration, median time
+  divided by the number of operations, and logical MiB per second. A record
+  decode counts one record per operation. A blob stream counts the requested
+  bytes, including when the reader verifies complete chunks to supply a range.
+  Encode samples count one complete document. The checksum column identifies
+  the values processed or the stable result size.
+- `size` shows the whole encoded file, physical header, and layout framing
+  where known. Framing includes metadata outside the bootstrap header such as
+  directory entries, chunk descriptors, dictionaries' index arrays or record
+  presence bitmaps. The last column is logical bytes divided by file bytes.
+  For the container, logical bytes are the sum of the encoded child sizes.
+  For the UINT tests, they are the size of the three-byte representations.
+- `skip` names unavailable optional capabilities.
+- `process_peak_rss_bytes` is the process high-water mark on Linux and macOS.
+  It includes generated input, output buffers, and fixture setup. Run a suite
+  by itself for its process-level peak. The BlobDDM range scan holds one returned
+  range per iteration; its process high-water mark also includes its in-process
+  fixture generation. Allocation counts and isolated streaming RSS require an
+  allocator or process profiler. No cross-format comparison is included.
+
+## Example results
+
+One run used GCC 14.2.0 on an AMD EPYC 9V74 host under Linux 6.18.64
+(x86_64), with Zstd 1.5.7 and OpenSSL 3.5.7. The flags were
+`-std=c++20 -O2 -Wall -Wextra -Wconversion -DDDM_WITH_ZSTD -DDDM_WITH_OPENSSL`
+with `-lzstd -lcrypto`. These are medians from `ddm-bench 3 all`.
+
+| Operation | Median | Encoded file size |
+| --- | ---: | ---: |
+| Pack 1,000,000 UINTs | 19.299 ms | 2,500,025 bytes |
+| Read 1,000,000 UINTs sequentially from memory | 74.056 ms | 2,500,025 bytes |
+| Read 4,096 random UINTs from memory | 88.644 ns per lookup | 2,500,025 bytes |
+| Read 4,096 random UINTs through file I/O | 710.823 ns per lookup | 2,500,025 bytes |
+| Read 4,096 random UINTs through a mapping | 83.136 ns per lookup | 2,500,025 bytes |
+| Convert fixed strings to a packed dictionary | 3.130 ms | 16,928 bytes |
+| Read 32 MiB from the raw blob in 64 KiB ranges | 1,294.175 ms | 33,556,121 bytes |
+| Read 32 MiB from the Zstd blob in 64 KiB ranges | 331.140 ms | 8,427,953 bytes |
+| Publish a 1 MiB snapshot | 0.213 ms | 1,048,611 bytes |
+| Apply the four-step delta chain | 7.360 ms | 106 bytes per delta |
+
+The run reported a process peak RSS of 143,867,904 bytes.
