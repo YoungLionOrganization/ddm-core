@@ -83,6 +83,15 @@ struct DocumentInfo {
     std::size_t offset_width;
 };
 
+struct SectionInfo {
+    std::uint64_t id;
+    std::uint64_t profile;
+    bool required;
+    bool encrypted;
+    std::uint64_t offset;
+    std::uint64_t length;
+};
+
 struct FieldValue {
     ValueType type;
     // Integer payloads retain their full little-endian representation.
@@ -134,6 +143,11 @@ public:
     open_mapped(const std::filesystem::path& path, ReadLimits limits = {});
     [[nodiscard]] bool is_mapped() const noexcept;
 
+    // Directory order. The span borrows storage from this reader and its copies.
+    [[nodiscard]] std::span<const SectionInfo> sections() const noexcept;
+    // Return the stored extent without parsing or authenticating it. This includes
+    // opaque optional sections and ciphertext. Use section() to open logical data.
+    [[nodiscard]] DocumentResult<std::optional<ByteView>> section_bytes(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;
     [[nodiscard]] FormatVersion version() const noexcept;

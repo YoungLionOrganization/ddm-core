@@ -471,6 +471,17 @@ void test_profile_writers() {
     check(resource && resource->blob_size() == 4 &&
               std::get<std::vector<B>>(resource->blob_range(1, 2)) == std::vector{B{0x42}, B{0x43}},
           "read generated blob across chunk boundary");
+    const auto directory = reader.sections();
+    check(directory.size() == 3 && directory[2].id == 501 && directory[2].profile == 0xff &&
+          !directory[2].required && !directory[2].encrypted, "list opaque directory metadata");
+    const auto opaque = std::get<std::optional<ddm::ByteView>>(reader.section_bytes(501));
+    check(opaque && std::ranges::equal(opaque->bytes(), first), "preserve opaque stored bytes");
+    check(!std::get<std::optional<ddm::ByteView>>(reader.section_bytes(502)), "absent stored extent");
+    ddm::ReadLimits limits;
+    limits.max_value_bytes = 1;
+    const auto bounded = std::get<DocumentReader>(DocumentReader::open_memory(container, limits));
+    check(std::get<DocumentError>(bounded.section_bytes(501)).code ==
+          DocumentErrorCode::resource_limit, "respect the stored extent limit");
     auto duplicate = sections;
     duplicate[1].id = duplicate[0].id;
     check(std::get<DocumentError>(ddm::encode_container(duplicate)).code ==

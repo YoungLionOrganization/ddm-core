@@ -159,15 +159,7 @@ struct DocumentReader::State {
     std::shared_ptr<const State> parent;
     std::uint64_t parent_offset = 0;
     std::size_t depth = 0;
-    struct Section {
-        std::uint64_t id;
-        std::uint64_t profile;
-        bool required;
-        bool encrypted;
-        std::uint64_t offset;
-        std::uint64_t length;
-    };
-    std::vector<Section> sections;
+    std::vector<SectionInfo> sections;
     std::unordered_map<std::uint64_t, std::size_t> section_index;
     std::span<const Byte> memory;
     std::shared_ptr<const std::vector<Byte>> shared_memory;
@@ -947,11 +939,11 @@ struct DocumentReader::State {
                 fail(Code::invalid_structure, start);
             }
             check_range(offset, length);
-            sections.push_back(Section{id, kind, (flag & 1) != 0, encrypted, offset, length});
+            sections.push_back(SectionInfo{id, kind, (flag & 1) != 0, encrypted, offset, length});
         }
         if (root == RootKind::mixed &&
             (sections.size() != 2 || sections[0].id != 0 || sections[1].id != 1 ||
-             std::ranges::any_of(sections, [](const Section& section) {
+             std::ranges::any_of(sections, [](const SectionInfo& section) {
                  return section.profile != 1 || !section.required;
              }))) {
             fail(Code::invalid_structure, body);
@@ -968,7 +960,7 @@ struct DocumentReader::State {
         }
     }
 
-    std::vector<Byte> decrypt_section(const Section& item) const {
+    std::vector<Byte> decrypt_section(const SectionInfo& item) const {
         if (!aes_gcm_available()) {
             fail(Code::provider_unavailable, item.offset);
         }
@@ -1938,6 +1930,29 @@ bool DocumentReader::is_mapped() const noexcept {
         }
     }
     return false;
+}
+
+std::span<const SectionInfo> DocumentReader::sections() const noexcept {
+    return state_->sections;
+}
+
+DocumentResult<std::optional<ByteView>> DocumentReader::section_bytes(std::uint64_t id) const {
+    if (state_->root != RootKind::sections && state_->root != RootKind::mixed) {
+        return DocumentError{Code::invalid_structure, 13, std::nullopt};
+    }
+    const auto found = state_->section_index.find(id);
+    if (found == state_->section_index.end()) {
+        return std::optional<ByteView>{};
+    }
+    const auto& entry = state_->sections[found->second];
+    if (entry.length > state_->limits.max_value_bytes) {
+        return DocumentError{Code::resource_limit, entry.offset, std::nullopt};
+    }
+    auto bytes = byte_view(entry.offset, static_cast<std::size_t>(entry.length));
+    if (const auto* error = std::get_if<DocumentError>(&bytes)) {
+        return *error;
+    }
+    return std::optional{std::get<ByteView>(std::move(bytes))};
 }
 
 DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
