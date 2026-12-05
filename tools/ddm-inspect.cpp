@@ -9,6 +9,7 @@
 #include <charconv>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string_view>
 
 namespace {
@@ -69,6 +70,7 @@ int report(const ddm::DocumentError& error) {
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
+              "       ddm-inspect blob-range FILE OFFSET LENGTH\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
               "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT\n"
@@ -92,6 +94,15 @@ std::optional<std::uint64_t> identifier(std::string_view argument) {
         return std::nullopt;
     }
     return id;
+}
+
+void print_value(ddm::ValueType type, std::span<const std::byte> bytes) {
+    std::cout << type_name(type) << ' ' << bytes.size() << " bytes";
+    for (const auto byte : bytes) {
+        std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
+                  << std::to_integer<unsigned>(byte);
+    }
+    std::cout << '\n';
 }
 
 void analyze_json(const ddm::DocumentReader& reader, std::string_view profile, std::string_view root) {
@@ -269,13 +280,15 @@ int main(int argc, char** argv) {
     const bool element = argc == 4 && command == "element";
     const bool resolved = argc == 6 && command == "record" && std::string_view(argv[5]) == "--resolved";
     const bool record = (argc == 5 && command == "record") || resolved;
-    if (!validate && !analyze && !field && !element && !record) {
+    const bool blob_range = argc == 5 && command == "blob-range";
+    if (!validate && !analyze && !field && !element && !record && !blob_range) {
         return usage();
     }
 
-    const auto id = (field || element || record) ? identifier(argv[3]) : std::optional<std::uint64_t>{0};
-    const auto field_id = record ? identifier(argv[4]) : std::optional<std::uint64_t>{0};
-    if (!id || !field_id) {
+    const auto id = (field || element || record || blob_range)
+        ? identifier(argv[3]) : std::optional<std::uint64_t>{0};
+    const auto argument = (record || blob_range) ? identifier(argv[4]) : std::optional<std::uint64_t>{0};
+    if (!id || !argument) {
         return usage();
     }
 
@@ -319,21 +332,28 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (blob_range) {
+        if (*argument > std::numeric_limits<std::size_t>::max()) {
+            return report(ddm::DocumentError{ddm::DocumentErrorCode::resource_limit, *id, std::nullopt});
+        }
+        const auto result = reader.blob_range(*id, static_cast<std::size_t>(*argument));
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
+            return report(*error);
+        }
+        print_value(ddm::ValueType::bytes, std::get<std::vector<std::byte>>(result));
+        return 0;
+    }
+
     const auto result = field ? reader.field(*id) : element ? reader.at(*id)
-        : resolved ? reader.resolved_record_field(*id, *field_id) : reader.record_field(*id, *field_id);
+        : resolved ? reader.resolved_record_field(*id, *argument) : reader.record_field(*id, *argument);
     if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
         return report(*error);
     }
     const auto& value = std::get<std::optional<ddm::FieldValue>>(result);
     if (!value) {
         std::cerr << (field ? "Missing field " : record ? "Missing record field " : "Missing element ")
-                  << (record ? *field_id : *id) << '\n';
+                  << (record ? *argument : *id) << '\n';
         return 3;
     }
-    std::cout << type_name(value->type) << ' ' << value->bytes.size() << " bytes";
-    for (const auto byte : value->bytes) {
-        std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
-                  << std::to_integer<unsigned>(byte);
-    }
-    std::cout << '\n';
+    print_value(value->type, value->bytes);
 }
