@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "ddm/compression.hpp"
 #include "ddm/document.hpp"
 
 #include <string_view>
@@ -87,6 +88,11 @@ struct BlobChunkInput {
     bool compress = false;
 };
 
+struct BlobCodecChunk {
+    std::span<const std::byte> bytes;
+    CompressionCodec codec = CompressionCodec::none;
+};
+
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_container(
     std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits verification = {});
@@ -103,6 +109,9 @@ struct BlobChunkInput {
     std::size_t max_output_bytes = 64 * 1024 * 1024);
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob(
     std::span<const BlobChunkInput> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
+    std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
 struct RecordValueInput {
     ValueType type;

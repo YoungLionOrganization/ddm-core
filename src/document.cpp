@@ -5,6 +5,7 @@
 #include "ddm/transform.hpp"
 #include "section_transform.hpp"
 #include "list_registry.hpp"
+#include "blob_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -215,7 +216,7 @@ struct DocumentReader::State {
         std::uint64_t stored_length;
         std::uint64_t logical_length;
         std::uint64_t checksum;
-        std::uint64_t codec;
+        CompressionCodec codec;
     };
     std::vector<BlobChunk> chunks;
     std::uint64_t logical_size = 0;
@@ -1476,7 +1477,7 @@ struct DocumentReader::State {
             const auto stored = read_uint(body, length_width);
             const auto logical = read_uint(body, length_width);
             const auto checksum = read_uint(body, 4);
-            if (codec > 1) {
+            if (codec >= detail::blob_codecs.size()) {
                 fail(Code::unsupported_feature, start);
             }
             if (stored == 0 || logical == 0 || (codec == 0 && stored != logical) ||
@@ -1484,7 +1485,9 @@ struct DocumentReader::State {
                 fail(Code::invalid_structure, start);
             }
             check_range(body, stored);
-            chunks.push_back(BlobChunk{logical_size, body, stored, logical, checksum, codec});
+            chunks.push_back(BlobChunk{
+                logical_size, body, stored, logical, checksum, detail::blob_codecs[static_cast<std::size_t>(codec)],
+            });
             body += stored;
             logical_size += logical;
         }
@@ -1497,7 +1500,7 @@ struct DocumentReader::State {
         if (chunk.logical_length > limits.max_value_bytes) {
             fail(Code::resource_limit, chunk.stored_offset);
         }
-        if (chunk.codec != 0) {
+        if (chunk.codec != CompressionCodec::none) {
             if (chunk.logical_length > limits.max_decompressed_chunk_bytes) {
                 fail(Code::resource_limit, chunk.stored_offset);
             }
@@ -1511,14 +1514,14 @@ struct DocumentReader::State {
         if (crc32c(stored.bytes) != chunk.checksum) {
             fail(Code::integrity_failure, chunk.stored_offset);
         }
-        if (chunk.codec == 0) {
+        if (chunk.codec == CompressionCodec::none) {
             return stored;
         }
         if (budget) {
             budget->materialize(chunk.logical_length, chunk.stored_offset);
         }
-        auto decoded = decompress_zstd(stored.bytes, static_cast<std::size_t>(chunk.logical_length),
-                                       limits.max_value_bytes);
+        auto decoded = decompress(chunk.codec, stored.bytes, static_cast<std::size_t>(chunk.logical_length),
+                                  limits.max_value_bytes);
         if (const auto* problem = std::get_if<TransformError>(&decoded)) {
             const auto code = *problem == TransformError::provider_unavailable ? Code::provider_unavailable
                 : *problem == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure;

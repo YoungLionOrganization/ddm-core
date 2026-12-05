@@ -87,7 +87,7 @@ if(DDM_BUILD_FUZZERS)
         message(FATAL_ERROR "DDM_BUILD_FUZZERS requires Clang with libFuzzer")
     endif()
     add_executable(ddm-fuzz-document
-        tests/fuzz_document.cpp src/binary.cpp src/document.cpp src/transform.cpp)
+        tests/fuzz_document.cpp src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp)
     target_compile_features(ddm-fuzz-document PRIVATE cxx_std_20)
     target_include_directories(ddm-fuzz-document PRIVATE include)
     target_compile_options(ddm-fuzz-document PRIVATE

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "ddm/compression.hpp"
 #include "ddm/document.hpp"
 
 #include <iosfwd>
@@ -24,5 +25,10 @@ namespace ddm {
 [[nodiscard]] std::optional<DocumentError> write_blob_stream(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
     std::size_t chunk_size, bool compress = false);
+
+// Select any assigned BlobDDM provider, subject to build-time availability.
+[[nodiscard]] std::optional<DocumentError> write_blob_stream_with_codec(
+    std::istream& input, std::ostream& output, std::uint64_t logical_size,
+    std::size_t chunk_size, CompressionCodec codec);
 
 }  // namespace ddm

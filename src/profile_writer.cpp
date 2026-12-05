@@ -7,10 +7,12 @@
 #include "ddm/transform.hpp"
 #include "section_transform.hpp"
 #include "list_registry.hpp"
+#include "blob_codec.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <functional>
 #include <limits>
 #include <map>
 
@@ -191,8 +193,11 @@ DocumentResult<std::vector<std::byte>> encode_encrypted_section(
     }
 }
 
-DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInput> chunks,
-                                                  std::size_t max_output_bytes) {
+namespace {
+
+template<class Chunk, class SelectCodec>
+DocumentResult<std::vector<std::byte>> encode_blob_chunks(
+    std::span<const Chunk> chunks, std::size_t max_output_bytes, SelectCodec select_codec) {
     try {
         ProfileOutput output(max_output_bytes);
         const auto length = width_for(max_output_bytes);
@@ -206,19 +211,26 @@ DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInpu
             if (chunk.bytes.size() > max_output_bytes) {
                 output.fail(DocumentErrorCode::resource_limit);
             }
+            const auto codec = std::invoke(select_codec, chunk);
+            const auto wire_id = detail::blob_codec_id(codec);
+            if (!wire_id) {
+                output.fail(DocumentErrorCode::unsupported_feature);
+            }
             std::vector<std::byte> compressed;
             auto stored = chunk.bytes;
-            if (chunk.compress) {
-                auto transformed = compress_zstd(chunk.bytes, output.remaining());
+            if (codec != CompressionCodec::none) {
+                auto transformed = compress(codec, chunk.bytes, output.remaining());
                 if (const auto* error = std::get_if<TransformError>(&transformed)) {
                     output.fail(*error == TransformError::provider_unavailable
                                     ? DocumentErrorCode::provider_unavailable
-                                    : DocumentErrorCode::resource_limit);
+                                    : *error == TransformError::resource_limit
+                                        ? DocumentErrorCode::resource_limit
+                                        : DocumentErrorCode::integrity_failure);
                 }
                 compressed = std::get<std::vector<std::byte>>(std::move(transformed));
                 stored = compressed;
             }
-            output.number(1, chunk.compress);
+            output.number(1, *wire_id);
             output.number(length, stored.size());
             output.number(length, chunk.bytes.size());
             output.number(4, crc32c(stored));
@@ -228,6 +240,20 @@ DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInpu
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInput> chunks,
+                                                  std::size_t max_output_bytes) {
+    return encode_blob_chunks(chunks, max_output_bytes, [](const BlobChunkInput& chunk) {
+        return chunk.compress ? CompressionCodec::zstd : CompressionCodec::none;
+    });
+}
+
+DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
+    std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes) {
+    return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec);
 }
 
 DocumentResult<std::vector<std::byte>> encode_record_sequence(

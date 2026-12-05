@@ -107,6 +107,35 @@ void compressed_round_trip() {
     check(payload && std::ranges::equal(*payload, bytes("8901")), "read across Zstd chunk boundary");
 }
 
+void extra_codec_round_trips() {
+    for (const auto codec : {ddm::CompressionCodec::lz4, ddm::CompressionCodec::deflate}) {
+        std::istringstream input("12345678901234567890");
+        std::ostringstream output;
+        const auto error = ddm::write_blob_stream_with_codec(input, output, 20, 9, codec);
+        const std::array chunks{ddm::BlobCodecChunk{bytes("123456789"), codec},
+                                ddm::BlobCodecChunk{bytes("01234567890")}};
+        const auto memory = ddm::encode_blob_with_codecs(chunks);
+        if (!ddm::compression_available(codec)) {
+            expect_error(error, DocumentErrorCode::provider_unavailable, 0, "reject a disabled codec");
+            check(input.tellg() == 0 && output.str().empty(), "disabled codec preserves the streams");
+            check(std::get<ddm::DocumentError>(memory).code == DocumentErrorCode::provider_unavailable,
+                  "in-memory encoder rejects a disabled codec");
+            continue;
+        }
+        check(!error, "stream alternate compressed BlobDDM");
+        const auto verify = [](std::span<const std::byte> encoded) {
+            const auto reader = std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(encoded));
+            check(reader.blob_size() == 20 && !reader.validate_all(), "validate alternate framed codecs");
+            std::ostringstream range;
+            check(!reader.stream_blob_range(7, 4, range) && range.str() == "8901",
+                  "stream ranges across alternate codec chunks");
+        };
+        const auto encoded = output.str();
+        verify(bytes(encoded));
+        verify(std::get<Bytes>(memory));
+    }
+}
+
 void invalid_streams() {
     std::istringstream empty;
     std::ostringstream zero_chunks;
@@ -172,6 +201,7 @@ void large_blob_framing() {
 int main() {
     raw_round_trip();
     compressed_round_trip();
+    extra_codec_round_trips();
     invalid_streams();
     large_blob_framing();
 }
