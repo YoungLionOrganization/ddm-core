@@ -11,7 +11,16 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -452,6 +461,47 @@ void test_compressed_blob() {
     const auto error = damaged.validate_all();
     check(error && error->code == DocumentErrorCode::integrity_failure, "verify stored CRC before provider");
 }
+
+#ifndef _WIN32
+void test_interrupted_staging(const std::filesystem::path& path) {
+    auto directory = path;
+    directory += ".staging-failure";
+    check(std::filesystem::create_directory(directory), "create a dedicated fault injection directory");
+    const auto target = directory / "document.ddm";
+    check(!ddm::publish_document(target, fixture), "publish the prior document");
+    const auto process = fork();
+    check(process != -1, "fork the constrained storage writer");
+    if (process == 0) {
+        struct rlimit limit {};
+        if (getrlimit(RLIMIT_FSIZE, &limit) != 0 || limit.rlim_max < 32) {
+            _exit(2);
+        }
+        limit.rlim_cur = 32;
+        if (setrlimit(RLIMIT_FSIZE, &limit) != 0 || std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR) {
+            _exit(2);
+        }
+        auto changed = fixture;
+        changed.back() = B{'X'};
+        const auto result = ddm::publish_document(target, changed);
+        _exit(result && result->code == DocumentErrorCode::io_error && result->offset == 32 ? 0 : 1);
+    }
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(process, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    check(waited == process && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "inject a real staged-file partial write followed by an OS write failure");
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_file(target));
+        check_document(reader);
+    }
+    check(std::distance(std::filesystem::directory_iterator(directory),
+                        std::filesystem::directory_iterator{}) == 1, "remove the failed staging file");
+    std::filesystem::remove(target);
+    std::filesystem::remove(directory);
+}
+#endif
 
 void test_durable_publication(const std::filesystem::path& path) {
     auto target = path;
@@ -1030,6 +1080,9 @@ int main(int argc, char** argv) {
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
     test_durable_publication(path);
+#ifndef _WIN32
+    test_interrupted_staging(path);
+#endif
     test_snapshot_delta(path);
     test_persistent_delta(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
