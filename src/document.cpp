@@ -228,15 +228,8 @@ struct DocumentReader::State {
     };
     DeltaInfo delta{};
     std::vector<DeltaExtent> edits;
-    struct RecordField {
-        std::uint64_t id;
-        std::uint64_t type;
-        std::uint64_t width;
-        std::uint64_t flags;
-        std::optional<FieldValue> default_value;
-    };
     SchemaInfo schema_identity{};
-    std::vector<RecordField> schema;
+    std::vector<SchemaFieldLayout> schema;
     bool variable_record = false;
     std::uint64_t variable_fields = 0;
     Profile profile = Profile::standard;
@@ -1100,7 +1093,7 @@ struct DocumentReader::State {
                 fallback = read_value(type, body, length, budget);
                 body += length;
             }
-            schema.push_back(RecordField{id, type, width, flags, std::move(fallback)});
+            schema.push_back(SchemaFieldLayout{id, type, width, flags, std::move(fallback)});
             stride += width + overhead;
             variable_record |= width == 0;
             variable_fields += width == 0;
@@ -1145,7 +1138,7 @@ struct DocumentReader::State {
                     previous = next;
                 }
                 if (!id || *id == field.id) {
-                    selected = read_value(field.type, offset, length, budget);
+                    selected = read_value(field.type_id, offset, length, budget);
                 }
             } catch (DocumentError& error) {
                 error.field_id = field.id;
@@ -1209,7 +1202,7 @@ struct DocumentReader::State {
                     overflow_bytes += length;
                 }
                 if (!id || *id == field.id) {
-                    selected = read_value(field.type, payload, length, budget);
+                    selected = read_value(field.type_id, payload, length, budget);
                 }
                 first += field.width;
             } catch (DocumentError& error) {
@@ -1314,7 +1307,7 @@ struct DocumentReader::State {
                         fail(Code::truncated_input, offset);
                     }
                     if (!id || *id == field.id) {
-                        selected = read_value(field.type, offset, width, budget);
+                        selected = read_value(field.type_id, offset, width, budget);
                     }
                     offset += width;
                 } catch (DocumentError& error) {
@@ -2370,6 +2363,14 @@ DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t 
 
 std::optional<SchemaInfo> DocumentReader::schema_info() const noexcept {
     return state_->record_mode() ? std::optional{state_->schema_identity} : std::nullopt;
+}
+
+std::optional<SchemaLayoutView> DocumentReader::schema_layout() const noexcept {
+    if (!state_->record_mode()) {
+        return std::nullopt;
+    }
+    return SchemaLayoutView{state_->schema_identity, state_->profile,
+                            static_cast<std::uint8_t>(state_->mode), state_->schema};
 }
 
 DocumentResult<std::optional<FieldValue>>

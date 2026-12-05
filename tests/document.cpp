@@ -611,6 +611,11 @@ void test_schema_writer_layouts() {
             ddm::encode_schema_records({1, 2}, fields, full, layout, widths));
         const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
         check(!reader.validate_all(), "validate encoded schema record");
+        const auto descriptor = reader.schema_layout();
+        check(descriptor && descriptor->logical.id == 1 && descriptor->logical.revision == 2 &&
+              descriptor->mode == static_cast<unsigned>(layout) && descriptor->fields.size() == 2 &&
+              descriptor->fields[1].width == 0 && descriptor->fields[1].id == 2,
+              "expose two physical layouts under the same logical schema identity");
         const auto value = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 2));
         check(value && value->bytes == std::vector(text.begin(), text.end()), "read encoded tail");
     }

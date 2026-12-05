@@ -123,6 +123,23 @@ struct SchemaInfo {
     std::uint64_t revision;
 };
 
+struct SchemaFieldLayout {
+    std::uint64_t id;
+    std::uint64_t type_id;
+    // A zero width denotes inline or tail storage except in capacity mode,
+    // where width is the inline capacity.
+    std::uint64_t width;
+    std::uint64_t flags;
+    std::optional<FieldValue> default_value;
+};
+
+struct SchemaLayoutView {
+    SchemaInfo logical;
+    Profile profile;
+    std::uint8_t mode;
+    std::span<const SchemaFieldLayout> fields;
+};
+
 struct DeltaInfo {
     std::uint64_t base_bytes;
     std::uint64_t target_bytes;
@@ -197,6 +214,8 @@ public:
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     record_field(std::uint64_t index, std::uint64_t id) const;
     [[nodiscard]] std::optional<SchemaInfo> schema_info() const noexcept;
+    // The physical fields borrow storage from this reader and its copies.
+    [[nodiscard]] std::optional<SchemaLayoutView> schema_layout() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     resolved_record_field(std::uint64_t index, std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
