@@ -21,7 +21,7 @@ LDLIBS += -lz
 endif
 
 .PHONY: test
-test: test-transforms test-lazy test-view test-integer test-decimal test-blob-stream test-revisions test-compression
+test: test-transforms test-lazy test-view test-integer test-decimal test-blob-stream test-revisions test-compression test-numeric
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
 	"$$executable"
@@ -107,4 +107,10 @@ test-revisions:
 test-compression:
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/compression.cpp src/transform.cpp tests/compression.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
+	"$$executable"
+
+.PHONY: test-numeric
+test-numeric:
+	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp tests/numeric.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
 	"$$executable"
