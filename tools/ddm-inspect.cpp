@@ -74,7 +74,7 @@ void help(std::ostream& stream) {
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
               "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT\n"
-              "       ddm-inspect delta-apply BASE DELTA OUTPUT\n"
+              "       ddm-inspect delta-apply BASE DELTA OUTPUT | delta-compact BASE OUTPUT DELTA...\n"
               "       ddm-inspect --help | version\n";
 }
 
@@ -257,6 +257,22 @@ int main(int argc, char** argv) {
             return report(*error);
         }
         std::cout << (command == "delta-create" ? "Wrote DeltaDDM\n" : "Wrote reconstructed document\n");
+        return 0;
+    }
+    if (argc >= 5 && command == "delta-compact") {
+        constexpr int max_chain_length = 64;
+        if (argc - 4 > max_chain_length) {
+            return report(ddm::DocumentError{ddm::DocumentErrorCode::resource_limit, 0, std::nullopt});
+        }
+        std::vector<std::filesystem::path> chain;
+        chain.reserve(static_cast<std::size_t>(argc - 4));
+        for (int i = 4; i < argc; ++i) {
+            chain.emplace_back(argv[i]);
+        }
+        if (const auto error = ddm::compact_delta_chain(argv[2], chain, argv[3], max_chain_length)) {
+            return report(*error);
+        }
+        std::cout << "Wrote compacted snapshot\n";
         return 0;
     }
     if (argc == 4 && command == "optimize") {

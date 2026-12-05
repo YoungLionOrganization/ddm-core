@@ -258,6 +258,13 @@ def main():
             applied = run("delta-apply", path, delta, restored)
             assert applied.returncode == 0, applied
             assert restored.read_bytes() == target.read_bytes()
+            reverse = path.with_name("reverse.ddm")
+            compacted = path.with_name("compacted.ddm")
+            result = run("delta-create", target, path, reverse)
+            assert result.returncode == 0, result
+            result = run("delta-compact", path, compacted, delta, reverse)
+            assert result.returncode == 0, result
+            assert compacted.read_bytes() == path.read_bytes()
 
 
 if __name__ == "__main__":
