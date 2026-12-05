@@ -168,6 +168,25 @@ void exercise_revisions(const std::filesystem::path& directory) {
     check(!create_delta_file(revised, base, delta), "generate a patch for a smaller revision");
     check(!apply_delta_file(revised, delta, applied) && read_bytes(applied) == shorter,
           "apply a smaller revision");
+
+    std::filesystem::remove(delta);
+    std::filesystem::remove(applied);
+    const std::string unchanged(80, 'x');
+    const auto disconnected_base = document("A" + unchanged + "B");
+    const auto disconnected_revised = document("C" + unchanged + "D");
+    write_bytes(base, disconnected_base);
+    write_bytes(revised, disconnected_revised);
+    check(!create_delta_file(base, revised, delta), "generate a patch for distant equal-size replacements");
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_file(delta));
+        check(reader.info().entry_count == 2, "keep distant replacements separate");
+        for (std::uint64_t i = 0; i < reader.info().entry_count; ++i) {
+            const auto edit = std::get<std::optional<StoredDeltaEdit>>(reader.delta_edit(i)).value();
+            check(edit.remove_bytes == 1 && edit.inserted.size() == 1, "omit unchanged bytes from edit extents");
+        }
+    }
+    check(!apply_delta_file(base, delta, applied) && read_bytes(applied) == disconnected_revised,
+          "reconstruct a target from multiple disjoint ranges");
 }
 
 }  // namespace

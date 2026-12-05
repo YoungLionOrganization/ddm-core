@@ -13,8 +13,9 @@ namespace ddm {
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
 // Encode a SHA-256-identified DeltaDDM after validating both input documents.
-// A replacement edit covers the changed range between the common prefix and
-// suffix, with its insertion subject to limits.max_value_bytes. Identical
+// Equal-size revisions split distant replacements into separate edits.
+// Resized revisions use a replacement between their common prefix and
+// suffix. Each insertion is bounded by limits.max_value_bytes. Identical
 // documents produce no edits. Creation and application require SHA-256.
 [[nodiscard]] std::optional<DocumentError> create_delta_file(
     const std::filesystem::path& base, const std::filesystem::path& revised,

@@ -5,6 +5,7 @@
 #include "ddm/storage.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <fstream>
 #include <limits>
 
@@ -64,6 +65,70 @@ DocumentResult<Sha256Digest> document_digest(std::span<const std::byte> bytes) {
     return std::get<Sha256Digest>(digest);
 }
 
+std::size_t metadata_width(std::uint64_t value) {
+    return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
+}
+
+DocumentResult<std::vector<DeltaEdit>> plan_delta(
+    std::span<const std::byte> base, std::span<const std::byte> revised,
+    std::size_t file_budget, const ReadLimits& limits) {
+    const auto prefix_end = std::ranges::mismatch(base, revised).in1;
+    const auto prefix = static_cast<std::size_t>(prefix_end - base.begin());
+    const auto base_tail = base.subspan(prefix);
+    const auto revised_tail = revised.subspan(prefix);
+    const auto suffix_end = std::mismatch(
+        base_tail.rbegin(), base_tail.rend(), revised_tail.rbegin(), revised_tail.rend()).first;
+    const auto suffix = static_cast<std::size_t>(suffix_end - base_tail.rbegin());
+    const DeltaEdit replacement{prefix, base_tail.size() - suffix,
+                                revised_tail.first(revised_tail.size() - suffix)};
+    const auto over_limit = DocumentError{Code::resource_limit, prefix, std::nullopt};
+    if (replacement.remove_bytes == 0 && replacement.inserted.empty()) {
+        return std::vector<DeltaEdit>{};
+    }
+    if (limits.max_fields == 0) {
+        return over_limit;
+    }
+    if (base.size() != revised.size()) {
+        if (replacement.inserted.size() > limits.max_value_bytes) {
+            return over_limit;
+        }
+        return std::vector{replacement};
+    }
+    // A gap cheaper than another entry is kept in the insertion. Entry
+    // widths mirror the existing persistent delta writer's framing.
+    const auto overhead = metadata_width(file_budget) + 2 * metadata_width(base.size());
+    std::vector<DeltaEdit> edits;
+    const auto end = base.size() - suffix;
+    for (auto cursor = prefix; cursor < end;) {
+        const auto first = cursor;
+        auto last = first;
+        while (cursor < end && cursor - first < limits.max_value_bytes) {
+            if (base[cursor] != revised[cursor]) {
+                if (cursor - last > overhead) {
+                    break;
+                }
+                last = cursor + 1;
+            }
+            ++cursor;
+        }
+        if (last == first) {
+            return over_limit;
+        }
+        if (edits.size() == limits.max_fields) {
+            if (replacement.inserted.size() <= limits.max_value_bytes) {
+                return std::vector{replacement};
+            }
+            return over_limit;
+        }
+        edits.push_back({first, last - first, revised.subspan(first, last - first)});
+        cursor = last;
+        while (cursor < end && base[cursor] == revised[cursor]) {
+            ++cursor;
+        }
+    }
+    return edits;
+}
+
 }  // namespace
 
 std::optional<DocumentError> copy_snapshot_file(const std::filesystem::path& source,
@@ -99,24 +164,13 @@ std::optional<DocumentError> create_delta_file(const std::filesystem::path& base
         return *error;
     }
 
-    const auto prefix_end = std::ranges::mismatch(base_bytes, revised_bytes).in1;
-    const auto prefix_size = static_cast<std::size_t>(prefix_end - base_bytes.begin());
-    const auto base_tail = base_bytes.subspan(prefix_size);
-    const auto revised_tail = revised_bytes.subspan(prefix_size);
-    const auto suffix_end = std::mismatch(
-        base_tail.rbegin(), base_tail.rend(), revised_tail.rbegin(), revised_tail.rend()).first;
-    const auto suffix_size = static_cast<std::size_t>(suffix_end - base_tail.rbegin());
-    const DeltaEdit edit{prefix_size, base_tail.size() - suffix_size,
-                         revised_tail.first(revised_tail.size() - suffix_size)};
-    const auto edits = edit.remove_bytes == 0 && edit.inserted.empty()
-        ? std::span<const DeltaEdit>{} : std::span<const DeltaEdit>{&edit, 1};
-    if (edits.size() > limits.max_fields || edit.inserted.size() > limits.max_value_bytes) {
-        return DocumentError{Code::resource_limit, edit.offset, std::nullopt};
+    const auto edits = plan_delta(base_bytes, revised_bytes, max_file_bytes, limits);
+    if (const auto* error = std::get_if<DocumentError>(&edits)) {
+        return *error;
     }
-
     const DeltaInfo info{base_bytes.size(), revised_bytes.size(),
                          std::get<Sha256Digest>(base_digest), std::get<Sha256Digest>(revised_digest)};
-    const auto encoded = encode_delta_document(info, edits, max_file_bytes);
+    const auto encoded = encode_delta_document(info, std::get<std::vector<DeltaEdit>>(edits), max_file_bytes);
     if (const auto* error = std::get_if<DocumentError>(&encoded)) {
         return *error;
     }
