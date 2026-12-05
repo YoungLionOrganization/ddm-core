@@ -28,10 +28,10 @@ Field 2 prints `UINT 1 bytes 14`. The payload byte `14` is hexadecimal for 20. T
 | StandardDDM | Field, list and mixed roots. Readers and writers for the existing draft layouts. |
 | SchemaDDM | Fixed and inline records, nullable and optional fields, defaults, indexed tails and bounded overflow. |
 | PackedDDM | Fixed, variable and adaptive sequences, fixed record arrays, run-length encoding, dictionaries and bit-packed UINTs. |
-| ContainerDDM | Bounded mixed-profile sections, local references and optional AES-256-GCM authenticated sections. |
-| ImmutableDDM and DeltaDDM | Validated fresh-path snapshots, persisted byte edits and SHA-256-verified reconstruction. |
+| ContainerDDM | Editable bounded directories, local references and optional AES-256-GCM authenticated sections. |
+| ImmutableDDM and DeltaDDM | Deduplicated blocks, Merkle manifests, persisted byte edits and verified reconstruction. |
 | LazyDDM and MappedDDM | Shared bounded caches and read-ahead, read-only file mapping, and lifetime-safe byte and fixed-value views. |
-| BlobDDM | Raw and optional Zstd chunks, streaming writes and verified cross-chunk range reads. |
+| BlobDDM | Raw, Zstd, LZ4 and DEFLATE chunks, with bounded streaming in both directions. |
 | Logical values | Arbitrary-precision integer and exact decimal arithmetic, canonical built-in scalar and composite values. |
 | Tools | JSON analysis, validation, field and record lookup, repacking, UINT layout optimization, snapshots and delta application. |
 

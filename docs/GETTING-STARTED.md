@@ -142,8 +142,10 @@ the target. Serialize writes and control the target directory.
 
 - Set `DDM_WITH_LZ4=ON` and `DDM_WITH_DEFLATE=ON` to add the standalone
   LZ4-frame and zlib-wrapped DEFLATE providers to `ddm/compression.hpp`.
-  BlobDDM 1.1 defines raw and Zstd chunks. A build without a provider returns
-  `provider_unavailable` if that codec is requested.
+  BlobDDM 1.1 maps raw, Zstd, LZ4-frame and zlib-wrapped DEFLATE chunks.
+  A build without a provider returns `provider_unavailable` if its codec
+  is requested. Set `max_decompressed_chunk_bytes` or `max_decompression_ratio`
+  in `ReadLimits` to restrict expansion further.
 - `open_shared_memory()` lets the reader and its views retain an owning
   buffer. `open_mapped()` offers borrowed byte views when the file can be
   mapped. `fixed_sequence_view()` decodes supported scalar values from
@@ -167,6 +169,52 @@ ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
 
 Snapshot and delta commands require a fresh output path. Delta creation
-and application require OpenSSL for SHA-256. The delta writer emits a
-byte-range replacement based on the longest common prefix and suffix.
+and application require OpenSSL for SHA-256. The delta writer uses
+multiple ranges for distant equal-size changes and a prefix/suffix
+replacement for size changes.
 Compaction verifies each intermediate revision in order and publishes only the final snapshot.
+
+
+## Edit and inspect logical fields
+
+- `field_registry()` enumerates declarations, including fields that only
+  occur inside nested RECORD values. `field_ids(name)` preserves all
+  matches when names are reused.
+- `encode_registered_sequence()` uses a required, versioned registry
+  envelope to describe nested record fields once for the list. Pass the
+  same metadata widths used in the framed payloads. Use
+  `ddm-inspect element-field FILE INDEX ID` to inspect a nested field.
+- `mutate_standard_fields()` preserves the source version, widths and
+  optional feature bytes. A missing replacement removes a value. An
+  empty replacement span stores an empty value for an admitted type.
+- `schema_layout()` shows physical widths and modes alongside the
+  logical schema revision. `validate_schema_record()` in `ddm/schema.hpp`
+  evaluates caller-owned rules using exact integer and decimal comparisons.
+  `fixed_record_field_view()` borrows a fixed-stride payload where the
+  backing supports views.
+
+## Rebuild directories and store immutable snapshots
+
+`mutate_container()` rebuilds offsets from the requested section order and
+copies retained opaque and encrypted extents exactly. Encrypted sections
+must authenticate against their stable directory identities. Supply the
+section-key callback through `ReadLimits`. Use
+`encode_container_with_fields()` to build reference-bearing children in
+their parent directory scope.
+
+`publish_durable_document()` and `publish_durable_snapshot()` request
+POSIX parent-directory sync in addition to staged-file flush.
+`durability_uncertain` means the new name is visible and the directory
+sync failed. Windows continues to offer atomic visibility through
+`publish_document()` and `publish_snapshot()`.
+
+In `ddm/blocks.hpp`, use `store_block_snapshot()` to split a validated file
+into deduplicated blocks, and `encode_block_manifest()` to persist their
+ordered identities. Restore through `decode_block_manifest()` and
+`restore_block_snapshot()`. Restoration verifies the Merkle root and
+every block before publishing a fresh file. Keep blocks and manifests in
+a caller-controlled directory.
+
+Run `ddm-inspect blob-extract FILE OFFSET LENGTH > output.bin` to stream
+a binary range. If extraction fails, the file can contain a verified
+prefix. Publish the destination only after the command succeeds.

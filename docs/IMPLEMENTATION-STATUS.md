@@ -7,9 +7,29 @@ changes and their verification below so this baseline remains reproducible.
 The companion revisions inspected are [ddm-spec `741201b`][spec] and
 [ddm-conformance `e143653`][conformance].
 
-## Since the baseline
+## Current follow-up to 8504254
 
-The table describes the current release candidate. The detailed tables below
+| Area | Status | Verified implementation and remaining work |
+| --- | --- | --- |
+| StandardDDM | PARTIALLY_IMPLEMENTED | Enumerate document-local field declarations and resolve nested records from the required list-registry descriptor. Apply batches to field roots while preserving wire versions, opaque envelopes and declared IDs. Width growth across nested representations and streaming field output remain open. |
+| SchemaDDM | PARTIALLY_IMPLEMENTED | Inspect physical mode and fields separately from the logical revision. Apply required, nullable, type, length, item-count and exact numeric constraints to selected records. Independent vectors cover original presence output and inline dynamic fields. A versioned schema catalog, migration and general hybrid records remain open. |
+| PackedDDM | PARTIALLY_IMPLEMENTED | A pinned vector now asserts exact writer bytes for fixed sequences. General arbitrary-width packing, frame-of-reference encoding and workload-aware layout selection remain open. |
+| ContainerDDM | PARTIALLY_IMPLEMENTED | Insert, replace, remove and reorder stored sections by ID, preserving opaque payloads. Generated field children validate references in the finished parent. Independent vectors check directory writing and authentication. Cross-container object identities and relocation remain open. |
+| ImmutableDDM | PARTIALLY_IMPLEMENTED | Store fixed-size SHA-256-addressed blocks, reuse existing identities, persist the manifest and verify Merkle roots before restoring a fresh snapshot. Snapshot naming, catalog operations and safe garbage collection remain open. |
+| DeltaDDM | PARTIALLY_IMPLEMENTED | Generate smaller patches for distant equal-width replacements and compact verified chains. Independent vectors cover application and rejection of invalid digests. Length-changing diffs use a single changed interval. Streaming application and semantic operations remain open. |
+| LazyDDM | PARTIALLY_IMPLEMENTED | The independent adapter exercises sequential prefetch, cache hits and the retained-byte cap. Section caching, common source abstraction and general streaming iterators remain open. |
+| MappedDDM | PARTIALLY_IMPLEMENTED | Fixed-record field views retain shared or mapped backing. The adapter checks mapped payload lifetime after the reader is destroyed. Transactional writable mapping and resize remain open. |
+| BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Blob editing and per-chunk encryption remain open. |
+| Common core | PARTIALLY_IMPLEMENTED | Nested validation shares byte and node budgets. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Complete allocation accounting, custom registry inheritance, composite key identity, and digital signatures remain open. |
+| Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The independent CLI and installed-library adapter exercise 110 scenarios in each provider configuration. General hybrid SchemaDDM and compatibility across logical revisions remain untested. The cases establish specific behavior for each profile. The broader profile requirements above remain open. |
+| Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
+
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/1baab812e2e7f43172e3f0e88537c61f3d0d9bf1efcfd41865f1cf7b8171cf71) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/61b53247d5be3554458edcb692d694d49bf2e3fe60d74ddc2575227896650d04) · [Release gate](RELEASING.md)
+
+## Checkpoint at 8504254
+
+The table describes that release candidate. The detailed baseline tables
 record the original baseline for comparison.
 
 | Area | Added and exercised | Open work |
@@ -34,7 +54,7 @@ negative cases. The CI conformance matrix records both OpenSSL/Zstd settings
 as separate artifacts. [Pinned corpus][current-corpus] · [CI](../.github/workflows/ci.yml)
 
 The public v0.1.0 gate requires reviewed results for all nine profiles. The
-candidate can be packaged while evidence and implementation items remain
+candidate could be packaged while evidence and implementation items remained
 open. See the [release guide](RELEASING.md).
 
 [current-corpus]: https://github.com/YoungLionOrganization/ddm-conformance/tree/8a69c25c254f35af65f8e86090c68ea417053894e5ec5b64cd660b395aa85db8
