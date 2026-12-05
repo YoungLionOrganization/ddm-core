@@ -81,12 +81,25 @@ void exercise_blocks(const std::filesystem::path& directory) {
           "reuse identical blocks across and within snapshots");
     const auto repeated = std::get<BlockSnapshot>(store_block_snapshot(block_dir, data, block_bytes));
     check(repeated.blocks == manifest.blocks && repeated.merkle == manifest.merkle, "snapshot replay is stable");
+    auto encoded = std::get<std::vector<B>>(encode_block_manifest(manifest));
+    check(encoded.size() == 64 + manifest.blocks.size() * 32 &&
+          std::to_integer<unsigned>(encoded[8]) == block_bytes, "write exact manifest framing");
+    const auto decoded = std::get<BlockSnapshot>(decode_block_manifest(encoded));
+    check(decoded.blocks == manifest.blocks && decoded.merkle == manifest.merkle &&
+          decoded.logical_bytes == data.size(), "round-trip the persisted block manifest");
+    check(std::get<DocumentError>(decode_block_manifest(std::span(encoded).first(encoded.size() - 1))).code ==
+          Code::truncated_input, "reject an incomplete final digest");
+    check(std::get<DocumentError>(decode_block_manifest(encoded, manifest.blocks.size() - 1)).code ==
+          Code::resource_limit, "bound manifest count before allocation");
+    encoded[4] = B{2};
+    check(std::get<DocumentError>(decode_block_manifest(encoded)).code == Code::unsupported_feature,
+          "reject an unknown manifest version");
     const auto restored = directory / "blocks-restored.ddm";
     auto incorrect = manifest;
     incorrect.merkle[0] ^= B{1};
     check_error(restore_block_snapshot(block_dir, incorrect, restored), Code::integrity_failure, "reject incorrect Merkle root");
     check(!std::filesystem::exists(restored), "do not publish an invalid manifest");
-    check(!restore_block_snapshot(block_dir, manifest, restored) && read_bytes(restored) == data,
+    check(!restore_block_snapshot(block_dir, decoded, restored) && read_bytes(restored) == data,
           "restore a verified snapshot at a fresh path");
     check_error(restore_block_snapshot(block_dir, manifest, restored), Code::destination_exists,
                 "never overwrite a previous immutable restore");

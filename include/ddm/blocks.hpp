@@ -24,6 +24,13 @@ struct BlockSnapshot {
     Sha256Digest merkle;
 };
 
+// Auxiliary format version 1. These operations check framing and limits;
+// restore_block_snapshot verifies the Merkle root and referenced content.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_block_manifest(
+    const BlockSnapshot& snapshot, std::size_t max_blocks = 100'000);
+[[nodiscard]] DocumentResult<BlockSnapshot> decode_block_manifest(
+    std::span<const std::byte> bytes, std::size_t max_blocks = 100'000);
+
 // Validate a complete DDM document and reuse any identical blocks already
 // present. The returned manifest is a library value.
 [[nodiscard]] DocumentResult<BlockSnapshot> store_block_snapshot(
