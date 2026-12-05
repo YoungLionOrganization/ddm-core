@@ -2,6 +2,14 @@
 
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 
+ifeq ($(DDM_WITH_ZSTD),1)
+CPPFLAGS += -DDDM_WITH_ZSTD
+LDLIBS += -lzstd
+endif
+ifeq ($(DDM_WITH_OPENSSL),1)
+CPPFLAGS += -DDDM_WITH_OPENSSL
+LDLIBS += -lcrypto
+endif
 ifeq ($(DDM_WITH_LZ4),1)
 CPPFLAGS += -DDDM_WITH_LZ4
 LDLIBS += -llz4

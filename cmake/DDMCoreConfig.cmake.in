@@ -2,6 +2,7 @@
 
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
+find_dependency(Threads)
 if(@DDM_WITH_OPENSSL@)
     find_dependency(OpenSSL COMPONENTS Crypto)
 endif()

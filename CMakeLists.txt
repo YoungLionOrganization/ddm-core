@@ -9,6 +9,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(CTest)
+find_package(Threads REQUIRED)
 option(DDM_BUILD_TESTS "Build the Core test executables" "${BUILD_TESTING}")
 option(DDM_ENABLE_MMAP "Enable read-only file mapping" ON)
 option(DDM_BUILD_BENCHMARKS "Build ddm-bench" OFF)
@@ -25,6 +26,7 @@ endif()
 
 add_library(ddm-core STATIC src/binary.cpp src/document.cpp src/writer.cpp src/profile_writer.cpp src/storage.cpp src/transform.cpp src/lazy.cpp src/integer.cpp src/decimal.cpp src/blob_stream.cpp src/revisions.cpp src/compression.cpp)
 target_compile_features(ddm-core PUBLIC cxx_std_20)
+target_link_libraries(ddm-core PRIVATE Threads::Threads)
 add_library(DDM::Core ALIAS ddm-core)
 target_include_directories(ddm-core PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -139,7 +141,6 @@ if(DDM_BUILD_TESTS)
     add_executable(ddm-test-view tests/view.cpp)
     target_link_libraries(ddm-test-view PRIVATE ddm-core)
     add_test(NAME view COMMAND ddm-test-view "${CMAKE_CURRENT_BINARY_DIR}/test-view.ddm")
-    find_package(Threads REQUIRED)
     add_executable(ddm-test-lazy tests/lazy.cpp)
     target_link_libraries(ddm-test-lazy PRIVATE ddm-core Threads::Threads)
     add_test(NAME lazy COMMAND ddm-test-lazy)
