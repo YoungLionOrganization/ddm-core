@@ -148,12 +148,13 @@ struct IntegerMath {
         auto right = limbs(rhs);
         bool negative = lhs.negative_;
         const bool subtract = negative != negative_rhs;
+        if (!work.take(std::max(left.size(), right.size())) ||
+            (subtract && left.size() == right.size() && !work.take(left.size()))) {
+            return resource_limit;
+        }
         if (subtract && compare(left, right) < 0) {
             std::swap(left, right);
             negative = negative_rhs;
-        }
-        if (!work.take(std::max(left.size(), right.size()))) {
-            return resource_limit;
         }
         Integer out(lhs.kind_);
         if (!subtract) {
@@ -873,14 +874,17 @@ IntegerError Integer::to_bytes(std::vector<std::byte>& result, IntegerLimits lim
     }
     const auto bits = bit_width();
     std::size_t count = std::max<std::size_t>(1, (bits + 7) / 8);
-    if (kind_ == IntegerKind::signed_integer && bits != 0 && bits % 8 == 0 &&
-        (!negative_ || !IntegerMath::power_of_two(*this))) {
-        ++count;
+    Work work{limits.max_work};
+    const auto words = IntegerMath::limbs(*this);
+    if (kind_ == IntegerKind::signed_integer && bits != 0 && bits % 8 == 0) {
+        if (negative_ && !work.take(words.size())) {
+            return resource_limit;
+        }
+        count += !negative_ || !IntegerMath::power_of_two(*this);
     }
-    if (!Work{limits.max_work}.take(count)) {
+    if (!work.take(count)) {
         return resource_limit;
     }
-    const auto words = IntegerMath::limbs(*this);
     std::vector<std::byte> out(count);
     unsigned carry = 1;
     for (std::size_t i = 0; i < count; ++i) {

@@ -218,6 +218,12 @@ void test_failures() {
     check(minus_one.to_unsigned(unsigned_output) == negative_unsigned && unsigned_output == 42, "negative narrowing rejected");
     std::vector<B> encoded{B{0x42}};
     std::string text = "42";
+    const auto negative_wide = parse("-18446744073709551616");
+    check(negative_wide.apply(add, wide, output, {65, 3}) == resource_limit &&
+          output == Integer::from_signed(42), "charge the opposite-sign limb comparison");
+    const auto negative_boundary = Integer::from_signed(-128);
+    check(negative_boundary.to_bytes(encoded, {8, 1}) == resource_limit &&
+          encoded == std::vector<B>{B{0x42}}, "charge the two's complement sign scan");
     check(wide.to_bytes(encoded, {32, 100}) == resource_limit && encoded == std::vector<B>{B{0x42}},
           "failed bytes preserve output");
     check(wide.to_string(decimal, text, {65, 1}) == resource_limit && text == "42",
