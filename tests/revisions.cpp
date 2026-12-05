@@ -55,6 +55,27 @@ std::vector<B> document(std::string_view content) {
     return std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
 }
 
+void exercise_streamed_delta(const std::filesystem::path& directory) {
+    const auto base = directory / "streamed-base.ddm";
+    const auto target = directory / "streamed-revised.ddm";
+    const auto delta = directory / "streamed-delta.ddm";
+    const auto restored = directory / "streamed-restored.ddm";
+    const auto old_bytes = document(std::string(70'000, 'a'));
+    const auto new_bytes = document(std::string(137'000, 'b'));
+    write_bytes(base, old_bytes);
+    write_bytes(target, new_bytes);
+    const auto generated = create_delta_file_streaming(base, target, delta);
+    if (!aes_gcm_available()) {
+        check_error(generated, Code::provider_unavailable, "streamed delta generation needs SHA-256");
+        return;
+    }
+    check(!generated, "generate a delta without buffering whole revisions");
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_file(delta));
+    check(reader.info().entry_count >= 3, "split a large replacement into bounded edit extents");
+    check(!apply_delta_file(base, delta, restored) && read_bytes(restored) == new_bytes,
+          "reconstruct a revised document from an independently streamed delta");
+}
+
 void exercise_mapped_edit(const std::filesystem::path& directory) {
     const auto source = directory / "mapped-source.ddm";
     const auto target = directory / "mapped-target.ddm";
@@ -282,5 +303,6 @@ int main(int argc, char** argv) {
     exercise_revisions(directory);
     exercise_blocks(directory);
     exercise_mapped_edit(directory);
+    exercise_streamed_delta(directory);
     std::filesystem::remove_all(directory);
 }

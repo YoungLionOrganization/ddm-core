@@ -2,6 +2,7 @@
 
 #include "ddm/storage.hpp"
 #include "ddm/blocks.hpp"
+#include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
 
 #include <algorithm>
@@ -371,6 +372,152 @@ std::optional<DocumentError> apply_delta_document(
         return *error;
     }
     return publish_snapshot(target, std::get<std::vector<std::byte>>(reconstructed), limits);
+}
+
+std::optional<DocumentError> create_delta_file_streaming(
+    const std::filesystem::path& base, const std::filesystem::path& revised,
+    const std::filesystem::path& delta, std::size_t max_file_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
+    limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
+    std::error_code status;
+    if (delta.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
+        !std::filesystem::is_regular_file(revised, status)) {
+        return io_error();
+    }
+    std::ifstream left(base, std::ios::binary);
+    std::ifstream right(revised, std::ios::binary);
+    if (!left || !right) {
+        return io_error();
+    }
+    std::array<std::uint64_t, 2> sizes{};
+    std::array<Sha256Digest, 2> hashes{};
+    const std::array paths{&base, &revised};
+    const std::array streams{&left, &right};
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const auto opened = DocumentReader::open_file(*paths[i], limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        const auto& document = std::get<DocumentReader>(opened);
+        if (const auto error = document.validate_all()) {
+            return error;
+        }
+        sizes[i] = document.info().file_bytes;
+        const auto hash = sha256_stream(*streams[i], sizes[i]);
+        if (const auto* error = std::get_if<TransformError>(&hash)) {
+            return failure(*error == TransformError::provider_unavailable ? Code::provider_unavailable
+                                                                           : Code::io_error);
+        }
+        hashes[i] = std::get<Sha256Digest>(hash);
+    }
+
+    std::array<char, 64 * 1024> before;
+    std::array<char, 64 * 1024> after;
+    const auto common = [&](std::uint64_t length, bool from_end) -> std::optional<std::uint64_t> {
+        std::uint64_t matched = 0;
+        while (matched < length) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(length - matched, before.size()));
+            const auto left_pos = from_end ? sizes[0] - matched - count : matched;
+            const auto right_pos = from_end ? sizes[1] - matched - count : matched;
+            if (!left.seekg(static_cast<std::streamoff>(left_pos)) ||
+                !right.seekg(static_cast<std::streamoff>(right_pos)) ||
+                !left.read(before.data(), static_cast<std::streamsize>(count)) ||
+                !right.read(after.data(), static_cast<std::streamsize>(count))) {
+                return std::nullopt;
+            }
+            const auto a = std::span{before}.first(count);
+            const auto b = std::span{after}.first(count);
+            const auto overlap = from_end
+                ? static_cast<std::size_t>(std::mismatch(a.rbegin(), a.rend(), b.rbegin()).first - a.rbegin())
+                : static_cast<std::size_t>(std::mismatch(a.begin(), a.end(), b.begin()).first - a.begin());
+            matched += overlap;
+            if (overlap != count) {
+                break;
+            }
+        }
+        return matched;
+    };
+    const auto shortest = std::min(sizes[0], sizes[1]);
+    const auto prefix = common(shortest, false);
+    const auto suffix = prefix ? common(shortest - *prefix, true) : std::nullopt;
+    if (!prefix || !suffix) {
+        return io_error();
+    }
+
+    const auto removed = sizes[0] - *prefix - *suffix;
+    auto inserted = sizes[1] - *prefix - *suffix;
+    const auto piece = std::min(after.size(), limits.max_value_bytes);
+    if (inserted != 0 && piece == 0) {
+        return failure(Code::resource_limit);
+    }
+    const auto edits = inserted == 0 ? static_cast<std::uint64_t>(removed != 0)
+                                     : inserted / piece + (inserted % piece != 0);
+    constexpr std::size_t header_size = 113;
+    constexpr std::size_t entry_size = 24;
+    const auto budget = limits.max_file_bytes;
+    if (budget < header_size || inserted > budget - header_size ||
+        edits > (budget - header_size - inserted) / entry_size || edits > limits.max_fields) {
+        return failure(Code::resource_limit);
+    }
+
+    const auto directory = delta.has_parent_path() ? delta.parent_path() : std::filesystem::path(".");
+    TemporaryFile temp;
+    if (const auto error = write_temp(directory, {}, temp)) {
+        return error;
+    }
+    std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+    const auto write = [&](std::span<const std::byte> bytes) {
+        return static_cast<bool>(output.write(reinterpret_cast<const char*>(bytes.data()),
+                                              static_cast<std::streamsize>(bytes.size())));
+    };
+    std::array<std::byte, header_size> header{};
+    constexpr std::array<unsigned char, 16> prefix_bytes{
+        'D', 'D', 'M', 0, 1, 1, 0x0d, 0, 1, 1, 8, 1, 8, 1, 24, 0,
+    };
+    BinaryWriter writer(header);
+    if (writer.write_bytes(std::as_bytes(std::span{prefix_bytes})) != BinaryError::none ||
+        writer.write_uint_le(8, 0) != BinaryError::none ||
+        writer.write_uint_le(1, 11) != BinaryError::none ||
+        writer.write_uint_le(8, edits) != BinaryError::none ||
+        writer.write_uint_le(8, sizes[0]) != BinaryError::none ||
+        writer.write_uint_le(8, sizes[1]) != BinaryError::none ||
+        writer.write_bytes(hashes[0]) != BinaryError::none ||
+        writer.write_bytes(hashes[1]) != BinaryError::none || !write(header) ||
+        !right.seekg(static_cast<std::streamoff>(*prefix))) {
+        return io_error();
+    }
+
+    for (std::uint64_t i = 0; i < edits; ++i) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(inserted, piece));
+        const auto offset = i == 0 ? *prefix : *prefix + removed;
+        std::array<std::byte, entry_size> entry;
+        BinaryWriter fields(entry);
+        if (fields.write_uint_le(8, offset) != BinaryError::none ||
+            fields.write_uint_le(8, i == 0 ? removed : 0) != BinaryError::none ||
+            fields.write_uint_le(8, count) != BinaryError::none || !write(entry)) {
+            return io_error();
+        }
+        if (count != 0 && (!right.read(after.data(), static_cast<std::streamsize>(count)) ||
+                          !write(std::as_bytes(std::span{after}.first(count))))) {
+            return io_error();
+        }
+        inserted -= count;
+    }
+    output.close();
+    if (!output || !flush_staged(temp.path)) {
+        return io_error();
+    }
+    {
+        const auto opened = DocumentReader::open_file(temp.path, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+            return error;
+        }
+    }
+    return move_staged(temp, delta, false);
 }
 
 std::optional<DocumentError> apply_delta_file(
