@@ -6,6 +6,9 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 permissions:
   contents: read
 jobs:
@@ -57,10 +60,10 @@ jobs:
       - name: Install optional codec libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libzstd-dev libssl-dev
+          sudo apt-get install -y libzstd-dev libssl-dev liblz4-dev zlib1g-dev
       - name: Build and test optional providers
         run: |
-          cmake -S . -B build -DDDM_WITH_ZSTD=ON -DDDM_WITH_OPENSSL=ON -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DDDM_WITH_ZSTD=ON -DDDM_WITH_OPENSSL=ON -DDDM_WITH_LZ4=ON -DDDM_WITH_DEFLATE=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
           cmake --install build --prefix "$RUNNER_TEMP/ddm-install"
@@ -88,12 +91,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: 9e0750e84bc6a7041b2c73afd823fdfaf881b120a5ae279ec557557ddeac7a45
+          ref: 9d39565e0727b38d3b7f6ae6767023492d1986e7ad4fc5f01c3ca4994308e37b
           path: independent-conformance
           persist-credentials: false
       - name: Run independent golden vectors
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = 9e0750e84bc6a7041b2c73afd823fdfaf881b120a5ae279ec557557ddeac7a45
+          test "$(git -C independent-conformance rev-parse HEAD)" = 9d39565e0727b38d3b7f6ae6767023492d1986e7ad4fc5f01c3ca4994308e37b
           make all
           python3 independent-conformance/tools/run_vectors.py \
             --cli ./ddm-inspect --implementation-revision "$GITHUB_SHA" --report conformance-results.json
