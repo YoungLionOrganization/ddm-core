@@ -54,6 +54,9 @@ struct ReadLimits {
     // Per validate_all() call, shared by all nested documents.
     std::uint64_t max_validation_bytes = 1024ULL * 1024 * 1024;
     std::uint64_t max_validation_nodes = 1'000'000;
+    std::uint64_t max_decompressed_chunk_bytes = std::numeric_limits<std::uint64_t>::max();
+    // Zero disables the optional expansion ratio cap. Raw chunks are exempt.
+    std::uint64_t max_decompression_ratio = 0;
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };

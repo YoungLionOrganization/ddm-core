@@ -416,6 +416,18 @@ void test_compressed_blob() {
         check(std::get<DocumentError>(result).code == DocumentErrorCode::provider_unavailable,
               "report disabled compression provider");
     }
+    ddm::ReadLimits limits;
+    limits.max_decompressed_chunk_bytes = 8;
+    const auto capped = std::get<DocumentReader>(DocumentReader::open_memory(input, limits));
+    check(capped.validate_all()->code == DocumentErrorCode::resource_limit,
+          "bound expanded chunks before invoking a provider");
+    limits.max_decompressed_chunk_bytes = 32;
+    limits.max_decompression_ratio = 1;
+    bytes[21] = 19;
+    const auto ratio = std::get<DocumentReader>(DocumentReader::open_memory(input, limits));
+    check(std::get<DocumentError>(ratio.blob_range(2, 3)).code == DocumentErrorCode::resource_limit,
+          "reject a fractional expansion above the ratio without overflow or allocation");
+    bytes[21] = 9;
     bytes.back() = 0;
     const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(input));
     const auto error = damaged.validate_all();

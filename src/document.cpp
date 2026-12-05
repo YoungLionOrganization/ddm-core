@@ -1481,6 +1481,15 @@ struct DocumentReader::State {
         if (chunk.logical_length > limits.max_value_bytes) {
             fail(Code::resource_limit, chunk.stored_offset);
         }
+        if (chunk.codec != 0) {
+            if (chunk.logical_length > limits.max_decompressed_chunk_bytes) {
+                fail(Code::resource_limit, chunk.stored_offset);
+            }
+            const auto ratio = limits.max_decompression_ratio;
+            if (ratio != 0 && (chunk.logical_length - 1) / chunk.stored_length >= ratio) {
+                fail(Code::resource_limit, chunk.stored_offset);
+            }
+        }
         auto stored = read_value(static_cast<unsigned>(ValueType::bytes),
                                  chunk.stored_offset, chunk.stored_length, budget);
         if (crc32c(stored.bytes) != chunk.checksum) {
