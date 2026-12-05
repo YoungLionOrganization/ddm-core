@@ -62,5 +62,27 @@ int main() {
         below_minimum->field_id != 4) {
         return EXIT_FAILURE;
     }
+    const std::array target{
+        SchemaFieldInput{6, ValueType::string, 0, false, true},
+        SchemaFieldInput{4, ValueType::unsigned_integer, 3, true},
+        SchemaFieldInput{9, ValueType::boolean, 1, true},
+    };
+    const auto upgraded = std::get<std::vector<B>>(migrate_schema_records(
+        records, {7, 2}, target, SchemaLayout::presence, {1, 1, 1, 1, 1}));
+    const auto migrated = std::get<DocumentReader>(DocumentReader::open_memory(upgraded));
+    const auto missing_value = std::get<std::optional<FieldValue>>(migrated.record_field(0, 4));
+    const auto empty = std::get<std::optional<FieldValue>>(migrated.record_field(0, 6));
+    const auto nullable = std::get<std::optional<FieldValue>>(migrated.record_field(1, 6));
+    const auto grown = std::get<std::optional<FieldValue>>(migrated.record_field(1, 4));
+    if (migrated.schema_info()->revision != 2 || missing_value || !empty ||
+        empty->type != ValueType::string || !empty->bytes.empty() || !nullable ||
+        nullable->type != ValueType::null || !grown || grown->bytes != std::vector<B>(3)) {
+        return EXIT_FAILURE;
+    }
+    const auto dropped = migrate_schema_records(
+        records, {7, 2}, std::span{target}.first(1), SchemaLayout::presence, {1, 1, 1, 1, 1});
+    if (std::get<DocumentError>(dropped).code != DocumentErrorCode::constraint_violation) {
+        return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }
