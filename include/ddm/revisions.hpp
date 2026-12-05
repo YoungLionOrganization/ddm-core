@@ -27,4 +27,11 @@ namespace ddm {
     const std::filesystem::path& target,
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Apply each SHA-256-linked edit file in order, then publish only the final
+// validated document. max_file_bytes bounds each input and intermediate.
+[[nodiscard]] std::optional<DocumentError> compact_delta_chain(
+    const std::filesystem::path& base, std::span<const std::filesystem::path> deltas,
+    const std::filesystem::path& target, std::size_t max_chain_length = 64,
+    std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 }  // namespace ddm

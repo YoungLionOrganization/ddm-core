@@ -43,6 +43,11 @@ struct DeltaEdit {
     DeltaInfo info, std::span<const DeltaEdit> edits,
     std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+// Verify both digests and validate the reconstructed document in memory.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> reconstruct_delta_document(
+    std::span<const std::byte> base, const DocumentReader& delta,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 [[nodiscard]] std::optional<DocumentError> apply_delta_document(
     std::span<const std::byte> base, const DocumentReader& delta, const std::filesystem::path& target,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});

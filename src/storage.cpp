@@ -229,23 +229,28 @@ std::optional<DocumentError> apply_snapshot_delta(
     return publish_snapshot(target, std::get<std::vector<std::byte>>(output), limits);
 }
 
-std::optional<DocumentError> apply_delta_document(
-    std::span<const std::byte> base, const DocumentReader& delta, const std::filesystem::path& target,
+DocumentResult<std::vector<std::byte>> reconstruct_delta_document(
+    std::span<const std::byte> base, const DocumentReader& delta,
     std::size_t max_output_bytes, ReadLimits limits) {
     const auto info = delta.delta_info();
     if (!info || info->base_bytes != base.size()) {
         return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
     }
-    if (info->target_bytes > max_output_bytes || delta.info().entry_count > limits.max_fields) {
+    const auto count = delta.info().entry_count;
+    if (info->target_bytes > max_output_bytes || count > limits.max_fields) {
         return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
     }
     std::vector<StoredDeltaEdit> stored;
-    for (std::uint64_t i = 0; i < delta.info().entry_count; ++i) {
+    for (std::uint64_t i = 0; i < count; ++i) {
         auto edit = delta.delta_edit(i);
         if (const auto* error = std::get_if<DocumentError>(&edit)) {
             return *error;
         }
-        stored.push_back(std::move(std::get<std::optional<StoredDeltaEdit>>(edit).value()));
+        auto& entry = std::get<std::optional<StoredDeltaEdit>>(edit).value();
+        if (entry.inserted.size() > limits.max_value_bytes) {
+            return DocumentError{DocumentErrorCode::resource_limit, entry.offset, std::nullopt};
+        }
+        stored.push_back(std::move(entry));
     }
     std::vector<DeltaEdit> edits;
     edits.reserve(stored.size());
@@ -262,7 +267,24 @@ std::optional<DocumentError> apply_delta_document(
     if (bytes.size() != info->target_bytes || !target_digest || *target_digest != info->target_digest) {
         return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
     }
-    return publish_snapshot(target, bytes, limits);
+    const auto document = DocumentReader::open_memory(bytes, limits);
+    if (const auto* error = std::get_if<DocumentError>(&document)) {
+        return *error;
+    }
+    if (const auto error = std::get<DocumentReader>(document).validate_all()) {
+        return *error;
+    }
+    return output;
+}
+
+std::optional<DocumentError> apply_delta_document(
+    std::span<const std::byte> base, const DocumentReader& delta, const std::filesystem::path& target,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    const auto reconstructed = reconstruct_delta_document(base, delta, max_output_bytes, limits);
+    if (const auto* error = std::get_if<DocumentError>(&reconstructed)) {
+        return *error;
+    }
+    return publish_snapshot(target, std::get<std::vector<std::byte>>(reconstructed), limits);
 }
 
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,

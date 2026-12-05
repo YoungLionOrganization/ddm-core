@@ -123,6 +123,21 @@ void exercise_revisions(const std::filesystem::path& directory) {
     check_error(apply_delta_file(base, delta, snapshot), Code::destination_exists, "reject an applied overwrite");
     check(read_bytes(snapshot) == base_bytes, "retain the original snapshot after a patch conflict");
 
+    const auto next = directory / "next.ddm";
+    const auto compacted = directory / "compacted.ddm";
+    check(!create_delta_file(revised, base, next), "generate a second linked patch");
+    const std::array chain{delta, next};
+    const std::array broken_chain{delta, delta};
+    check_error(compact_delta_chain(base, chain, compacted, 1), Code::resource_limit,
+                "bound delta chain length");
+    check_error(compact_delta_chain(base, broken_chain, compacted), Code::integrity_failure,
+                "reject a broken digest link");
+    check(!std::filesystem::exists(compacted), "publish nothing for an invalid chain");
+    check(!compact_delta_chain(base, chain, compacted) && read_bytes(compacted) == base_bytes,
+          "compact a verified chain to the final original-format snapshot");
+    check_error(compact_delta_chain(base, {}, compacted), Code::destination_exists,
+                "preserve an existing compacted snapshot");
+
     std::filesystem::remove(delta);
     std::filesystem::remove(applied);
     check(!create_delta_file(base, snapshot, delta), "generate a no-op patch for identical documents");

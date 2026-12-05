@@ -143,4 +143,34 @@ std::optional<DocumentError> apply_delta_file(const std::filesystem::path& base,
                                 target, max_file_bytes, limits);
 }
 
+std::optional<DocumentError> compact_delta_chain(
+    const std::filesystem::path& base, std::span<const std::filesystem::path> deltas,
+    const std::filesystem::path& target, std::size_t max_chain_length,
+    std::size_t max_file_bytes, ReadLimits limits) {
+    if (deltas.size() > max_chain_length) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    auto current = read_bytes(base, max_file_bytes);
+    if (const auto* error = std::get_if<DocumentError>(&current)) {
+        return *error;
+    }
+    for (const auto& path : deltas) {
+        const auto patch = read_bytes(path, max_file_bytes);
+        if (const auto* error = std::get_if<DocumentError>(&patch)) {
+            return *error;
+        }
+        const auto opened = DocumentReader::open_memory(std::get<Bytes>(patch), limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        auto next = reconstruct_delta_document(std::get<Bytes>(current), std::get<DocumentReader>(opened),
+                                               max_file_bytes, limits);
+        if (const auto* error = std::get_if<DocumentError>(&next)) {
+            return *error;
+        }
+        current = std::move(next);
+    }
+    return publish_snapshot(target, std::get<Bytes>(current), limits);
+}
+
 }  // namespace ddm
