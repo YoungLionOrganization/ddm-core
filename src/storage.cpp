@@ -6,6 +6,7 @@
 #include <fstream>
 #include <limits>
 #include <system_error>
+#include <utility>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -15,6 +16,7 @@
 #else
 #include <cerrno>
 #include <cstdlib>
+#include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
 #endif
@@ -73,6 +75,23 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
     return flushed && closed ? std::nullopt : std::optional{io_error(offset)};
 }
 #else
+struct DirectoryHandle {
+    int fd;
+    ~DirectoryHandle() {
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+};
+
+bool sync_file(int fd) {
+    int status;
+    do {
+        status = fsync(fd);
+    } while (status < 0 && errno == EINTR);
+    return status == 0;
+}
+
 std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
                                        std::span<const std::byte> bytes, TemporaryFile& temp) {
     auto pattern = (directory / ".ddm-XXXXXX").native();
@@ -95,12 +114,9 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
         }
         offset += static_cast<std::size_t>(written);
     }
-    int flushed;
-    do {
-        flushed = fsync(file);
-    } while (flushed < 0 && errno == EINTR);
+    const bool flushed = sync_file(file);
     const auto closed = close(file);
-    return flushed == 0 && closed == 0 ? std::nullopt : std::optional{io_error(offset)};
+    return flushed && closed == 0 ? std::nullopt : std::optional{io_error(offset)};
 }
 #endif
 
@@ -110,11 +126,23 @@ namespace {
 
 std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
                                           std::span<const std::byte> bytes,
-                                          ReadLimits limits, bool replace) {
+                                          ReadLimits limits, bool replace, bool durable = false) {
     if (target.filename().empty()) {
         return io_error();
     }
     const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+#ifdef _WIN32
+    if (durable) {
+        return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+    }
+#else
+    const DirectoryHandle directory_handle{
+        durable ? ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1,
+    };
+    if (durable && directory_handle.fd < 0) {
+        return io_error();
+    }
+#endif
     TemporaryFile temp;
     if (const auto error = write_temp(directory, bytes, temp)) {
         return error;
@@ -137,6 +165,8 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
         }
         return io_error();
     }
+    temp.path.clear();
+    return std::nullopt;
 #else
     if (!replace) {
         if (::link(temp.path.c_str(), target.c_str()) != 0) {
@@ -145,14 +175,22 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
             }
             return io_error();
         }
-        return std::nullopt;  // The destructor removes the temporary name.
+        // Remove the staging name before syncing a durable directory.
+        // If unlink fails the scope guard will make a second cleanup attempt.
+        if (::unlink(temp.path.c_str()) == 0) {
+            temp.path.clear();
+        }
+    } else {
+        if (std::rename(temp.path.c_str(), target.c_str()) != 0) {
+            return io_error();
+        }
+        temp.path.clear();
     }
-    if (std::rename(temp.path.c_str(), target.c_str()) != 0) {
-        return io_error();
+    if (durable && !sync_file(directory_handle.fd)) {
+        return DocumentError{DocumentErrorCode::durability_uncertain, 0, std::nullopt};
     }
-#endif
-    temp.path.clear();
     return std::nullopt;
+#endif
 }
 
 }  // namespace
@@ -167,6 +205,18 @@ std::optional<DocumentError> publish_snapshot(const std::filesystem::path& targe
                                               std::span<const std::byte> bytes,
                                               ReadLimits limits) {
     return publish_impl(target, bytes, limits, false);
+}
+
+std::optional<DocumentError> publish_durable_document(const std::filesystem::path& target,
+                                                      std::span<const std::byte> bytes,
+                                                      ReadLimits limits) {
+    return publish_impl(target, bytes, std::move(limits), true, true);
+}
+
+std::optional<DocumentError> publish_durable_snapshot(const std::filesystem::path& target,
+                                                      std::span<const std::byte> bytes,
+                                                      ReadLimits limits) {
+    return publish_impl(target, bytes, std::move(limits), false, true);
 }
 
 namespace {

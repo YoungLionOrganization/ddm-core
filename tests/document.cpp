@@ -453,6 +453,35 @@ void test_compressed_blob() {
     check(error && error->code == DocumentErrorCode::integrity_failure, "verify stored CRC before provider");
 }
 
+void test_durable_publication(const std::filesystem::path& path) {
+    auto target = path;
+    target += ".durable-test";
+    const auto created = ddm::publish_durable_snapshot(target, fixture);
+#ifdef _WIN32
+    check(created && created->code == DocumentErrorCode::unsupported_feature &&
+          !std::filesystem::exists(target), "distinguish the unsupported directory sync contract");
+#else
+    check((!created || created->code == DocumentErrorCode::durability_uncertain) &&
+          std::filesystem::exists(target), "publish a synced file or report uncertain directory durability");
+    const auto duplicate = ddm::publish_durable_snapshot(target, fixture);
+    check(duplicate && duplicate->code == DocumentErrorCode::destination_exists,
+          "durability does not permit replacement of a fresh-path snapshot");
+    auto invalid = fixture;
+    invalid.back() = B{0xff};
+    const auto rejected = ddm::publish_durable_document(target, invalid);
+    check(rejected && rejected->code == DocumentErrorCode::invalid_utf8,
+          "reject malformed replacement before the publication boundary");
+    {
+        const auto prior = std::get<DocumentReader>(DocumentReader::open_file(target));
+        check(!prior.validate_all(), "a pre-publication failure preserves the prior document");
+    }
+    const auto replaced = ddm::publish_durable_document(target, fixture);
+    check(!replaced || replaced->code == DocumentErrorCode::durability_uncertain,
+          "synchronize the parent after a valid replacement");
+    std::filesystem::remove(target);
+#endif
+}
+
 void test_snapshot_delta(const std::filesystem::path& path) {
     auto snapshot = path;
     snapshot += ".snapshot-test";
@@ -923,6 +952,7 @@ int main(int argc, char** argv) {
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
+    test_durable_publication(path);
     test_snapshot_delta(path);
     test_persistent_delta(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));

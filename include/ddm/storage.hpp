@@ -26,6 +26,18 @@ namespace ddm {
     const std::filesystem::path& target, std::span<const std::byte> bytes,
     ReadLimits limits = {});
 
+// POSIX durable publication flushes the staged file and its parent directory.
+// durability_uncertain means publication is visible, but directory sync failed.
+// Other errors preserve any existing target. Windows returns unsupported_feature
+// for this explicit directory-sync contract.
+[[nodiscard]] std::optional<DocumentError> publish_durable_document(
+    const std::filesystem::path& target, std::span<const std::byte> bytes,
+    ReadLimits limits = {});
+
+[[nodiscard]] std::optional<DocumentError> publish_durable_snapshot(
+    const std::filesystem::path& target, std::span<const std::byte> bytes,
+    ReadLimits limits = {});
+
 struct DeltaEdit {
     std::uint64_t offset;
     std::uint64_t remove_bytes;

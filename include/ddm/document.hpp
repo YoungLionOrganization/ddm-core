@@ -34,6 +34,7 @@ enum class DocumentErrorCode {
     integrity_failure,
     destination_exists,
     key_unavailable,
+    durability_uncertain,
 };
 
 struct DocumentError {
