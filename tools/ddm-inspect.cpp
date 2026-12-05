@@ -7,10 +7,16 @@
 #include "ddm/writer.hpp"
 
 #include <charconv>
+#include <cstdio>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <string_view>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace {
 
@@ -71,7 +77,7 @@ void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
               "       ddm-inspect nested-field FILE PARENT_ID ID | element-field FILE INDEX ID\n"
-              "       ddm-inspect blob-range FILE OFFSET LENGTH\n"
+              "       ddm-inspect blob-range FILE OFFSET LENGTH | blob-extract FILE OFFSET LENGTH\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
               "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT\n"
@@ -324,7 +330,7 @@ int main(int argc, char** argv) {
     const bool element = argc == 4 && command == "element";
     const bool resolved = argc == 6 && command == "record" && std::string_view(argv[5]) == "--resolved";
     const bool record = (argc == 5 && command == "record") || resolved;
-    const bool blob_range = argc == 5 && command == "blob-range";
+    const bool blob_range = argc == 5 && (command == "blob-range" || command == "blob-extract");
     const bool nested = argc == 5 && (command == "nested-field" || command == "element-field");
     if (!validate && !analyze && !field && !element && !record && !blob_range && !nested) {
         return usage();
@@ -381,6 +387,20 @@ int main(int argc, char** argv) {
         return nested_field(reader, command == "element-field", *id, *argument);
     }
     if (blob_range) {
+        if (command == "blob-extract") {
+#ifdef _WIN32
+            if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
+                return report(ddm::DocumentError{ddm::DocumentErrorCode::io_error, *id, std::nullopt});
+            }
+#endif
+            if (const auto error = reader.stream_blob_range(*id, *argument, std::cout)) {
+                return report(*error);
+            }
+            if (!std::cout.flush()) {
+                return report(ddm::DocumentError{ddm::DocumentErrorCode::io_error, *id + *argument, std::nullopt});
+            }
+            return 0;
+        }
         if (*argument > std::numeric_limits<std::size_t>::max()) {
             return report(ddm::DocumentError{ddm::DocumentErrorCode::resource_limit, *id, std::nullopt});
         }

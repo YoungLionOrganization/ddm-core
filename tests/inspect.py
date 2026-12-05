@@ -267,5 +267,17 @@ def main():
             assert compacted.read_bytes() == path.read_bytes()
 
 
+        blob = bytes.fromhex("44 44 4D 00 01 01 10 00 01 01 01 01 01 01 11 00 00 0A 01"
+                             " 00 09 09 83 92 06 E3 31 32 33 34 35 36 37 38 39")
+        path.write_bytes(blob)
+        extract = subprocess.run([sys.argv[1], "blob-extract", str(path), "1", "8"], capture_output=True)
+        assert extract.returncode == 0 and extract.stdout == b"23456789", extract
+        corrupt = bytearray(blob)
+        corrupt[-1] ^= 1
+        path.write_bytes(corrupt)
+        failure = run("blob-extract", path, 1, 8)
+        assert failure.returncode == 1 and failure.stdout == "" and "integrity_failure" in failure.stderr
+
+
 if __name__ == "__main__":
     main()
