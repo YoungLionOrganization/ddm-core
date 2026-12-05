@@ -16,6 +16,11 @@ enum class BinaryError {
     integer_overflow,
 };
 
+// Narrow a nonempty little-endian unsigned magnitude. Zero extension is
+// allowed. A failed conversion preserves the caller's output.
+[[nodiscard]] BinaryError narrow_uint_le(
+    std::span<const std::byte> magnitude, std::uint64_t& value) noexcept;
+
 // Both cursors borrow their buffers. A failed operation leaves the cursor
 // and its output unchanged. A read view shares the input's lifetime.
 class BinaryReader {
@@ -28,6 +33,9 @@ public:
 
     // Reads an unsigned little-endian value in 1 to 8 bytes.
     [[nodiscard]] BinaryError read_uint_le(std::size_t width, std::uint64_t& value) noexcept;
+    // Internal arbitrary-width magnitude. Its width must be positive.
+    [[nodiscard]] BinaryError read_uint_magnitude(
+        std::size_t width, std::span<const std::byte>& value) noexcept;
 
 private:
     std::span<const std::byte> input_;
@@ -41,6 +49,9 @@ public:
     [[nodiscard]] std::size_t position() const noexcept { return position_; }
     [[nodiscard]] BinaryError write_bytes(std::span<const std::byte> value) noexcept;
     [[nodiscard]] BinaryError write_uint_le(std::size_t width, std::uint64_t value) noexcept;
+    // Copy or zero-extend an arbitrary-width magnitude without truncating bits.
+    [[nodiscard]] BinaryError write_uint_magnitude(
+        std::size_t width, std::span<const std::byte> value) noexcept;
 
 private:
     std::span<std::byte> output_;

@@ -2,6 +2,7 @@
 
 #include "ddm/binary.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -65,6 +66,39 @@ void test_failures_preserve_state() {
     check(reader.read_bytes(0, view) == none && view.empty(), "read empty span");
 }
 
+void test_wide_magnitudes() {
+    std::array<B, 17> bytes{};
+    bytes[0] = B{0x80};
+    bytes[12] = B{0x81};
+    ddm::BinaryReader reader(bytes);
+    std::span<const B> view;
+    check(reader.read_uint_magnitude(0, view) == invalid_width, "reject a zero magnitude width");
+    check(reader.read_uint_magnitude(18, view) == truncated_input && reader.position() == 0,
+          "preserve position on a truncated magnitude");
+    check(reader.read_uint_magnitude(17, view) == none && view.data() == bytes.data(),
+          "borrow a magnitude wider than native storage");
+    std::uint64_t value = 42;
+    check(ddm::narrow_uint_le(view, value) == integer_overflow && value == 42,
+          "narrowing never discards significant high bytes");
+    bytes[12] = B{0};
+    check(ddm::narrow_uint_le(view, value) == none && value == 0x80, "accept zero extension during narrowing");
+
+    std::array<B, 18> output;
+    output.fill(B{0xff});
+    ddm::BinaryWriter writer(output);
+    bytes[16] = B{1};
+    check(writer.write_uint_magnitude(16, view) == integer_overflow && writer.position() == 0 &&
+          std::ranges::all_of(output, [](auto byte) { return byte == B{0xff}; }),
+          "failed wide write preserves output and cursor");
+    check(writer.write_uint_magnitude(18, view) == none && writer.position() == 18 &&
+          output[16] == B{1} && output[17] == B{0}, "zero extend a wide magnitude");
+    ddm::BinaryWriter overlapping(output);
+    check(overlapping.write_bytes(std::span{output}.first(1)) == none &&
+          overlapping.write_uint_magnitude(17, std::span{output}.first(17)) == none &&
+          output[0] == B{0x80} && output[1] == B{0x80} && output[17] == B{1},
+          "write an overlapping wide magnitude");
+}
+
 void test_overlapping_write() {
     std::array bytes{B{1}, B{2}, B{3}, B{4}};
     ddm::BinaryWriter writer(bytes);
@@ -79,4 +113,5 @@ int main() {
     test_integer_widths();
     test_failures_preserve_state();
     test_overlapping_write();
+    test_wide_magnitudes();
 }
