@@ -5,6 +5,7 @@
 #include "ddm/transform.hpp"
 #include "ddm/view.hpp"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -58,6 +59,7 @@ struct ReadLimits {
     std::uint64_t max_decompressed_chunk_bytes = std::numeric_limits<std::uint64_t>::max();
     // Zero disables the optional expansion ratio cap. Raw chunks are exempt.
     std::uint64_t max_decompression_ratio = 0;
+    std::uint64_t max_canonical_work = 64ULL * 1024 * 1024;
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
@@ -213,6 +215,13 @@ public:
 
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     canonical_bytes(const FieldValue& value) const;
+    // Ordering is lexicographic over canonical bytes. Both values use
+    // this reader's type, registry and metadata context.
+    [[nodiscard]] DocumentResult<std::strong_ordering>
+    canonical_compare(const FieldValue& lhs, const FieldValue& rhs) const;
+    [[nodiscard]] DocumentResult<bool>
+    canonical_equal(const FieldValue& lhs, const FieldValue& rhs) const;
+    [[nodiscard]] DocumentResult<Sha256Digest> canonical_hash(const FieldValue& value) const;
     [[nodiscard]] std::optional<DeltaInfo> delta_info() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<StoredDeltaEdit>> delta_edit(std::uint64_t index) const;
     // An empty optional is a successful validation.

@@ -662,6 +662,29 @@ void test_canonical_values() {
     check(canonical(ddm::ValueType::set, {B{2}, B{3}, B{1}, B{1}, B{3}, B{1}, B{2}}) ==
               canonical(ddm::ValueType::set, {B{2}, B{3}, B{1}, B{2}, B{3}, B{2}, B{1}, B{0}}),
           "canonical set ordering and member identity");
+    const ddm::FieldValue short_uint{ddm::ValueType::unsigned_integer, {B{1}}};
+    const ddm::FieldValue padded_uint{ddm::ValueType::unsigned_integer, {B{1}, B{0}}};
+    const ddm::FieldValue signed_one{ddm::ValueType::integer, {B{1}}};
+    check(std::get<bool>(reader.canonical_equal(short_uint, padded_uint)) &&
+          !std::get<bool>(reader.canonical_equal(short_uint, signed_one)),
+          "compare logical identity independently of width while preserving types");
+    const auto digest = reader.canonical_hash(padded_uint);
+    if (ddm::aes_gcm_available()) {
+        const auto expected = ddm::sha256(canonical(ddm::ValueType::unsigned_integer, {B{1}}));
+        check(std::get<ddm::Sha256Digest>(digest) == std::get<ddm::Sha256Digest>(expected),
+              "hash canonical value bytes");
+    } else {
+        check(std::get<DocumentError>(digest).code == DocumentErrorCode::provider_unavailable,
+              "canonical hash requires SHA-256");
+    }
+    ddm::ReadLimits limits;
+    limits.max_canonical_work = 12;
+    const auto bounded = std::get<DocumentReader>(DocumentReader::open_memory(encoded, limits));
+    check(std::holds_alternative<std::vector<B>>(bounded.canonical_bytes(short_uint)) &&
+          std::get<DocumentError>(bounded.canonical_compare(short_uint, padded_uint)).code ==
+              DocumentErrorCode::resource_limit,
+          "comparison shares one work budget across both canonical values");
+
 }
 
 void test_persistent_delta(const std::filesystem::path& path) {
