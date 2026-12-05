@@ -550,6 +550,30 @@ void test_profile_writers() {
               DocumentErrorCode::resource_limit, "bound generated container");
 }
 
+void test_container_mutation() {
+    constexpr std::array original{B{0xaa}};
+    constexpr std::array replacement{B{0xbb}};
+    const std::array sections{ddm::ContainerSection{1, 1, true, fixture},
+                              ddm::ContainerSection{2, 0xff, false, original}};
+    const auto input = std::get<std::vector<B>>(ddm::encode_container(sections));
+    const std::array edits{ddm::ContainerMutation{1, std::nullopt},
+                           ddm::ContainerMutation{3, ddm::ContainerSection{3, 0xff, false, replacement}}};
+    constexpr std::array<std::uint64_t, 2> order{3, 2};
+    const auto output = std::get<std::vector<B>>(ddm::mutate_container(input, edits, order));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(output));
+    check(!reader.validate_all() && reader.sections().size() == 2 &&
+          reader.sections().front().id == 3 && reader.sections().back().id == 2,
+          "rebuild an edited directory in an explicit order");
+    const auto original_extent = std::get<std::optional<ddm::ByteView>>(reader.section_bytes(2));
+    const auto inserted_extent = std::get<std::optional<ddm::ByteView>>(reader.section_bytes(3));
+    check(original_extent && std::ranges::equal(original_extent->bytes(), original) &&
+          inserted_extent && std::ranges::equal(inserted_extent->bytes(), replacement),
+          "retain opaque bytes and stable section IDs");
+    constexpr std::array<std::uint64_t, 2> duplicate_order{2, 2};
+    check(std::get<DocumentError>(ddm::mutate_container(input, edits, duplicate_order)).code ==
+          DocumentErrorCode::invalid_structure, "reject a duplicate ID in an explicit order");
+}
+
 void test_validation_budgets() {
     const std::array children{ddm::ContainerSection{1, 1, true, fixture},
                               ddm::ContainerSection{2, 1, true, fixture}};
@@ -973,6 +997,7 @@ int main(int argc, char** argv) {
     test_blob_ranges();
     test_compressed_blob();
     test_profile_writers();
+    test_container_mutation();
     test_standard_mixed_writer();
     test_validation_budgets();
     test_schema_writer_layouts();

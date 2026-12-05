@@ -15,6 +15,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <unordered_map>
 
 namespace ddm {
 namespace {
@@ -106,7 +107,8 @@ private:
 
 DocumentResult<std::vector<std::byte>> encode_directory(
     Profile profile, RootKind root, std::span<const ContainerSection> sections,
-    std::size_t max_output_bytes, ReadLimits verification) {
+    std::size_t max_output_bytes, ReadLimits verification,
+    std::span<const FeatureEnvelope> features = {}) {
     try {
         ProfileOutput output(max_output_bytes);
         std::uint64_t max_id = 0;
@@ -116,6 +118,15 @@ DocumentResult<std::vector<std::byte>> encode_directory(
         const auto bound_width = width_for(max_output_bytes);
         const MetadataWidths widths{width_for(max_id), 1, bound_width, 1, bound_width};
         output.bootstrap(profile, root, widths);
+        for (const auto& feature : features) {
+            output.number(2, feature.id);
+            output.number(1, feature.required);
+            output.number(4, feature.payload.size());
+            output.append(feature.payload);
+        }
+        if (!features.empty()) {
+            output.patch_number(14, 2, output.position());
+        }
         output.number(widths.length, sections.size());
         const auto entry_width = widths.id + 2 + widths.offset + widths.length;
         if (sections.size() > output.remaining() / entry_width) {
@@ -151,6 +162,78 @@ DocumentResult<std::vector<std::byte>> encode_container(
     std::span<const ContainerSection> sections, std::size_t max_output_bytes, ReadLimits verification) {
     return encode_directory(Profile::container, RootKind::sections, sections,
                             max_output_bytes, std::move(verification));
+}
+
+DocumentResult<std::vector<std::byte>> mutate_container(
+    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order, std::size_t max_output_bytes, ReadLimits verification) {
+    using Code = DocumentErrorCode;
+    if (changes.size() > verification.max_fields || order.size() > verification.max_fields) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(source, verification);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& reader = std::get<DocumentReader>(opened);
+    if (reader.profile() != Profile::container) {
+        return DocumentError{Code::unsupported_feature, 6, std::nullopt};
+    }
+    if (const auto error = reader.validate_all()) {
+        return *error;
+    }
+    std::unordered_map<std::uint64_t, const ContainerMutation*> pending;
+    for (const auto& change : changes) {
+        if ((change.replacement && change.replacement->id != change.id) ||
+            !pending.emplace(change.id, &change).second) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+    }
+    std::vector<ContainerSection> result;
+    for (const auto& section : reader.sections()) {
+        const auto change = pending.extract(section.id);
+        if (change.empty()) {
+            const auto offset = static_cast<std::size_t>(section.offset);
+            const auto length = static_cast<std::size_t>(section.length);
+            result.push_back({section.id, static_cast<std::uint8_t>(section.profile), section.required,
+                              source.subspan(offset, length), section.encrypted});
+        } else if (change.mapped()->replacement) {
+            result.push_back(*change.mapped()->replacement);
+        }
+    }
+    for (const auto& change : changes) {
+        if (!pending.contains(change.id)) {
+            continue;
+        }
+        if (!change.replacement) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        result.push_back(*change.replacement);
+    }
+    if (result.size() > verification.max_fields) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    if (!order.empty()) {
+        if (order.size() != result.size()) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        std::unordered_map<std::uint64_t, std::size_t> indices;
+        for (std::size_t index = 0; index < result.size(); ++index) {
+            indices.emplace(result[index].id, index);
+        }
+        std::vector<ContainerSection> reordered;
+        reordered.reserve(result.size());
+        for (const auto id : order) {
+            const auto index = indices.extract(id);
+            if (index.empty()) {
+                return DocumentError{Code::invalid_structure, 0, std::nullopt};
+            }
+            reordered.push_back(result[index.mapped()]);
+        }
+        result = std::move(reordered);
+    }
+    return encode_directory(Profile::container, RootKind::sections, result,
+                            max_output_bytes, std::move(verification), reader.features());
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_mixed(
