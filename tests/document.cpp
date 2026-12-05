@@ -1046,6 +1046,40 @@ void test_registry_only_definitions() {
 
 }  // namespace
 
+void test_authenticated_blob() {
+    constexpr ddm::BlobIdentity identity{B{1}};
+    constexpr ddm::Aes256Key key{B{42}};
+    constexpr std::array first{B{1}, B{2}};
+    constexpr std::array last{B{3}, B{4}};
+    const std::array chunks{ddm::BlobCodecChunk{first},
+                            ddm::BlobCodecChunk{last, ddm::zstd_available()
+                                ? ddm::CompressionCodec::zstd : ddm::CompressionCodec::none}};
+    auto encoded = ddm::encode_authenticated_blob(chunks, identity, 9, key, 255);
+    if (!ddm::aes_gcm_available()) {
+        check(std::get<DocumentError>(encoded).code == DocumentErrorCode::provider_unavailable,
+              "authenticated blob needs an AES-GCM provider");
+        return;
+    }
+    auto wire = std::get<std::vector<B>>(std::move(encoded));
+    auto opened = DocumentReader::open_memory(wire);
+    auto reader = std::get<DocumentReader>(std::move(opened));
+    check(reader.blob_identity() == identity &&
+          std::get<DocumentError>(reader.blob_range(0, 1)).code == DocumentErrorCode::key_unavailable,
+          "inspect authenticated blob metadata without disclosing payload");
+    ddm::ReadLimits limits;
+    limits.blob_key = [](std::uint64_t id) -> std::optional<ddm::Aes256Key> {
+        return id == 9 ? std::optional{ddm::Aes256Key{B{42}}} : std::nullopt;
+    };
+    reader = std::get<DocumentReader>(DocumentReader::open_memory(wire, limits));
+    check(std::get<std::vector<B>>(reader.blob_range(1, 2)) == std::vector{B{2}, B{3}} &&
+          !reader.validate_all(), "authenticate raw and compressed chunks before returning data");
+    auto corrupted = wire;
+    corrupted[19] ^= B{1}; // First identity byte is authenticated by each chunk.
+    reader = std::get<DocumentReader>(DocumentReader::open_memory(corrupted, limits));
+    check(std::get<DocumentError>(reader.blob_range(0, 1)).code == DocumentErrorCode::integrity_failure,
+          "reject a changed blob identity despite a valid ciphertext CRC");
+}
+
 void test_hybrid_schema() {
     const auto bytes = std::to_array<unsigned char>({
         'D', 'D', 'M', 0, 1, 1, 2, 0, 1, 1, 1, 1, 1, 1, 17, 0, 0,
@@ -1107,6 +1141,7 @@ int main(int argc, char** argv) {
     test_container_mutation();
     test_container_scoped_writer();
     test_hybrid_schema();
+    test_authenticated_blob();
     test_standard_mixed_writer();
     test_validation_budgets();
     test_schema_writer_layouts();

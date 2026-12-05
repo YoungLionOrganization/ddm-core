@@ -47,6 +47,8 @@ struct DocumentError {
 template<class T>
 using DocumentResult = std::variant<T, DocumentError>;
 
+using BlobIdentity = std::array<std::byte, 16>;
+
 struct ReadLimits {
     std::size_t max_header_bytes = 64 * 1024;
     std::uint64_t max_fields = 100'000;
@@ -62,6 +64,7 @@ struct ReadLimits {
     // Zero disables the optional expansion ratio cap. Raw chunks are exempt.
     std::uint64_t max_decompression_ratio = 0;
     std::uint64_t max_canonical_work = 64ULL * 1024 * 1024;
+    std::function<std::optional<Aes256Key>(std::uint64_t)> blob_key{};
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
@@ -232,6 +235,8 @@ public:
     // Returned parts borrow the supplied field's storage.
     [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
+    // The identity is authenticated when a chunk is opened.
+    [[nodiscard]] std::optional<BlobIdentity> blob_identity() const noexcept;
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     blob_range(std::uint64_t offset, std::size_t length) const;
     // Write a logical range to a caller-owned binary stream, one verified

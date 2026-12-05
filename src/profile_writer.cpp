@@ -278,15 +278,30 @@ DocumentResult<std::vector<std::byte>> encode_encrypted_section(
 
 namespace {
 
+struct BlobSeal {
+    const BlobIdentity& identity;
+    const Aes256Key& key;
+    std::uint64_t key_id;
+};
+
 template<class Chunk, class SelectCodec>
 DocumentResult<std::vector<std::byte>> encode_blob_chunks(
-    std::span<const Chunk> chunks, std::size_t max_output_bytes, SelectCodec select_codec) {
+    std::span<const Chunk> chunks, std::size_t max_output_bytes, SelectCodec select_codec,
+    const BlobSeal* seal = nullptr) {
     try {
         ProfileOutput output(max_output_bytes);
         const auto length = width_for(max_output_bytes);
         output.bootstrap(Profile::blob, RootKind::list, MetadataWidths{1, 1, length, 1, 1});
-        output.number(1, 10);
+        output.number(1, seal ? 13 : 10);
         output.number(length, chunks.size());
+        if (seal) {
+            if (chunks.empty()) {
+                output.fail(DocumentErrorCode::invalid_structure);
+            }
+            output.append(seal->identity);
+            output.number(8, seal->key_id);
+        }
+        std::uint64_t logical_offset = 0;
         for (const auto& chunk : chunks) {
             if (chunk.bytes.empty()) {
                 output.fail(DocumentErrorCode::invalid_structure);
@@ -313,13 +328,43 @@ DocumentResult<std::vector<std::byte>> encode_blob_chunks(
                 compressed = std::get<std::vector<std::byte>>(std::move(transformed));
                 stored = compressed;
             }
+            if (chunk.bytes.size() > std::numeric_limits<std::uint64_t>::max() - logical_offset) {
+                output.fail(DocumentErrorCode::resource_limit);
+            }
+            AesGcmBlock block;
+            if (seal) {
+                if (output.remaining() < detail::blob_auth_overhead) {
+                    output.fail(DocumentErrorCode::resource_limit);
+                }
+                const auto aad = detail::blob_aad(seal->identity, *wire_id, seal->key_id, chunks.size(),
+                                                  logical_offset, stored.size(), chunk.bytes.size());
+                auto encrypted = encrypt_aes256_gcm(stored, seal->key, aad, output.remaining() - detail::blob_auth_overhead);
+                if (const auto* error = std::get_if<TransformError>(&encrypted)) {
+                    output.fail(*error == TransformError::provider_unavailable ? DocumentErrorCode::provider_unavailable
+                        : *error == TransformError::resource_limit ? DocumentErrorCode::resource_limit
+                                                                   : DocumentErrorCode::integrity_failure);
+                }
+                block = std::get<AesGcmBlock>(std::move(encrypted));
+                stored = block.ciphertext;
+            }
             output.number(1, *wire_id);
             output.number(length, stored.size());
             output.number(length, chunk.bytes.size());
             output.number(4, crc32c(stored));
+            if (seal) {
+                output.append(block.nonce);
+                output.append(block.tag);
+            }
             output.append(stored);
+            logical_offset += chunk.bytes.size();
         }
-        return output.finish();
+        ReadLimits limits;
+        if (seal) {
+            limits.blob_key = [seal](std::uint64_t id) {
+                return id == seal->key_id ? std::optional{seal->key} : std::nullopt;
+            };
+        }
+        return output.finish(std::move(limits));
     } catch (const DocumentError& error) {
         return error;
     }
@@ -337,6 +382,13 @@ DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInpu
 DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
     std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes) {
     return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec);
+}
+
+DocumentResult<std::vector<std::byte>> encode_authenticated_blob(
+    std::span<const BlobCodecChunk> chunks, const BlobIdentity& identity, std::uint64_t key_id,
+    const Aes256Key& key, std::size_t max_output_bytes) {
+    const BlobSeal seal{identity, key, key_id};
+    return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec, &seal);
 }
 
 DocumentResult<std::vector<std::byte>> encode_record_sequence(

@@ -219,6 +219,8 @@ struct DocumentReader::State {
         CompressionCodec codec;
     };
     std::vector<BlobChunk> chunks;
+    BlobIdentity blob_id{};
+    std::uint64_t blob_key_id = 0;
     std::uint64_t logical_size = 0;
     std::vector<Extent> dictionary;
     struct DeltaExtent {
@@ -1512,6 +1514,14 @@ struct DocumentReader::State {
     }
 
     void read_blob_chunks() {
+        if (mode == 13) {
+            if (field_count == 0) {
+                fail(Code::invalid_structure, body);
+            }
+            read(body, blob_id);
+            body += blob_id.size();
+            blob_key_id = read_uint(body, 8);
+        }
         for (std::uint64_t i = 0; i < field_count; ++i) {
             const auto start = body;
             const auto codec = read_uint(body, 1);
@@ -1524,6 +1534,10 @@ struct DocumentReader::State {
             if (stored == 0 || logical == 0 || (codec == 0 && stored != logical) ||
                 logical > std::numeric_limits<std::uint64_t>::max() - logical_size) {
                 fail(Code::invalid_structure, start);
+            }
+            if (mode == 13) {
+                check_range(body, detail::blob_auth_overhead);
+                body += detail::blob_auth_overhead;
             }
             check_range(body, stored);
             chunks.push_back(BlobChunk{
@@ -1554,6 +1568,31 @@ struct DocumentReader::State {
                                  chunk.stored_offset, chunk.stored_length, budget);
         if (crc32c(stored.bytes) != chunk.checksum) {
             fail(Code::integrity_failure, chunk.stored_offset);
+        }
+        if (mode == 13) {
+            if (!aes_gcm_available()) {
+                fail(Code::provider_unavailable, chunk.stored_offset);
+            }
+            const auto key = limits.blob_key ? limits.blob_key(blob_key_id) : std::nullopt;
+            if (!key) {
+                fail(Code::key_unavailable, chunk.stored_offset);
+            }
+            if (budget) {
+                budget->materialize(chunk.stored_length, chunk.stored_offset);
+            }
+            AesGcmBlock block;
+            const auto descriptor = chunk.stored_offset - detail::blob_auth_overhead;
+            read(descriptor, block.nonce);
+            read(descriptor + block.nonce.size(), block.tag);
+            block.ciphertext = std::move(stored.bytes);
+            const auto aad = detail::blob_aad(blob_id, *detail::blob_codec_id(chunk.codec), blob_key_id,
+                                              field_count, chunk.first, chunk.stored_length, chunk.logical_length);
+            auto decoded = decrypt_aes256_gcm(block, *key, aad, limits.max_value_bytes);
+            if (const auto* error = std::get_if<TransformError>(&decoded)) {
+                fail(*error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
+                     chunk.stored_offset);
+            }
+            stored.bytes = std::get<std::vector<Byte>>(std::move(decoded));
         }
         if (chunk.codec == CompressionCodec::none) {
             return stored;
@@ -1650,7 +1689,7 @@ struct DocumentReader::State {
         if (mode == 9) {
             return scan_dictionary(index, budget);
         }
-        if (mode == 10) {
+        if (profile == Profile::blob) {
             if (index) {
                 return read_blob_chunk(chunks[static_cast<std::size_t>(*index)]);
             }
@@ -1949,7 +1988,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6 ||
                       (state->version.minor == 1 && ((state->mode >= 7 && state->mode <= 9) || state->mode == 12))
-                    : state->profile == Profile::blob ? state->mode == 10
+                    : state->profile == Profile::blob ? state->mode == 10 || state->mode == 13
                     : state->profile == Profile::delta ? state->mode == 11
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||
                       (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9));
@@ -1996,7 +2035,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->profile == Profile::packed && state->mode == 9) {
             state->read_dictionary();
         }
-        if (state->mode == 10) {
+        if (state->profile == Profile::blob) {
             state->read_blob_chunks();
         }
         if (state->mode == 11) {
@@ -2523,6 +2562,11 @@ DocumentResult<DecimalParts> DocumentReader::decimal_parts(const FieldValue& val
 
 std::optional<std::uint64_t> DocumentReader::blob_size() const noexcept {
     return state_->profile == Profile::blob ? std::optional{state_->logical_size} : std::nullopt;
+}
+
+std::optional<BlobIdentity> DocumentReader::blob_identity() const noexcept {
+    return state_->profile == Profile::blob && state_->mode == 13
+        ? std::optional{state_->blob_id} : std::nullopt;
 }
 
 DocumentResult<std::vector<std::byte>>

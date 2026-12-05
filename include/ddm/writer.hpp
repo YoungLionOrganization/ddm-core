@@ -155,6 +155,12 @@ struct ContainerMutation {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
     std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+// Encrypt each encoded chunk independently with a fresh nonce. The caller
+// supplies a unique identity for every independently authored blob under a key.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_authenticated_blob(
+    std::span<const BlobCodecChunk> chunks, const BlobIdentity& identity, std::uint64_t key_id,
+    const Aes256Key& key, std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 struct RecordValueInput {
     ValueType type;
     std::span<const std::byte> bytes;
