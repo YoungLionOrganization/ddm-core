@@ -2268,6 +2268,23 @@ DocumentResult<ByteView> DocumentReader::byte_view(std::uint64_t offset, std::si
     }
 }
 
+FieldValueView DocumentReader::load_value_view(
+    std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
+    state_->check_value_size(type, offset, length);
+    auto storage = byte_view(offset, static_cast<std::size_t>(length));
+    if (const auto* error = std::get_if<DocumentError>(&storage)) {
+        throw *error;
+    }
+    auto payload = std::get<ByteView>(std::move(storage));
+    const auto actual = state_->unwrap_dynamic({id, static_cast<ValueType>(type), offset, payload.bytes()});
+    std::uint64_t nodes = 0;
+    state_->validate_value(actual.type, actual.bytes, actual.offset, 0, nodes);
+    if (type == static_cast<std::uint64_t>(ValueType::dynamic)) {
+        payload = *payload.subview(state_->type_width, actual.bytes.size());
+    }
+    return FieldValueView{actual.type, std::move(payload)};
+}
+
 DocumentResult<std::optional<FieldValueView>> DocumentReader::field_view(std::uint64_t id) const {
     if (state_->root == RootKind::mixed) {
         auto child = section(0);
@@ -2285,19 +2302,7 @@ DocumentResult<std::optional<FieldValueView>> DocumentReader::field_view(std::ui
             fail(Code::invalid_structure, 13);
         }
         return state_->scan(id, [&](std::uint64_t type, std::uint64_t offset, std::uint64_t length) {
-            state_->check_value_size(type, offset, length);
-            auto storage = byte_view(offset, static_cast<std::size_t>(length));
-            if (const auto* error = std::get_if<DocumentError>(&storage)) {
-                throw *error;
-            }
-            auto payload = std::get<ByteView>(std::move(storage));
-            const auto actual = state_->unwrap_dynamic({id, static_cast<ValueType>(type), offset, payload.bytes()});
-            std::uint64_t nodes = 0;
-            state_->validate_value(actual.type, actual.bytes, actual.offset, 0, nodes);
-            if (type == static_cast<std::uint64_t>(ValueType::dynamic)) {
-                payload = *payload.subview(state_->type_width, actual.bytes.size());
-            }
-            return FieldValueView{actual.type, std::move(payload)};
+            return load_value_view(id, type, offset, length);
         });
     } catch (const DocumentError& error) {
         return error;
@@ -2344,6 +2349,28 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
         }
         return state_->scan_records(index, id);
     } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+DocumentResult<std::optional<FieldValueView>> DocumentReader::fixed_record_field_view(
+    std::uint64_t index, std::uint64_t id) const {
+    try {
+        if (!state_->record_mode() || state_->variable_record) {
+            fail(Code::unsupported_feature, 13);
+        }
+        if (index < state_->field_count) {
+            auto offset = state_->body + index * state_->stride;
+            for (const auto& field : state_->schema) {
+                if (field.id == id) {
+                    return std::optional{load_value_view(id, field.type_id, offset, field.width)};
+                }
+                offset += field.width;
+            }
+        }
+        return std::optional<FieldValueView>{};
+    } catch (DocumentError& error) {
+        error.field_id = id;
         return error;
     }
 }

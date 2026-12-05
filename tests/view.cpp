@@ -130,6 +130,29 @@ FixedSequenceView fixed(ValueType type, std::span<const std::byte> bytes) {
     return sequence;
 }
 
+void fixed_record_views() {
+    const auto retained = [] {
+        constexpr std::array three{B{3}, B{0}, B{0}};
+        constexpr std::array seven{B{7}, B{0}, B{0}};
+        const std::array fields{SchemaFieldInput{7, ValueType::unsigned_integer, three.size()}};
+        const std::array first{std::optional{RecordValueInput{ValueType::unsigned_integer, three}}};
+        const std::array second{std::optional{RecordValueInput{ValueType::unsigned_integer, seven}}};
+        const std::array rows{RecordInput{first}, RecordInput{second}};
+        auto bytes = std::get<std::vector<B>>(encode_schema_records(
+            {1, 1}, fields, rows, SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+        auto owner = std::make_shared<const std::vector<B>>(std::move(bytes));
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_shared_memory(owner));
+        const auto field = std::get<std::optional<FieldValueView>>(reader.fixed_record_field_view(1, 7));
+        check(field && field->payload.bytes().data() == owner->data() + owner->size() - three.size(),
+              "point directly into the second fixed record");
+        check(!std::get<std::optional<FieldValueView>>(reader.fixed_record_field_view(2, 7)) &&
+              !std::get<std::optional<FieldValueView>>(reader.fixed_record_field_view(1, 8)),
+              "preserve missing record and field results");
+        return field->payload;
+    }();
+    check(retained.read_uint_le(0, 3) == 7, "retain fixed-record storage when readers are destroyed");
+}
+
 void fixed_sequences() {
     const auto unsigned_sequence = fixed(ValueType::unsigned_integer, std::array{B{0x56}, B{0x34}, B{0x12}});
     check(unsigned_sequence.unsigned_at(0) == 0x123456 && !unsigned_sequence.unsigned_at(1) &&
@@ -176,4 +199,5 @@ int main(int argc, char** argv) {
     shared_and_borrowed_memory();
     mapped_and_buffered_file(argv[1]);
     fixed_sequences();
+    fixed_record_views();
 }

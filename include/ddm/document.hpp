@@ -213,6 +213,11 @@ public:
     [[nodiscard]] DocumentResult<FixedSequenceView> fixed_sequence_view() const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     record_field(std::uint64_t index, std::uint64_t id) const;
+    // Resolve a field in a fixed-stride schema record. The returned payload
+    // retains mapped or shared backing, with a bounded copy for file I/O.
+    [[nodiscard]] DocumentResult<std::optional<FieldValueView>>
+    fixed_record_field_view(std::uint64_t index, std::uint64_t id) const;
+
     [[nodiscard]] std::optional<SchemaInfo> schema_info() const noexcept;
     // The physical fields borrow storage from this reader and its copies.
     [[nodiscard]] std::optional<SchemaLayoutView> schema_layout() const noexcept;
@@ -254,6 +259,8 @@ private:
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>>
     open_section(std::uint64_t id, ValidationBudget* budget) const;
     [[nodiscard]] std::optional<DocumentError> validate(ValidationBudget& budget) const;
+    [[nodiscard]] FieldValueView load_value_view(
+        std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length) const;
     explicit DocumentReader(std::shared_ptr<const State> state);
     [[nodiscard]] static DocumentResult<DocumentReader> open(std::shared_ptr<State> state, ValidationBudget* budget = nullptr);
 
