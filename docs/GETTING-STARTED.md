@@ -155,8 +155,10 @@ ddm-inspect optimize values.ddm --dry-run
 ddm-inspect snapshot input.ddm snapshot.ddm
 ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
+ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
 
 Snapshot and delta commands require a fresh output path. Delta creation
 and application require OpenSSL for SHA-256. The delta writer emits a
 byte-range replacement based on the longest common prefix and suffix.
+Compaction verifies each intermediate revision in order and publishes only the final snapshot.

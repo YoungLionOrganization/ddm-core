@@ -23,7 +23,7 @@ The milestones below describe engineering work. Release claims require evidence 
 | SchemaDDM | Read and write modes 5–9, preserving absence, explicit null, defaults and local overflow | General hybrid records, constraints, schema evolution and transactional growth |
 | PackedDDM | General list and fixed-record writers, RLE, dictionary and a UINT packing optimizer | General signed bit packing, width tables, delta and frame-of-reference composition, and independent writer coverage |
 | ContainerDDM | Bounded children, local references, opaque optional section framing and AES-GCM sections | Directory editing, opaque payload access, object-reference semantics and relocation |
-| Storage and transforms | Read-only mapped views, cached lazy access, streamed raw and Zstd blobs, immutable copies and persisted byte deltas. Optional LZ4 and DEFLATE transform providers. | Writable mapping, COW blocks, streaming and semantic deltas, chain compaction, chunk encryption, Merkle integrity and signatures |
+| Storage and transforms | Read-only mapped views, cached lazy access, streamed raw and Zstd blobs, immutable copies and persisted byte deltas with bounded chain compaction. Optional LZ4 and DEFLATE transform providers. | Writable mapping, COW blocks, streaming and semantic deltas, persistent chain catalogs, chunk encryption, Merkle integrity and signatures |
 | Tools and verification | JSON analysis, bounded sequence repacking, UINT optimization, source packaging and executable independent fixtures | General conversion and optimization, storage fault injection, independent evidence for uncovered layouts and complete profile results |
 
 See the [implementation status](docs/IMPLEMENTATION-STATUS.md) for current verified behavior and specific release blockers.
