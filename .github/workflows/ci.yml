@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: 628586143bc171e49d2576139371ebceb046dd33581845b5acc257a647b1d5c6
+          ref: 67ed04cb916e521084181d0b141a50118a2a558c3485d05d3a657d368232b47f
           path: independent-conformance
           persist-credentials: false
       - name: Install independent test providers
@@ -107,16 +107,23 @@ jobs:
         env:
           PROVIDERS: ${{ matrix.providers }}
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = 628586143bc171e49d2576139371ebceb046dd33581845b5acc257a647b1d5c6
+          test "$(git -C independent-conformance rev-parse HEAD)" = 67ed04cb916e521084181d0b141a50118a2a558c3485d05d3a657d368232b47f
           flags=()
+          providers=()
           if [ "$PROVIDERS" = enabled ]; then
-            make all DDM_WITH_ZSTD=1 DDM_WITH_OPENSSL=1 DDM_WITH_LZ4=1 DDM_WITH_DEFLATE=1
+            providers=(-DDDM_WITH_ZSTD=ON -DDDM_WITH_OPENSSL=ON -DDDM_WITH_LZ4=ON -DDDM_WITH_DEFLATE=ON)
             flags+=(--openssl --zstd --lz4 --deflate)
-          else
-            make all
           fi
+          cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release -DDDM_BUILD_TESTS=OFF "${providers[@]}"
+          cmake --build build-core --parallel 4
+          cmake --install build-core --prefix "$RUNNER_TEMP/conformance-install"
+          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
+          cmake --build build-adapter --parallel 2
           python3 independent-conformance/tools/run_vectors.py "${flags[@]}" \
-            --cli ./ddm-inspect --implementation-revision "$GITHUB_SHA" --report conformance-results.json
+            --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
+            --adapter build-adapter/ddm-conformance-adapter \
+            --implementation-revision "$GITHUB_SHA" --report conformance-results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
