@@ -23,6 +23,7 @@ namespace ddm {
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
 // Verify the base and reconstructed target against the persisted delta.
+// Stream unchanged ranges through a fixed-size buffer into a staged file.
 [[nodiscard]] std::optional<DocumentError> apply_delta_file(
     const std::filesystem::path& base, const std::filesystem::path& delta,
     const std::filesystem::path& target,

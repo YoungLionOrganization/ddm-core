@@ -2,6 +2,7 @@
 
 #include "ddm/storage.hpp"
 #include "ddm/blocks.hpp"
+#include "ddm/revisions.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -126,6 +127,62 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
 
 namespace {
 
+std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesystem::path& target,
+                                         bool replace) {
+#ifdef _WIN32
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    if (!MoveFileExW(temp.path.c_str(), target.c_str(), flags)) {
+        const auto failure = GetLastError();
+        if (!replace && (failure == ERROR_FILE_EXISTS || failure == ERROR_ALREADY_EXISTS)) {
+            return DocumentError{DocumentErrorCode::destination_exists, 0, std::nullopt};
+        }
+        return io_error();
+    }
+    temp.path.clear();
+    return std::nullopt;
+#else
+    if (!replace) {
+        if (::link(temp.path.c_str(), target.c_str()) != 0) {
+            if (errno == EEXIST) {
+                return DocumentError{DocumentErrorCode::destination_exists, 0, std::nullopt};
+            }
+            return io_error();
+        }
+        // Remove the staging name before syncing a durable directory.
+        // If unlink fails the scope guard will make a second cleanup attempt.
+        if (::unlink(temp.path.c_str()) == 0) {
+            temp.path.clear();
+        }
+    } else {
+        if (std::rename(temp.path.c_str(), target.c_str()) != 0) {
+            return io_error();
+        }
+        temp.path.clear();
+    }
+    return std::nullopt;
+#endif
+}
+
+bool flush_staged(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const bool flushed = FlushFileBuffers(file) != 0;
+    const bool closed = CloseHandle(file) != 0;
+#else
+    const auto file = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (file < 0) {
+        return false;
+    }
+    const bool flushed = sync_file(file);
+    const bool closed = close(file) == 0;
+#endif
+    return flushed && closed;
+}
+
 enum class PayloadKind { document, content_block };
 
 std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
@@ -161,41 +218,15 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
             return error;
         }
     }
-#ifdef _WIN32
-    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-    if (!MoveFileExW(temp.path.c_str(), target.c_str(), flags)) {
-        const auto failure = GetLastError();
-        if (!replace && (failure == ERROR_FILE_EXISTS || failure == ERROR_ALREADY_EXISTS)) {
-            return DocumentError{DocumentErrorCode::destination_exists, 0, std::nullopt};
-        }
-        return io_error();
+    if (const auto error = move_staged(temp, target, replace)) {
+        return error;
     }
-    temp.path.clear();
-    return std::nullopt;
-#else
-    if (!replace) {
-        if (::link(temp.path.c_str(), target.c_str()) != 0) {
-            if (errno == EEXIST) {
-                return DocumentError{DocumentErrorCode::destination_exists, 0, std::nullopt};
-            }
-            return io_error();
-        }
-        // Remove the staging name before syncing a durable directory.
-        // If unlink fails the scope guard will make a second cleanup attempt.
-        if (::unlink(temp.path.c_str()) == 0) {
-            temp.path.clear();
-        }
-    } else {
-        if (std::rename(temp.path.c_str(), target.c_str()) != 0) {
-            return io_error();
-        }
-        temp.path.clear();
-    }
+#ifndef _WIN32
     if (durable && !sync_file(directory_handle.fd)) {
         return DocumentError{DocumentErrorCode::durability_uncertain, 0, std::nullopt};
     }
-    return std::nullopt;
 #endif
+    return std::nullopt;
 }
 
 }  // namespace
@@ -340,6 +371,136 @@ std::optional<DocumentError> apply_delta_document(
         return *error;
     }
     return publish_snapshot(target, std::get<std::vector<std::byte>>(reconstructed), limits);
+}
+
+std::optional<DocumentError> apply_delta_file(
+    const std::filesystem::path& base, const std::filesystem::path& delta,
+    const std::filesystem::path& target, std::size_t max_file_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
+    std::error_code status;
+    if (target.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
+        !std::filesystem::is_regular_file(delta, status)) {
+        return io_error();
+    }
+    limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
+    std::ifstream input(base, std::ios::binary | std::ios::ate);
+    const auto end = input.tellg();
+    if (end < 0) {
+        return io_error();
+    }
+    const auto base_size = static_cast<std::uint64_t>(end);
+    if (base_size > limits.max_file_bytes) {
+        return failure(Code::resource_limit);
+    }
+    const auto opened = DocumentReader::open_file(delta, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& patch = std::get<DocumentReader>(opened);
+    const auto info = patch.delta_info();
+    if (!info || info->base_bytes != base_size) {
+        return failure(Code::invalid_structure);
+    }
+    if (info->target_bytes > limits.max_file_bytes) {
+        return failure(Code::resource_limit);
+    }
+    const auto verify_digest = [&](std::istream& stream, std::uint64_t length,
+                                   const Sha256Digest& expected) -> std::optional<DocumentError> {
+        const auto value = sha256_stream(stream, length);
+        if (const auto* problem = std::get_if<TransformError>(&value)) {
+            return failure(*problem == TransformError::provider_unavailable ? Code::provider_unavailable
+                                                                              : Code::io_error);
+        }
+        if (std::get<Sha256Digest>(value) != expected) {
+            return failure(Code::integrity_failure);
+        }
+        return std::nullopt;
+    };
+    if (!input.seekg(0)) {
+        return io_error();
+    }
+    if (const auto error = verify_digest(input, base_size, info->base_digest)) {
+        return error;
+    }
+    const auto validate_file = [&](const std::filesystem::path& path) -> std::optional<DocumentError> {
+        const auto document = DocumentReader::open_file(path, limits);
+        if (const auto* error = std::get_if<DocumentError>(&document)) {
+            return *error;
+        }
+        return std::get<DocumentReader>(document).validate_all();
+    };
+    if (const auto error = validate_file(base)) {
+        return error;
+    }
+    if (!input.seekg(0)) {
+        return io_error();
+    }
+
+    const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+    TemporaryFile temp;
+    if (const auto error = write_temp(directory, {}, temp)) {
+        return error;
+    }
+    std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        return io_error();
+    }
+    std::array<char, 64 * 1024> buffer;
+    auto cursor = std::uint64_t{0};
+    const auto copy_to = [&](std::uint64_t destination) {
+        while (cursor < destination) {
+            const auto count = static_cast<std::streamsize>(
+                std::min<std::uint64_t>(destination - cursor, buffer.size()));
+            if (!input.read(buffer.data(), count) || !output.write(buffer.data(), count)) {
+                return false;
+            }
+            cursor += static_cast<std::uint64_t>(count);
+        }
+        return true;
+    };
+    for (std::uint64_t index = 0; index < patch.info().entry_count; ++index) {
+        const auto result = patch.delta_edit(index);
+        if (const auto* error = std::get_if<DocumentError>(&result)) {
+            return *error;
+        }
+        const auto& edit = std::get<std::optional<StoredDeltaEdit>>(result).value();
+        if (!copy_to(edit.offset)) {
+            return io_error(cursor);
+        }
+        cursor += edit.remove_bytes; // The delta reader validates base-coordinate extents.
+        if (!input.seekg(static_cast<std::streamoff>(cursor))) {
+            return io_error(cursor);
+        }
+        if (edit.inserted.size() > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+            return failure(Code::resource_limit);
+        }
+        if (!edit.inserted.empty() && !output.write(reinterpret_cast<const char*>(edit.inserted.data()),
+                                                    static_cast<std::streamsize>(edit.inserted.size()))) {
+            return io_error(cursor);
+        }
+    }
+    if (!copy_to(base_size)) {
+        return io_error(cursor);
+    }
+    output.close();
+    if (!output || !flush_staged(temp.path)) {
+        return io_error();
+    }
+    {
+        std::ifstream staged(temp.path, std::ios::binary | std::ios::ate);
+        const auto size = staged.tellg();
+        if (size < 0 || static_cast<std::uint64_t>(size) != info->target_bytes || !staged.seekg(0)) {
+            return failure(Code::integrity_failure);
+        }
+        if (const auto error = verify_digest(staged, info->target_bytes, info->target_digest)) {
+            return error;
+        }
+    }
+    if (const auto error = validate_file(temp.path)) {
+        return error;
+    }
+    return move_staged(temp, target, false);
 }
 
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,

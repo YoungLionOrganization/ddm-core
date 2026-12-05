@@ -177,26 +177,6 @@ std::optional<DocumentError> create_delta_file(const std::filesystem::path& base
     return publish_snapshot(target, std::get<Bytes>(encoded), limits);
 }
 
-std::optional<DocumentError> apply_delta_file(const std::filesystem::path& base,
-                                              const std::filesystem::path& delta,
-                                              const std::filesystem::path& target,
-                                              std::size_t max_file_bytes, ReadLimits limits) {
-    const auto base_file = read_bytes(base, max_file_bytes);
-    if (const auto* error = std::get_if<DocumentError>(&base_file)) {
-        return *error;
-    }
-    const auto delta_file = read_bytes(delta, max_file_bytes);
-    if (const auto* error = std::get_if<DocumentError>(&delta_file)) {
-        return *error;
-    }
-    const auto opened = DocumentReader::open_memory(std::get<Bytes>(delta_file), limits);
-    if (const auto* error = std::get_if<DocumentError>(&opened)) {
-        return *error;
-    }
-    return apply_delta_document(std::get<Bytes>(base_file), std::get<DocumentReader>(opened),
-                                target, max_file_bytes, limits);
-}
-
 std::optional<DocumentError> compact_delta_chain(
     const std::filesystem::path& base, std::span<const std::filesystem::path> deltas,
     const std::filesystem::path& target, std::size_t max_chain_length,
