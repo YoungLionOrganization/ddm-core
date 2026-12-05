@@ -7,6 +7,38 @@ changes and their verification below so this baseline remains reproducible.
 The companion revisions inspected are [ddm-spec `741201b`][spec] and
 [ddm-conformance `e143653`][conformance].
 
+## Since the baseline
+
+The table describes the current release candidate. The detailed tables below
+record the original baseline for comparison.
+
+| Area | Added and exercised | Open work |
+| --- | --- | --- |
+| StandardDDM | 1.1 mixed-root output from independently framed field and list children, nested-only registry declarations, and full validation of unused type descriptors. | List-root registry context, custom types, and independent checks of general writer output. |
+| SchemaDDM | Mode 6 writing preserves omission and explicit NULL in the original presence layout. The C++ test matches the reference bytes with a 1.1 header. CLI vectors assert raw and resolved record values. | Logical schema migration, constraints, general hybrid layouts and independently verified writer output. |
+| PackedDDM | One-pass list materialization for repacking, bounded decode for indexed codecs, and a CLI that explains its machine-width UINT encoding choice. | Signed and wider bit packing, general planner, composed block layouts and independently verified writer output. |
+| ContainerDDM | Ordered directory metadata and bounded stored extent views for known, encrypted and opaque sections. | Public directory editing, stable object identities and relocation, and independent authentication and writer evidence. |
+| ImmutableDDM | Snapshot copying validates the source and publishes a fresh path. The independent corpus checks exact bytes and existing-file rejection. | Content-addressed blocks, copy-on-write manifests, retained roots and garbage collection. |
+| DeltaDDM | CLI generation and application of persisted byte edits. Independent vectors verify reconstruction, corrupted target-digest rejection and behavior when SHA-256 is unavailable. | Semantic operations, streaming apply, delta chain management and compaction. |
+| LazyDDM | Bounded shared caches, LRU and CLOCK policies, prefetch, and concurrent read tests. | Cross-implementation cache and budget evidence, wider access-path caching and streaming cursors. |
+| MappedDDM | Retained byte and fixed scalar views. Mapped and buffered fallback tests cover backing lifetime. | Writable mapping, transactional commit, and an independent lifetime adapter. |
+| BlobDDM | Raw and Zstd streaming writers and independent cross-chunk range tests, including bad CRC and range bounds. | Chunk encryption, mutable ranges, and large-object fault and memory measurements. |
+| Common libraries | Bounded arbitrary-precision integer and exact decimal arithmetic, optional frame-based LZ4 and DEFLATE plus Zstd through a common compression interface, installable CMake package, and a runnable benchmark and fuzz build. | Wider metadata framing, custom registries, an operation-wide resource budget, general encoding composition, Merkle integrity and signatures. |
+
+Local CMake verification exercised 11 test groups with all four optional
+providers enabled and 11 with providers and mmap disabled. A separate project
+configured and linked the installed package. The pinned independent CLI
+corpus has 88 passing scenarios and 13 explicitly untested scenarios.
+Its expectations cover selected reader and storage behavior, including
+negative cases. The CI conformance matrix records both OpenSSL/Zstd settings
+as separate artifacts. [Pinned corpus][current-corpus] · [CI](../.github/workflows/ci.yml)
+
+The public v0.1.0 gate requires reviewed results for all nine profiles. The
+candidate can be packaged while evidence and implementation items remain
+open. See the [release guide](RELEASING.md).
+
+[current-corpus]: https://github.com/YoungLionOrganization/ddm-conformance/tree/8a69c25c254f35af65f8e86090c68ea417053894e5ec5b64cd660b395aa85db8
+
 ## Status definitions
 
 | Status | Meaning |

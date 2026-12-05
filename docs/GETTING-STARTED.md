@@ -65,7 +65,10 @@ the record address by stride. Variable records scan preceding envelopes
 and keep each field inside its owning record.
 
 A ContainerDDM root uses `reader.section(id)` to open a bounded child
-document without loading its payload. The child inherits the original
+document without loading its payload. `reader.sections()` enumerates directory
+metadata in physical order. `reader.section_bytes(id)` returns the stored
+extent, including unknown optional bytes or ciphertext. Use `section(id)`
+for parsed, authenticated access where applicable. The child inherits the original
 source lifetime. It uses its own header widths and registry. Call
 `child.resolve_reference(value)` to open the target section of a
 REFERENCE returned by that child. Calls on a child ordinarily report
