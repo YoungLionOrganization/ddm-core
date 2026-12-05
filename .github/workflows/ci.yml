@@ -95,23 +95,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: 8a69c25c254f35af65f8e86090c68ea417053894e5ec5b64cd660b395aa85db8
+          ref: 628586143bc171e49d2576139371ebceb046dd33581845b5acc257a647b1d5c6
           path: independent-conformance
           persist-credentials: false
       - name: Install independent test providers
         if: matrix.providers == 'enabled'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libzstd-dev libssl-dev
+          sudo apt-get install -y libzstd-dev libssl-dev liblz4-dev zlib1g-dev
       - name: Run independent golden vectors
         env:
           PROVIDERS: ${{ matrix.providers }}
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = 8a69c25c254f35af65f8e86090c68ea417053894e5ec5b64cd660b395aa85db8
+          test "$(git -C independent-conformance rev-parse HEAD)" = 628586143bc171e49d2576139371ebceb046dd33581845b5acc257a647b1d5c6
           flags=()
           if [ "$PROVIDERS" = enabled ]; then
-            make all CPPFLAGS='-DDDM_WITH_ZSTD -DDDM_WITH_OPENSSL' LDLIBS='-lzstd -lcrypto'
-            flags+=(--openssl --zstd)
+            make all DDM_WITH_ZSTD=1 DDM_WITH_OPENSSL=1 DDM_WITH_LZ4=1 DDM_WITH_DEFLATE=1
+            flags+=(--openssl --zstd --lz4 --deflate)
           else
             make all
           fi
