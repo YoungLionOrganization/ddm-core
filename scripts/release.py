@@ -9,6 +9,12 @@ import re
 import subprocess
 
 
+RELEASE_PROFILES = (
+    "StandardDDM", "SchemaDDM", "PackedDDM", "ContainerDDM", "ImmutableDDM",
+    "DeltaDDM", "LazyDDM", "MappedDDM", "BlobDDM",
+)
+
+
 def load_manifest():
     metadata = json.loads(Path("release/release.json").read_text(encoding="utf-8"))
     version = metadata["version"]
@@ -38,7 +44,7 @@ def verify_report(metadata, sha):
     subprocess.run([
         "git", "diff", "--exit-code", report["core_commit"], sha, "--", ".", ":(exclude)release/**",
     ], check=True)
-    for profile in ("StandardDDM", "SchemaDDM", "PackedDDM", "ContainerDDM"):
+    for profile in RELEASE_PROFILES:
         if report["results"].get(profile) != "pass":
             raise SystemExit(f"missing passing conformance result for {profile}")
 

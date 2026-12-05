@@ -3,6 +3,11 @@
 name: Stage GitHub release
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified GitHub release after staging its archives
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency: ddm-core-release
@@ -20,10 +25,15 @@ jobs:
           persist-credentials: false
       - name: Determine publication readiness
         id: readiness
+        env:
+          PUBLISH: ${{ inputs.publish }}
         run: |
           state=$(python3 scripts/release.py readiness)
           echo "state=$state" >> "$GITHUB_OUTPUT"
           if [ "$state" = candidate ]; then
+            if [ "$PUBLISH" = true ]; then
+              python3 scripts/release.py gate
+            fi
             {
               echo "### Source candidate only"
               echo "The release manifest needs a reviewed conformance report."
@@ -71,6 +81,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          main_head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$main_head" != "$GITHUB_SHA" ]; then
+            echo "::error::main advanced during verification. Dispatch a run for the current main commit."
+            exit 1
+          fi
           version=$(jq -r .version release/release.json)
           title=$(jq -r .title release/release.json)
           notes=$(jq -r .notes release/release.json)
@@ -84,3 +99,10 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$tag" dist/release/* --target "$GITHUB_SHA" --title "$title" --notes-file "$notes" --draft "${flags[@]}"
+      - name: Publish the verified draft
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(jq -r .version release/release.json)"
+          gh release edit "$tag" --draft=false
