@@ -70,6 +70,7 @@ int report(const ddm::DocumentError& error) {
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
+              "       ddm-inspect nested-field FILE PARENT_ID ID | element-field FILE INDEX ID\n"
               "       ddm-inspect blob-range FILE OFFSET LENGTH\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
@@ -103,6 +104,33 @@ void print_value(ddm::ValueType type, std::span<const std::byte> bytes) {
                   << std::to_integer<unsigned>(byte);
     }
     std::cout << '\n';
+}
+
+int nested_field(const ddm::DocumentReader& reader, bool list, std::uint64_t parent, std::uint64_t id) {
+    if (reader.root_kind() == ddm::RootKind::mixed) {
+        const auto opened = reader.section(list ? 1 : 0);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) {
+            return report(*error);
+        }
+        return nested_field(std::get<std::optional<ddm::DocumentReader>>(opened).value(), list, parent, id);
+    }
+    const auto root = list ? reader.at(parent) : reader.field(parent);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&root)) {
+        return report(*error);
+    }
+    const auto& value = std::get<std::optional<ddm::FieldValue>>(root);
+    if (value) {
+        const auto result = reader.nested_field(*value, id);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
+            return report(*error);
+        }
+        if (const auto& child = std::get<std::optional<ddm::FieldValue>>(result)) {
+            print_value(child->type, child->bytes);
+            return 0;
+        }
+    }
+    std::cerr << "Missing nested field " << id << '\n';
+    return 3;
 }
 
 void analyze_json(const ddm::DocumentReader& reader, std::string_view profile, std::string_view root) {
@@ -297,13 +325,14 @@ int main(int argc, char** argv) {
     const bool resolved = argc == 6 && command == "record" && std::string_view(argv[5]) == "--resolved";
     const bool record = (argc == 5 && command == "record") || resolved;
     const bool blob_range = argc == 5 && command == "blob-range";
-    if (!validate && !analyze && !field && !element && !record && !blob_range) {
+    const bool nested = argc == 5 && (command == "nested-field" || command == "element-field");
+    if (!validate && !analyze && !field && !element && !record && !blob_range && !nested) {
         return usage();
     }
 
-    const auto id = (field || element || record || blob_range)
+    const auto id = (field || element || record || blob_range || nested)
         ? identifier(argv[3]) : std::optional<std::uint64_t>{0};
-    const auto argument = (record || blob_range) ? identifier(argv[4]) : std::optional<std::uint64_t>{0};
+    const auto argument = (record || blob_range || nested) ? identifier(argv[4]) : std::optional<std::uint64_t>{0};
     if (!id || !argument) {
         return usage();
     }
@@ -348,6 +377,9 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (nested) {
+        return nested_field(reader, command == "element-field", *id, *argument);
+    }
     if (blob_range) {
         if (*argument > std::numeric_limits<std::size_t>::max()) {
             return report(ddm::DocumentError{ddm::DocumentErrorCode::resource_limit, *id, std::nullopt});
