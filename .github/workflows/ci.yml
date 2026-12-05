@@ -84,6 +84,10 @@ jobs:
           ctest --test-dir build --output-on-failure
   conformance:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        providers: [disabled, enabled]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -91,18 +95,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: 9d39565e0727b38d3b7f6ae6767023492d1986e7ad4fc5f01c3ca4994308e37b
+          ref: 8a69c25c254f35af65f8e86090c68ea417053894e5ec5b64cd660b395aa85db8
           path: independent-conformance
           persist-credentials: false
-      - name: Run independent golden vectors
+      - name: Install independent test providers
+        if: matrix.providers == 'enabled'
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = 9d39565e0727b38d3b7f6ae6767023492d1986e7ad4fc5f01c3ca4994308e37b
-          make all
-          python3 independent-conformance/tools/run_vectors.py \
+          sudo apt-get update
+          sudo apt-get install -y libzstd-dev libssl-dev
+      - name: Run independent golden vectors
+        env:
+          PROVIDERS: ${{ matrix.providers }}
+        run: |
+          test "$(git -C independent-conformance rev-parse HEAD)" = 8a69c25c254f35af65f8e86090c68ea417053894e5ec5b64cd660b395aa85db8
+          flags=()
+          if [ "$PROVIDERS" = enabled ]; then
+            make all CPPFLAGS='-DDDM_WITH_ZSTD -DDDM_WITH_OPENSSL' LDLIBS='-lzstd -lcrypto'
+            flags+=(--openssl --zstd)
+          else
+            make all
+          fi
+          python3 independent-conformance/tools/run_vectors.py "${flags[@]}" \
             --cli ./ddm-inspect --implementation-revision "$GITHUB_SHA" --report conformance-results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: ddm-conformance-observations
+          name: ddm-conformance-observations-${{ matrix.providers }}
           path: conformance-results.json
           if-no-files-found: warn
