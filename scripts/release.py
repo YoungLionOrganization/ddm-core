@@ -32,7 +32,18 @@ def verify_report(metadata, sha):
     path = metadata["conformance_report"]
     if not path:
         raise SystemExit("release requires a reviewed conformance report")
-    report = json.loads(Path(path).read_text(encoding="utf-8"))
+    report_path = Path(path)
+    if report_path.is_absolute() or ".." in report_path.parts:
+        raise SystemExit("conformance report path must be relative to the repository")
+    stored = subprocess.run(
+        ["git", "show", f"{sha}:{report_path.as_posix()}"], capture_output=True, text=True, check=False,
+    )
+    if stored.returncode != 0:
+        raise SystemExit("the release commit must contain the reviewed conformance report")
+    try:
+        report = json.loads(stored.stdout)
+    except ValueError as error:
+        raise SystemExit(f"invalid conformance report JSON: {error}") from error
     if report["version"] != metadata["version"]:
         raise SystemExit("conformance report version differs from release version")
     for key in ("core_commit", "spec_commit", "conformance_commit"):
@@ -44,9 +55,9 @@ def verify_report(metadata, sha):
     subprocess.run([
         "git", "diff", "--exit-code", report["core_commit"], sha, "--", ".", ":(exclude)release/**",
     ], check=True)
-    for profile in RELEASE_PROFILES:
-        if report["results"].get(profile) != "pass":
-            raise SystemExit(f"missing passing conformance result for {profile}")
+    missing = [profile for profile in RELEASE_PROFILES if report["results"].get(profile) != "pass"]
+    if missing:
+        raise SystemExit("missing passing conformance results for " + ", ".join(missing))
 
 
 def stage(metadata, sha, output, *, candidate=False):
