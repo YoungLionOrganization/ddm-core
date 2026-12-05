@@ -490,6 +490,32 @@ void test_profile_writers() {
               DocumentErrorCode::resource_limit, "bound generated container");
 }
 
+void test_validation_budgets() {
+    const std::array children{ddm::ContainerSection{1, 1, true, fixture},
+                              ddm::ContainerSection{2, 1, true, fixture}};
+    const auto encoded = std::get<std::vector<B>>(ddm::encode_container(children));
+    ddm::ReadLimits limits;
+    limits.max_validation_bytes = 100;  // Two 42-byte headers and two 8-byte payload totals.
+    limits.max_validation_nodes = 8;    // Two section entries and six fields.
+    const auto exact = std::get<DocumentReader>(DocumentReader::open_memory(encoded, limits));
+    check(!exact.validate_all() && !exact.validate_all(), "validation spends a fresh shared budget each time");
+    --limits.max_validation_bytes;
+    const auto short_budget = std::get<DocumentReader>(DocumentReader::open_memory(encoded, limits));
+    const auto exhausted = short_budget.validate_all();
+    check(exhausted && exhausted->code == DocumentErrorCode::resource_limit && exhausted->field_id == 3 &&
+          exhausted->offset > short_budget.sections()[1].offset, "charge both children against the root byte budget");
+    const auto single = std::get<std::optional<DocumentReader>>(short_budget.section(2));
+    check(single && !single->validate_all(), "validating one child is its own operation");
+    ++limits.max_validation_bytes;
+    --limits.max_validation_nodes;
+    const auto short_nodes = std::get<DocumentReader>(DocumentReader::open_memory(encoded, limits));
+    check(short_nodes.validate_all()->code == DocumentErrorCode::resource_limit,
+          "charge section and field nodes across children");
+    limits.max_file_bytes = encoded.size() - 1;
+    check(std::get<DocumentError>(DocumentReader::open_memory(encoded, limits)).code ==
+              DocumentErrorCode::resource_limit, "bound the file extent when opening");
+}
+
 void test_standard_mixed_writer() {
     constexpr std::array data{B{42}};
     const std::array values{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, data}};
@@ -784,6 +810,7 @@ int main(int argc, char** argv) {
     test_compressed_blob();
     test_profile_writers();
     test_standard_mixed_writer();
+    test_validation_budgets();
     test_schema_writer_layouts();
     test_encrypted_container();
     test_canonical_values();

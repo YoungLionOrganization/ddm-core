@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -48,6 +49,10 @@ struct ReadLimits {
     std::size_t max_value_bytes = 16 * 1024 * 1024;
     std::size_t max_value_depth = 64;
     std::function<std::optional<Aes256Key>(std::uint64_t)> section_key{};
+    std::uint64_t max_file_bytes = std::numeric_limits<std::uint64_t>::max();
+    // Per validate_all() call, shared by all nested documents.
+    std::uint64_t max_validation_bytes = 1024ULL * 1024 * 1024;
+    std::uint64_t max_validation_nodes = 1'000'000;
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
@@ -193,8 +198,12 @@ public:
 
 private:
     struct State;
+    struct ValidationBudget;
+    [[nodiscard]] DocumentResult<std::optional<DocumentReader>>
+    open_section(std::uint64_t id, ValidationBudget* budget) const;
+    [[nodiscard]] std::optional<DocumentError> validate(ValidationBudget& budget) const;
     explicit DocumentReader(std::shared_ptr<const State> state);
-    [[nodiscard]] static DocumentResult<DocumentReader> open(std::shared_ptr<State> state);
+    [[nodiscard]] static DocumentResult<DocumentReader> open(std::shared_ptr<State> state, ValidationBudget* budget = nullptr);
 
     std::shared_ptr<const State> state_;
 };

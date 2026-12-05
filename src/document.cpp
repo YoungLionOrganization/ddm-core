@@ -150,6 +150,26 @@ std::optional<double> FixedSequenceView::float64_at(std::size_t index) const noe
     return read_float<double, std::uint64_t>(type_, width_, payload_, index);
 }
 
+struct DocumentReader::ValidationBudget {
+    std::uint64_t bytes;
+    std::uint64_t nodes;
+
+    static void spend(std::uint64_t& remaining, std::uint64_t amount, std::uint64_t offset) {
+        if (amount > remaining) {
+            fail(Code::resource_limit, offset);
+        }
+        remaining -= amount;
+    }
+
+    void materialize(std::uint64_t amount, std::uint64_t offset) {
+        spend(bytes, amount, offset);
+    }
+
+    void visit(std::uint64_t offset, std::uint64_t count = 1) {
+        spend(nodes, count, offset);
+    }
+};
+
 struct DocumentReader::State {
     explicit State(ReadLimits requested) : limits(requested) {}
 
@@ -481,7 +501,10 @@ struct DocumentReader::State {
     }
 
     void validate_value(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
-                        std::size_t depth, std::uint64_t& nodes) const {
+                        std::size_t depth, std::uint64_t& nodes, ValidationBudget* budget = nullptr) const {
+        if (budget) {
+            budget->visit(offset);
+        }
         if (!supported_type(type)) {
             fail(Code::unsupported_feature, offset);
         }
@@ -495,7 +518,7 @@ struct DocumentReader::State {
                     fail(Code::resource_limit, item.offset);
                 }
                 ++nodes;
-                validate_value(item.type, item.bytes, item.offset, depth + 1, nodes);
+                validate_value(item.type, item.bytes, item.offset, depth + 1, nodes, budget);
                 if ((type == ValueType::set || (type == ValueType::map && item.key % 2 == 0)) &&
                     !identities.insert(scalar_identity(item)).second) {
                     fail(Code::invalid_structure, item.offset);
@@ -554,8 +577,12 @@ struct DocumentReader::State {
         }
     }
 
-    FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
+    FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length,
+                          ValidationBudget* budget = nullptr) const {
         check_value_size(type, offset, length);
+        if (budget) {
+            budget->materialize(length, offset);
+        }
         FieldValue value{static_cast<ValueType>(type), {}};
         if (length > value.bytes.max_size()) {
             fail(Code::resource_limit, offset);
@@ -564,7 +591,7 @@ struct DocumentReader::State {
         read(offset, value.bytes);
         std::uint64_t nodes = 0;
         const auto actual = unwrap_dynamic({0, value.type, offset, value.bytes});
-        validate_value(actual.type, actual.bytes, actual.offset, 0, nodes);
+        validate_value(actual.type, actual.bytes, actual.offset, 0, nodes, budget);
         if (value.type == ValueType::dynamic) {
             value.type = actual.type;
             value.bytes.erase(value.bytes.begin(), value.bytes.begin() +
@@ -812,19 +839,21 @@ struct DocumentReader::State {
         }
     }
 
-    std::optional<FieldValue> scan_runs(std::optional<std::uint64_t> index) const {
+    std::optional<FieldValue> scan_runs(std::optional<std::uint64_t> index,
+                                         ValidationBudget* budget = nullptr) const {
         if (index) {
             const auto next = std::ranges::upper_bound(runs, *index, {}, &Block::first);
             const auto& run = *std::prev(next);
             return read_value(common_type, run.offset, run.stride);
         }
         for (const auto& run : runs) {
-            static_cast<void>(read_value(common_type, run.offset, run.stride));
+            static_cast<void>(read_value(common_type, run.offset, run.stride, budget));
         }
         return std::nullopt;
     }
 
-    std::optional<FieldValue> scan_blocks(std::optional<std::uint64_t> index) const {
+    std::optional<FieldValue> scan_blocks(std::optional<std::uint64_t> index,
+                                         ValidationBudget* budget = nullptr) const {
         if (index) {
             const auto next = std::ranges::upper_bound(blocks, *index, {}, &Block::first);
             const auto& block = *std::prev(next);
@@ -836,7 +865,7 @@ struct DocumentReader::State {
             const auto end = i + 1 == blocks.size() ? field_count : blocks[i + 1].first;
             auto offset = block.offset;
             for (auto ordinal = block.first; ordinal < end; ++ordinal) {
-                static_cast<void>(read_value(common_type, offset, block.stride));
+                static_cast<void>(read_value(common_type, offset, block.stride, budget));
                 offset += block.stride;
             }
         }
@@ -879,7 +908,8 @@ struct DocumentReader::State {
     }
 
     FieldValue read_offset_element(std::uint64_t index,
-                                   std::size_t budget = std::numeric_limits<std::size_t>::max()) const {
+                                   std::size_t budget = std::numeric_limits<std::size_t>::max(),
+                                   ValidationBudget* validation = nullptr) const {
         auto entry = offsets + index * offset_width;
         const auto first = read_uint(entry, offset_width);
         const auto last = read_uint(entry, offset_width);
@@ -890,13 +920,16 @@ struct DocumentReader::State {
                 if (first != last) {
                     fail(Code::invalid_structure, body + first);
                 }
+                if (validation) {
+                    validation->visit(body + first);
+                }
                 return FieldValue{ValueType::null, {}};
             }
         }
         if (last - first > budget) {
             fail(Code::resource_limit, body + first);
         }
-        return read_value(common_type, body + first, last - first);
+        return read_value(common_type, body + first, last - first, validation);
     }
 
     static bool known_profile(std::uint64_t profile) noexcept {
@@ -1005,7 +1038,7 @@ struct DocumentReader::State {
         }
     }
 
-    void read_schema() {
+    void read_schema(ValidationBudget* budget) {
         schema_identity.id = read_uint(body, id_width);
         schema_identity.revision = read_uint(body, length_width);
         const auto count = read_uint(body, length_width);
@@ -1044,7 +1077,7 @@ struct DocumentReader::State {
                 }
                 const auto length = read_uint(body, length_width);
                 check_range(body, length);
-                fallback = read_value(type, body, length);
+                fallback = read_value(type, body, length, budget);
                 body += length;
             }
             schema.push_back(RecordField{id, type, width, flags, std::move(fallback)});
@@ -1061,7 +1094,8 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> read_offset_record(std::uint64_t first, std::uint64_t end,
-                                                  std::optional<std::uint64_t> id) const {
+                                                  std::optional<std::uint64_t> id,
+                                                  ValidationBudget* budget) const {
         if (stride > end - first) {
             fail(Code::truncated_input, first);
         }
@@ -1091,7 +1125,7 @@ struct DocumentReader::State {
                     previous = next;
                 }
                 if (!id || *id == field.id) {
-                    selected = read_value(field.type, offset, length);
+                    selected = read_value(field.type, offset, length, budget);
                 }
             } catch (DocumentError& error) {
                 error.field_id = field.id;
@@ -1121,7 +1155,8 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> read_capacity_record(std::uint64_t first, std::uint64_t end,
-                                                    std::optional<std::uint64_t> id) const {
+                                                    std::optional<std::uint64_t> id,
+                                                  ValidationBudget* budget) const {
         if (stride > end - first) {
             fail(Code::truncated_input, first);
         }
@@ -1154,7 +1189,7 @@ struct DocumentReader::State {
                     overflow_bytes += length;
                 }
                 if (!id || *id == field.id) {
-                    selected = read_value(field.type, payload, length);
+                    selected = read_value(field.type, payload, length, budget);
                 }
                 first += field.width;
             } catch (DocumentError& error) {
@@ -1170,7 +1205,8 @@ struct DocumentReader::State {
 
     std::optional<FieldValue> scan_records(std::optional<std::uint64_t> index,
                                            std::optional<std::uint64_t> id,
-                                           bool resolve_defaults = false) const {
+                                           bool resolve_defaults = false,
+                                           ValidationBudget* budget = nullptr) const {
         if (index && *index >= field_count) {
             return std::nullopt;
         }
@@ -1189,8 +1225,8 @@ struct DocumentReader::State {
                 continue;
             }
             if (mode == 8 || mode == 9) {
-                auto selected = mode == 8 ? read_offset_record(offset, end, id)
-                                          : read_capacity_record(offset, end, id);
+                auto selected = mode == 8 ? read_offset_record(offset, end, id, budget)
+                                          : read_capacity_record(offset, end, id, budget);
                 offset = end;
                 if (index) {
                     return selected;
@@ -1204,6 +1240,9 @@ struct DocumentReader::State {
                 const auto bitmap_size = schema.size() / 8 + (schema.size() % 8 != 0);
                 if (bitmap_size > (end - offset) / 2) {
                     fail(Code::truncated_input, offset);
+                }
+                if (budget) {
+                    budget->materialize(bitmap_size * 2, offset);
                 }
                 presence.resize(bitmap_size);
                 validity.resize(bitmap_size);
@@ -1220,6 +1259,9 @@ struct DocumentReader::State {
                         const bool present = (std::to_integer<unsigned>(presence[i / 8]) & mask) != 0;
                         const bool valid = (std::to_integer<unsigned>(validity[i / 8]) & mask) != 0;
                         if (!present) {
+                            if (budget) {
+                                budget->visit(offset);
+                            }
                             if (valid || (field.flags & 1) == 0) {
                                 fail(Code::invalid_structure, offset);
                             }
@@ -1229,6 +1271,9 @@ struct DocumentReader::State {
                             continue;
                         }
                         if (!valid) {
+                            if (budget) {
+                                budget->visit(offset);
+                            }
                             if ((field.flags & 2) == 0) {
                                 fail(Code::invalid_structure, offset);
                             }
@@ -1249,7 +1294,7 @@ struct DocumentReader::State {
                         fail(Code::truncated_input, offset);
                     }
                     if (!id || *id == field.id) {
-                        selected = read_value(field.type, offset, width);
+                        selected = read_value(field.type, offset, width, budget);
                     }
                     offset += width;
                 } catch (DocumentError& error) {
@@ -1352,13 +1397,17 @@ struct DocumentReader::State {
         return static_cast<std::size_t>(index);
     }
 
-    std::optional<FieldValue> scan_dictionary(std::optional<std::uint64_t> index) const {
+    std::optional<FieldValue> scan_dictionary(std::optional<std::uint64_t> index,
+                                         ValidationBudget* budget = nullptr) const {
         if (index) {
             const auto entry = dictionary[dictionary_index(*index)];
             return read_value(common_type, entry.offset, entry.length);
         }
         for (const auto& entry : dictionary) {
-            static_cast<void>(read_value(common_type, entry.offset, entry.length));
+            static_cast<void>(read_value(common_type, entry.offset, entry.length, budget));
+        }
+        if (budget) {
+            budget->visit(body, field_count);
         }
         for (std::uint64_t i = 0; i < field_count; ++i) {
             static_cast<void>(dictionary_index(i));
@@ -1425,17 +1474,20 @@ struct DocumentReader::State {
         }
     }
 
-    FieldValue read_blob_chunk(const BlobChunk& chunk) const {
+    FieldValue read_blob_chunk(const BlobChunk& chunk, ValidationBudget* budget = nullptr) const {
         if (chunk.logical_length > limits.max_value_bytes) {
             fail(Code::resource_limit, chunk.stored_offset);
         }
         auto stored = read_value(static_cast<unsigned>(ValueType::bytes),
-                                 chunk.stored_offset, chunk.stored_length);
+                                 chunk.stored_offset, chunk.stored_length, budget);
         if (crc32c(stored.bytes) != chunk.checksum) {
             fail(Code::integrity_failure, chunk.stored_offset);
         }
         if (chunk.codec == 0) {
             return stored;
+        }
+        if (budget) {
+            budget->materialize(chunk.logical_length, chunk.stored_offset);
         }
         auto decoded = decompress_zstd(stored.bytes, static_cast<std::size_t>(chunk.logical_length),
                                        limits.max_value_bytes);
@@ -1472,7 +1524,8 @@ struct DocumentReader::State {
         return result;
     }
 
-    std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index) const {
+    std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index,
+                                         ValidationBudget* budget = nullptr) const {
         if (index && *index >= field_count) {
             return std::nullopt;
         }
@@ -1481,36 +1534,44 @@ struct DocumentReader::State {
                 return read_offset_element(*index);
             }
             for (std::uint64_t i = 0; i < field_count; ++i) {
-                static_cast<void>(read_offset_element(i));
+                static_cast<void>(read_offset_element(i, limits.max_value_bytes, budget));
             }
             return std::nullopt;
         }
         if (mode == 3) {
-            return scan_blocks(index);
+            return scan_blocks(index, budget);
         }
         if (mode == 7) {
-            return scan_runs(index);
+            return scan_runs(index, budget);
         }
         if (mode == 8) {
             if (index) {
                 return bit_value(*index);
             }
+            if (budget) {
+                budget->visit(body, field_count);
+            }
             if (limits.max_value_bytes < (bit_width + 7) / 8) {
                 for (std::uint64_t i = 0; i < field_count; ++i) {
-                    static_cast<void>(bit_value(i));
+                    const auto max_bytes = budget ? std::min<std::uint64_t>(budget->bytes, limits.max_value_bytes)
+                                                  : limits.max_value_bytes;
+                    const auto value = bit_value(i, static_cast<std::size_t>(max_bytes));
+                    if (budget) {
+                        budget->materialize(value.bytes.size(), body + i * bit_width / 8);
+                    }
                 }
             }
             return std::nullopt;
         }
         if (mode == 9) {
-            return scan_dictionary(index);
+            return scan_dictionary(index, budget);
         }
         if (mode == 10) {
             if (index) {
                 return read_blob_chunk(chunks[static_cast<std::size_t>(*index)]);
             }
             for (const auto& chunk : chunks) {
-                static_cast<void>(read_blob_chunk(chunk));
+                static_cast<void>(read_blob_chunk(chunk, budget));
             }
             return std::nullopt;
         }
@@ -1521,7 +1582,7 @@ struct DocumentReader::State {
 
         std::optional<FieldValue> selected;
         visit_sized_list(index, [&](auto type, auto offset, auto length) {
-            auto value = read_value(type, offset, length);
+            auto value = read_value(type, offset, length, budget);
             if (index) {
                 selected = std::move(value);
             }
@@ -1651,8 +1712,11 @@ struct DocumentReader::State {
 
 DocumentReader::DocumentReader(std::shared_ptr<const State> state) : state_(std::move(state)) {}
 
-DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state) {
+DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state, ValidationBudget* budget) {
     try {
+        if (state->size > state->limits.max_file_bytes) {
+            fail(Code::resource_limit, 0);
+        }
         std::array<Byte, 16> prefix{};
         state->read(0, prefix);
         constexpr std::array magic{Byte{0x44}, Byte{0x44}, Byte{0x4d}, Byte{0}};
@@ -1698,6 +1762,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             fail(Code::resource_limit, 14);
         }
         state->check_range(0, header);
+        if (budget) {
+            budget->materialize(header, 0);
+        }
         std::vector<Byte> registry(header - prefix.size());
         state->read(prefix.size(), registry);
         BinaryReader cursor(registry);
@@ -1824,7 +1891,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->read_delta();
         }
         if (state->record_mode()) {
-            state->read_schema();
+            state->read_schema(budget);
         }
         return DocumentReader(std::move(state));
     } catch (const DocumentError& error) {
@@ -1880,6 +1947,10 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
         static_cast<std::uint64_t>(size.QuadPart) <= std::numeric_limits<std::ptrdiff_t>::max()) {
         length = static_cast<std::size_t>(size.QuadPart);
     }
+    if (length > limits.max_file_bytes) {
+        CloseHandle(file);
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
     const auto mapping = length != 0 ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
     CloseHandle(file);
     if (mapping != nullptr) {
@@ -1900,6 +1971,10 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
     if (fstat(file, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0 &&
         static_cast<std::uintmax_t>(status.st_size) <= std::numeric_limits<std::ptrdiff_t>::max()) {
         length = static_cast<std::size_t>(status.st_size);
+    }
+    if (length > limits.max_file_bytes) {
+        close(file);
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
     }
     auto* view = length != 0 ? mmap(nullptr, length, PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
     close(file);
@@ -1956,6 +2031,11 @@ DocumentResult<std::optional<ByteView>> DocumentReader::section_bytes(std::uint6
 }
 
 DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
+    return open_section(id, nullptr);
+}
+
+DocumentResult<std::optional<DocumentReader>>
+DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
     using Result = DocumentResult<std::optional<DocumentReader>>;
     if (state_->root != RootKind::sections && state_->root != RootKind::mixed) {
         return DocumentError{Code::invalid_structure, 13, std::nullopt};
@@ -1979,6 +2059,11 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
     child->size = item->length;
     if (item->encrypted) {
         try {
+            if (budget) {
+                const auto ciphertext = item->length - detail::encrypted_section_overhead;
+                budget->materialize(ciphertext, item->offset);
+                budget->materialize(ciphertext, item->offset);
+            }
             child->authenticated_bytes = state_->decrypt_section(*item);
             child->memory = child->authenticated_bytes;
             child->size = child->authenticated_bytes.size();
@@ -1986,7 +2071,7 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
             return error;
         }
     }
-    auto opened = open(std::move(child));
+    auto opened = open(std::move(child), budget);
     if (auto* error = std::get_if<DocumentError>(&opened)) {
         error->offset = item->encrypted ? item->offset : item->offset + error->offset;
         return *error;
@@ -2321,29 +2406,39 @@ DocumentResult<std::optional<StoredDeltaEdit>> DocumentReader::delta_edit(std::u
 }
 
 std::optional<DocumentError> DocumentReader::validate_all() const {
+    ValidationBudget budget{state_->limits.max_validation_bytes, state_->limits.max_validation_nodes};
+    return validate(budget);
+}
+
+std::optional<DocumentError> DocumentReader::validate(ValidationBudget& budget) const {
     try {
         if (state_->profile == Profile::delta) {
-            return std::nullopt;  // The entire edit stream is checked on opening.
+            // The edit extents were checked at open. Counting them needs no payload reads.
+            budget.visit(state_->body, state_->edits.size());
+            return std::nullopt;
         }
         if (state_->root == RootKind::sections || state_->root == RootKind::mixed) {
             for (const auto& entry : state_->sections) {
-                auto result = section(entry.id);
+                budget.visit(entry.offset);
+                auto result = open_section(entry.id, &budget);
                 if (const auto* error = std::get_if<DocumentError>(&result)) {
                     return *error;
                 }
                 if (const auto& child = std::get<std::optional<DocumentReader>>(result)) {
-                    if (auto error = child->validate_all()) {
+                    if (auto error = child->validate(budget)) {
                         error->offset = entry.encrypted ? entry.offset : entry.offset + error->offset;
                         return error;
                     }
                 }
             }
         } else if (state_->record_mode()) {
-            static_cast<void>(state_->scan_records(std::nullopt, std::nullopt));
+            static_cast<void>(state_->scan_records(std::nullopt, std::nullopt, false, &budget));
         } else if (state_->root == RootKind::list) {
-            static_cast<void>(state_->scan_list(std::nullopt));
+            static_cast<void>(state_->scan_list(std::nullopt, &budget));
         } else {
-            static_cast<void>(state_->scan(std::nullopt));
+            static_cast<void>(state_->scan(std::nullopt, [&](auto type, auto offset, auto length) {
+                return state_->read_value(type, offset, length, &budget);
+            }));
         }
         return state_->descriptor_error;
     } catch (const DocumentError& error) {

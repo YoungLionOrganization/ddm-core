@@ -42,6 +42,14 @@ int main() {
 `open_memory` borrows a buffer. Keep it alive and unchanged while copies of the reader exist. `open_file` opens its own stream and requires stable file contents. Returned fields own their payloads. Integer payloads are little-endian and arbitrary-width. Use the logical type to distinguish signed two's complement, unsigned magnitude and raw bytes.
 
 A lookup scans earlier entry framing and skips those payloads. A successful lookup can precede a malformed later entry. Use `validate_all()` for exact file consumption and validation of every field. Its empty optional means success. `ReadLimits` sets header, field-count and per-value limits. Its defaults are 64 KiB, 100,000 fields and 16 MiB respectively.
+Set `max_file_bytes` to cap the stored file extent. Each `validate_all()`
+call shares `max_validation_bytes` (1 GiB by default) and
+`max_validation_nodes` (one million) across its descendants. The byte
+budget charges materialized payloads, child headers, presence bitmaps
+and additional authenticated or decompressed buffers. The node budget
+counts values, nested values and directory entries visited by validation.
+Raise these limits when validating large trusted inputs. Selected reads
+keep their per-value limits and do not consume a previous validation's budget.
 
 ## CLI exit codes
 
