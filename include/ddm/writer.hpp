@@ -140,6 +140,13 @@ enum class SequenceLayout {
     std::span<const RecordValueInput> values, MetadataWidths widths,
     std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+// Write a StandardDDM or PackedDDM list whose nested RECORD fields use a
+// single required, document-local registry descriptor.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_registered_sequence(
+    Profile profile, SequenceLayout layout, ValueType element_type,
+    std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
+    MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024);
+
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_record_sequence(
     Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields,
     std::span<const RecordInput> records, SchemaLayout layout, MetadataWidths widths,

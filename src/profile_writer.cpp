@@ -6,6 +6,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/transform.hpp"
 #include "section_transform.hpp"
+#include "list_registry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -406,9 +407,12 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
     return encode_record_sequence(Profile::schema, schema, fields, records, layout, widths, max_output_bytes);
 }
 
-DocumentResult<std::vector<std::byte>> encode_sequence(
+namespace {
+
+DocumentResult<std::vector<std::byte>> encode_sequence_body(
     Profile profile, SequenceLayout layout, ValueType element_type,
-    std::span<const RecordValueInput> values, MetadataWidths widths, std::size_t max_output_bytes) {
+    std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
+    MetadataWidths widths, std::size_t max_output_bytes) {
     try {
         ProfileOutput output(max_output_bytes);
         const bool heterogeneous = layout == SequenceLayout::heterogeneous;
@@ -425,6 +429,23 @@ DocumentResult<std::vector<std::byte>> encode_sequence(
             return offsets && element_type != ValueType::null && value.type == ValueType::null;
         };
         output.bootstrap(profile, RootKind::list, widths);
+        if (!registry.empty()) {
+            output.number(2, detail::list_registry_feature);
+            output.number(1, 1);
+            const auto extent = output.position();
+            output.number(4, 0);
+            const auto start = output.position();
+            output.number(1, detail::list_registry_version);
+            output.number(widths.length, registry.size());
+            for (const auto& entry : registry) {
+                output.number(widths.id, entry.id);
+                output.number(widths.type, static_cast<unsigned>(entry.type));
+                output.number(widths.length, entry.name.size());
+                output.append(std::as_bytes(std::span{entry.name}));
+            }
+            output.patch_number(extent, 4, output.position() - start);
+            output.patch_number(14, 2, output.position());
+        }
         output.number(1, static_cast<unsigned>(layout));
         output.number(widths.length, values.size());
         if (!heterogeneous) {
@@ -547,6 +568,24 @@ DocumentResult<std::vector<std::byte>> encode_sequence(
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> encode_sequence(
+    Profile profile, SequenceLayout layout, ValueType element_type,
+    std::span<const RecordValueInput> values, MetadataWidths widths, std::size_t max_output_bytes) {
+    return encode_sequence_body(profile, layout, element_type, values, {}, widths, max_output_bytes);
+}
+
+DocumentResult<std::vector<std::byte>> encode_registered_sequence(
+    Profile profile, SequenceLayout layout, ValueType element_type,
+    std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
+    MetadataWidths widths, std::size_t max_output_bytes) {
+    if (registry.empty()) {
+        return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+    }
+    return encode_sequence_body(profile, layout, element_type, values, registry, widths, max_output_bytes);
 }
 
 DocumentResult<std::vector<std::byte>> encode_delta_document(

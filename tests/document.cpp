@@ -773,6 +773,42 @@ void test_schema_capacity() {
           failure->offset == 30, "detect nonzero slot padding");
 }
 
+void test_registered_sequence() {
+    constexpr auto golden = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
+        0, 1, 0, 1, 6, 0, 0, 0, 1, 1, 7, 3, 1, 'n',
+        1, 1, 0x10, 4, 1, 7, 1, 42,
+    });
+    constexpr std::array record{B{1}, B{7}, B{1}, B{42}};
+    const std::array items{ddm::RecordValueInput{ddm::ValueType::record, record}};
+    const std::array registry{ddm::FieldDefinition{7, "n", ddm::ValueType::unsigned_integer}};
+    const auto encoded = std::get<std::vector<B>>(ddm::encode_registered_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::record,
+        items, registry, {1, 1, 1, 1, 1}));
+    check(std::ranges::equal(encoded, std::as_bytes(std::span{golden})), "match list registry wire bytes");
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    check(!reader.validate_all() && reader.features()[0].required && reader.field_definition(7)->name == "n",
+          "open the required list registry in its owning document");
+    const auto outer = std::get<std::optional<ddm::FieldValue>>(reader.at(0));
+    const auto nested = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(*outer, 7));
+    check(nested && nested->bytes == std::vector{B{42}}, "infer a nested field type from list context");
+
+    auto invalid = encoded;
+    invalid[24] = B{2};
+    check(std::get<DocumentError>(DocumentReader::open_memory(invalid)).code ==
+              DocumentErrorCode::unsupported_feature, "reject unknown registry descriptor version");
+    invalid[24] = B{1};
+    invalid[19] = B{0};
+    const auto opaque = std::get<DocumentReader>(DocumentReader::open_memory(invalid));
+    check(!opaque.features()[0].required && opaque.field_registry().empty() &&
+          opaque.validate_all()->code == DocumentErrorCode::invalid_structure,
+          "retain the optional envelope without resolving declarations");
+    invalid[19] = B{1};
+    invalid[25] = B{2};
+    check(std::get<DocumentError>(DocumentReader::open_memory(invalid)).code ==
+              DocumentErrorCode::truncated_input, "keep declarations within the feature extent");
+}
+
 void test_registry_only_definitions() {
     const std::array registry{ddm::FieldDefinition{1, "r", ddm::ValueType::record},
                               ddm::FieldDefinition{2, "n", ddm::ValueType::unsigned_integer},
@@ -829,6 +865,7 @@ int main(int argc, char** argv) {
     test_general_sequence_writer();
     test_schema_capacity();
     test_registry_only_definitions();
+    test_registered_sequence();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

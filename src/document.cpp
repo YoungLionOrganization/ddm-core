@@ -4,6 +4,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/transform.hpp"
 #include "section_transform.hpp"
+#include "list_registry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1771,13 +1772,40 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         registry.resize(header - prefix.size());
         state->read(prefix.size(), registry);
         BinaryReader cursor(registry);
-        const auto next = [&](std::size_t width) {
-            const auto start = prefix.size() + cursor.position();
+        const auto number = [](BinaryReader& source, std::uint64_t base, std::size_t width) {
+            const auto start = base + source.position();
             std::uint64_t value = 0;
-            if (cursor.read_uint_le(width, value) != BinaryError::none) {
+            if (source.read_uint_le(width, value) != BinaryError::none) {
                 fail(Code::truncated_input, start);
             }
             return value;
+        };
+        const auto next = [&](std::size_t width) { return number(cursor, prefix.size(), width); };
+        const auto declarations = [&](BinaryReader& source, std::uint64_t base, std::uint64_t entries) {
+            if (entries > state->limits.max_fields) {
+                fail(Code::resource_limit, base);
+            }
+            for (std::uint64_t i = 0; i < entries; ++i) {
+                const auto entry = base + source.position();
+                const auto id = number(source, base, state->id_width);
+                const auto type_offset = base + source.position();
+                const auto type = number(source, base, state->type_width);
+                state->observe_descriptor(type, type_offset, id);
+                const auto name_length = number(source, base, state->length_width);
+                const auto name_offset = base + source.position();
+                std::span<const Byte> name;
+                if (name_length > std::numeric_limits<std::size_t>::max() ||
+                    source.read_bytes(static_cast<std::size_t>(name_length), name) != BinaryError::none) {
+                    fail(Code::truncated_input, name_offset);
+                }
+                validate_utf8(name, name_offset);
+                if (!state->field_index.emplace(id, state->definitions.size()).second) {
+                    fail(Code::invalid_structure, entry);
+                }
+                state->definitions.push_back({id, type, {
+                    reinterpret_cast<const char*>(name.data()), name.size(),
+                }});
+            }
         };
         const auto entries = next(state->length_width);
         if (entries > state->limits.max_fields) {
@@ -1786,27 +1814,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->root != RootKind::fields && entries != 0) {
             fail(Code::invalid_structure, prefix.size());
         }
-        for (std::uint64_t i = 0; i < entries; ++i) {
-            const auto entry = prefix.size() + cursor.position();
-            const auto id = next(state->id_width);
-            const auto type_offset = prefix.size() + cursor.position();
-            const auto type = next(state->type_width);
-            state->observe_descriptor(type, type_offset, id);
-            const auto name_length = next(state->length_width);
-            const auto name_offset = prefix.size() + cursor.position();
-            std::span<const Byte> name;
-            if (name_length > registry.size() - cursor.position() ||
-                cursor.read_bytes(static_cast<std::size_t>(name_length), name) != BinaryError::none) {
-                fail(Code::truncated_input, name_offset);
-            }
-            validate_utf8(name, name_offset);
-            if (!state->field_index.emplace(id, state->definitions.size()).second) {
-                fail(Code::invalid_structure, entry);
-            }
-            state->definitions.push_back({id, type, {
-                reinterpret_cast<const char*>(name.data()), name.size(),
-            }});
-        }
+        declarations(cursor, prefix.size(), entries);
         if (state->version.minor == 1) {
             std::unordered_set<std::uint64_t> ids;
             while (cursor.position() < registry.size()) {
@@ -1823,11 +1831,28 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 if (id == 0 || !ids.insert(id).second) {
                     fail(Code::invalid_structure, start);
                 }
-                if (flags != 0) {
+                if (flags == 1 && id == detail::list_registry_feature) {
+                    if (state->root != RootKind::list ||
+                        (state->profile != Profile::standard && state->profile != Profile::packed)) {
+                        fail(Code::invalid_structure, start);
+                    }
+                    BinaryReader descriptor(payload);
+                    if (number(descriptor, payload_offset, 1) != detail::list_registry_version) {
+                        fail(Code::unsupported_feature, payload_offset);
+                    }
+                    const auto count = number(descriptor, payload_offset, state->length_width);
+                    if (count == 0) {
+                        fail(Code::invalid_structure, payload_offset + 1);
+                    }
+                    declarations(descriptor, payload_offset, count);
+                    if (descriptor.position() != payload.size()) {
+                        fail(Code::invalid_structure, payload_offset + descriptor.position());
+                    }
+                } else if (flags != 0) {
                     fail(Code::unsupported_feature, start);
                 }
                 state->features.push_back(FeatureEnvelope{
-                    static_cast<std::uint16_t>(id), false, {payload.begin(), payload.end()}});
+                    static_cast<std::uint16_t>(id), flags == 1, {payload.begin(), payload.end()}});
             }
         }
         if (prefix.size() + cursor.position() != header) {

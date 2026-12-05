@@ -31,7 +31,7 @@ test: test-transforms test-lazy test-view test-integer test-decimal test-blob-st
 .PHONY: all
 all: ddm-inspect
 
-ddm-inspect: tools/ddm-inspect.cpp src/revisions.cpp src/binary.cpp src/document.cpp src/transform.cpp src/storage.cpp src/profile_writer.cpp src/writer.cpp include/ddm/writer.hpp include/ddm/storage.hpp include/ddm/binary.hpp include/ddm/document.hpp include/ddm/revisions.hpp
+ddm-inspect: tools/ddm-inspect.cpp src/revisions.cpp src/binary.cpp src/document.cpp src/transform.cpp src/storage.cpp src/profile_writer.cpp src/writer.cpp include/ddm/writer.hpp include/ddm/storage.hpp include/ddm/binary.hpp include/ddm/document.hpp include/ddm/revisions.hpp src/list_registry.hpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude tools/ddm-inspect.cpp src/revisions.cpp src/binary.cpp src/document.cpp src/transform.cpp src/storage.cpp src/profile_writer.cpp src/writer.cpp $(LDFLAGS) $(LDLIBS) -o $@
 
 .PHONY: test-inspect
