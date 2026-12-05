@@ -856,6 +856,36 @@ void test_schema_capacity() {
           failure->offset == 30, "detect nonzero slot padding");
 }
 
+void test_standard_mutation() {
+    constexpr std::array value{B{21}};
+    const std::array edits{ddm::FieldMutation{1, std::nullopt},
+                           ddm::FieldMutation{2, std::span<const B>(value)}};
+    const auto changed = std::get<std::vector<B>>(ddm::mutate_standard_fields(fixture, edits));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(changed));
+    check(reader.version() == ddm::FormatVersion{1, 0} && reader.info().entry_count == 2 &&
+          reader.field_definition(1) && !reader.validate_all(), "preserve legacy framing and removed declarations");
+    check(!std::get<std::optional<ddm::FieldValue>>(reader.field(1)) &&
+          std::get<std::optional<ddm::FieldValue>>(reader.field(2))->bytes == std::vector{B{21}},
+          "apply a batch without removing registry metadata");
+    const auto restore = std::get<std::vector<B>>(ddm::mutate_standard_fields(
+        changed, std::array{ddm::FieldMutation{1, std::span<const B>(fixture).subspan(47, 3)}}));
+    const auto restored = std::get<DocumentReader>(DocumentReader::open_memory(restore));
+    check(restored.info().entry_count == 3 && !restored.validate_all(), "insert a declared absent field");
+    check(std::get<DocumentError>(ddm::mutate_standard_fields(
+          fixture, std::array{ddm::FieldMutation{100, std::span<const B>(value)}})).code ==
+          DocumentErrorCode::invalid_structure, "refuse an undeclared mutation");
+
+    const std::array feature{ddm::FeatureEnvelope{513, false, {B{0xaa}, B{0xbb}}}};
+    const std::array fields{ddm::StandardField{1, "name", ddm::ValueType::string, value}};
+    const auto extended = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1(fields, feature));
+    const auto empty = std::get<std::vector<B>>(ddm::mutate_standard_fields(
+        extended, std::array{ddm::FieldMutation{1, std::span<const B>{}}}));
+    const auto updated = std::get<DocumentReader>(DocumentReader::open_memory(empty));
+    check(updated.features()[0].payload == feature[0].payload &&
+          std::get<std::optional<ddm::FieldValue>>(updated.field(1))->bytes.empty(),
+          "preserve opaque envelopes and distinguish empty payload from absence");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -949,6 +979,7 @@ int main(int argc, char** argv) {
     test_schema_capacity();
     test_registry_only_definitions();
     test_registered_sequence();
+    test_standard_mutation();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

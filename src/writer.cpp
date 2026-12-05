@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <unordered_map>
 
 namespace ddm {
 namespace {
@@ -162,6 +163,77 @@ DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(
     MetadataWidths widths, std::span<const FeatureEnvelope> features,
     std::size_t max_output_bytes) {
     return encode_fields(registry, values, features, 1, max_output_bytes, widths);
+}
+
+DocumentResult<std::vector<std::byte>> mutate_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldMutation> changes,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    if (changes.size() > limits.max_fields) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(source, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& reader = std::get<DocumentReader>(opened);
+    if (reader.profile() != Profile::standard || reader.root_kind() != RootKind::fields) {
+        return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+    }
+    if (const auto error = reader.validate_all()) {
+        return *error;
+    }
+    std::unordered_map<std::uint64_t, const FieldMutation*> pending;
+    for (const auto& change : changes) {
+        if (!reader.field_definition(change.id) || !pending.emplace(change.id, &change).second) {
+            return DocumentError{Code::invalid_structure, 0, change.id};
+        }
+        if (change.replacement && change.replacement->size() > limits.max_value_bytes) {
+            return DocumentError{Code::resource_limit, 0, change.id};
+        }
+    }
+
+    const auto info = reader.info();
+    BinaryReader body(source.subspan(static_cast<std::size_t>(info.header_bytes)));
+    std::uint64_t count = 0;
+    if (body.read_uint_le(info.length_width, count) != BinaryError::none) {
+        return DocumentError{Code::truncated_input, info.header_bytes, std::nullopt};
+    }
+    std::vector<FieldInput> values;
+    for (std::uint64_t i = 0; i < count; ++i) {
+        std::uint64_t id = 0;
+        std::uint64_t length = 0;
+        std::span<const std::byte> bytes;
+        const auto offset = info.header_bytes + body.position();
+        if (body.read_uint_le(info.id_width, id) != BinaryError::none ||
+            body.read_uint_le(info.length_width, length) != BinaryError::none ||
+            length > source.size() ||
+            body.read_bytes(static_cast<std::size_t>(length), bytes) != BinaryError::none) {
+            return DocumentError{Code::truncated_input, offset, std::nullopt};
+        }
+        const auto change = pending.extract(id);
+        if (change.empty()) {
+            values.push_back({id, bytes});
+        } else if (change.mapped()->replacement) {
+            values.push_back({id, *change.mapped()->replacement});
+        }
+    }
+    for (const auto& change : changes) {
+        if (pending.contains(change.id) && change.replacement) {
+            values.push_back({change.id, *change.replacement});
+        }
+    }
+    if (values.size() > limits.max_fields) {
+        return DocumentError{Code::resource_limit, info.header_bytes, std::nullopt};
+    }
+    std::vector<FieldDefinition> registry;
+    registry.reserve(reader.field_registry().size());
+    for (const auto& field : reader.field_registry()) {
+        registry.push_back({field.id, field.name, static_cast<ValueType>(field.type_id)});
+    }
+    const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
+    return encode_fields(std::span<const FieldDefinition>(registry), std::span<const FieldInput>(values),
+                         reader.features(), reader.version().minor, max_output_bytes, widths);
 }
 
 DocumentResult<EncodedPackedUInt> encode_packed_uint(

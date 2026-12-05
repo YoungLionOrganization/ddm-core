@@ -56,6 +56,18 @@ struct FieldInput {
     MetadataWidths widths, std::span<const FeatureEnvelope> features = {},
     std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+struct FieldMutation {
+    std::uint64_t id;
+    // nullopt removes the root value. An empty span stores an empty payload.
+    std::optional<std::span<const std::byte>> replacement;
+};
+
+// Apply a batch against existing registry declarations. Preserve the source
+// wire version, widths, declaration order and optional feature envelopes.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldMutation> changes,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
