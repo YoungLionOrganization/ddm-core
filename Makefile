@@ -112,5 +112,5 @@ test-compression:
 .PHONY: test-numeric
 test-numeric:
 	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/writer.cpp src/profile_writer.cpp tests/numeric.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/semantic_delta.cpp src/writer.cpp src/profile_writer.cpp tests/numeric.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
 	"$$executable"

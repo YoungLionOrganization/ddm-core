@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/schema.hpp"
+#include "ddm/semantic_delta.hpp"
 
 #include <array>
 #include <cstdlib>
@@ -82,6 +83,37 @@ int main() {
     const auto dropped = migrate_schema_records(
         records, {7, 2}, std::span{target}.first(1), SchemaLayout::presence, {1, 1, 1, 1, 1});
     if (std::get<DocumentError>(dropped).code != DocumentErrorCode::constraint_violation) {
+        return EXIT_FAILURE;
+    }
+    constexpr std::array age{B{20}};
+    constexpr std::array padded_age{B{20}, B{0}};
+    constexpr std::array increment{B{2}};
+    constexpr std::array label{B{'a'}};
+    const std::array base_fields{
+        StandardField{1, "age", ValueType::unsigned_integer, age},
+        StandardField{2, "label", ValueType::string, label},
+    };
+    const auto base = std::get<std::vector<B>>(encode_standard_fields(base_fields));
+    const std::array changes{
+        FieldDelta{1, FieldDeltaKind::add, increment, FieldExpectation::equal, padded_age},
+        FieldDelta{2, FieldDeltaKind::set, {}, FieldExpectation::equal, label},
+    };
+    const auto changed = std::get<std::vector<B>>(apply_field_delta(base, changes));
+    const auto updated = std::get<DocumentReader>(DocumentReader::open_memory(changed));
+    const auto age_after = std::get<std::optional<FieldValue>>(updated.field(1));
+    const auto label_after = std::get<std::optional<FieldValue>>(updated.field(2));
+    if (!age_after || age_after->bytes != std::vector{B{22}} || !label_after ||
+        label_after->type != ValueType::string || !label_after->bytes.empty()) {
+        return EXIT_FAILURE;
+    }
+    const auto conflict = apply_field_delta(changed, changes);
+    if (std::get<DocumentError>(conflict).code != DocumentErrorCode::constraint_violation) {
+        return EXIT_FAILURE;
+    }
+    const std::array removal{FieldDelta{2, FieldDeltaKind::remove, {}, FieldExpectation::equal, {}}};
+    const auto removed = std::get<std::vector<B>>(apply_field_delta(changed, removal));
+    const auto final = std::get<DocumentReader>(DocumentReader::open_memory(removed));
+    if (std::get<std::optional<FieldValue>>(final.field(2)) || !final.field_definition(2)) {
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

@@ -24,7 +24,7 @@ if(DDM_ENABLE_SANITIZERS)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(ddm-core STATIC src/binary.cpp src/document.cpp src/writer.cpp src/profile_writer.cpp src/storage.cpp src/transform.cpp src/lazy.cpp src/integer.cpp src/decimal.cpp src/blob_stream.cpp src/revisions.cpp src/compression.cpp src/numeric.cpp src/schema.cpp src/block_manifest.cpp src/mapped_edit.cpp)
+add_library(ddm-core STATIC src/binary.cpp src/document.cpp src/writer.cpp src/profile_writer.cpp src/storage.cpp src/transform.cpp src/lazy.cpp src/integer.cpp src/decimal.cpp src/blob_stream.cpp src/revisions.cpp src/compression.cpp src/numeric.cpp src/schema.cpp src/block_manifest.cpp src/mapped_edit.cpp src/semantic_delta.cpp)
 target_compile_features(ddm-core PUBLIC cxx_std_20)
 target_link_libraries(ddm-core PRIVATE Threads::Threads)
 add_library(DDM::Core ALIAS ddm-core)
