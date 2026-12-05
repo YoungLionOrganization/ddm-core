@@ -110,6 +110,13 @@ int main() {
     if (std::get<DocumentError>(conflict).code != DocumentErrorCode::constraint_violation) {
         return EXIT_FAILURE;
     }
+    const std::array unknown_guard{
+        FieldDelta{2, FieldDeltaKind::remove, {}, static_cast<FieldExpectation>(99)},
+    };
+    const auto rejected = apply_field_delta(changed, unknown_guard);
+    if (std::get<DocumentError>(rejected).code != DocumentErrorCode::unsupported_feature) {
+        return EXIT_FAILURE;
+    }
     const std::array removal{FieldDelta{2, FieldDeltaKind::remove, {}, FieldExpectation::equal, {}}};
     const auto removed = std::get<std::vector<B>>(apply_field_delta(changed, removal));
     const auto final = std::get<DocumentReader>(DocumentReader::open_memory(removed));

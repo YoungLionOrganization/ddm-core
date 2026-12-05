@@ -95,6 +95,10 @@ DocumentResult<std::vector<std::byte>> apply_field_delta(
         if (!field || !ids.insert(edit.id).second) {
             return error(Code::invalid_structure, edit.id);
         }
+        if (edit.expectation != FieldExpectation::any && edit.expectation != FieldExpectation::missing &&
+            edit.expectation != FieldExpectation::equal) {
+            return error(Code::unsupported_feature, edit.id);
+        }
         if (edit.payload.size() > limits.max_value_bytes || edit.expected_payload.size() > limits.max_value_bytes) {
             return error(Code::resource_limit, edit.id);
         }
