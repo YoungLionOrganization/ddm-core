@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#pragma once
+
+#include "ddm/document.hpp"
+
+namespace ddm {
+
+// An append-only store in a caller-controlled directory. File names are the
+// lowercase SHA-256 digest followed by .ddm-block. Existing blocks are
+// verified and reused. Callers keep the directory stable during operations.
+[[nodiscard]] DocumentResult<Sha256Digest> store_block(
+    const std::filesystem::path& directory, std::span<const std::byte> bytes,
+    std::size_t max_block_bytes = 4 * 1024 * 1024);
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> load_block(
+    const std::filesystem::path& directory, const Sha256Digest& digest,
+    std::size_t max_block_bytes = 4 * 1024 * 1024);
+
+struct BlockSnapshot {
+    std::uint64_t logical_bytes;
+    std::size_t block_bytes;
+    std::vector<Sha256Digest> blocks;
+    Sha256Digest merkle;
+};
+
+// Validate a complete DDM document and reuse any identical blocks already
+// present. The returned manifest is a library value.
+[[nodiscard]] DocumentResult<BlockSnapshot> store_block_snapshot(
+    const std::filesystem::path& directory, std::span<const std::byte> document,
+    std::size_t block_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
+
+// Check the root, block identities and document format before publishing the
+// reconstructed bytes at a fresh path.
+[[nodiscard]] std::optional<DocumentError> restore_block_snapshot(
+    const std::filesystem::path& directory, const BlockSnapshot& snapshot,
+    const std::filesystem::path& target, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
+}  // namespace ddm

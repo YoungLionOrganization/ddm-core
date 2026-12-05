@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/revisions.hpp"
+#include "ddm/blocks.hpp"
 #include "ddm/writer.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -50,6 +52,53 @@ std::vector<B> document(std::string_view content) {
     const std::array fields{StandardField{1, "content", ValueType::string,
                                          std::as_bytes(std::span{content})}};
     return std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+}
+
+void exercise_blocks(const std::filesystem::path& directory) {
+    const auto block_dir = directory / "blocks";
+    check(std::filesystem::create_directory(block_dir), "create block directory");
+    const auto data = document(std::string(96, 'x'));
+    constexpr std::size_t block_bytes = 8;
+    const auto first = std::span<const B>(data).first(block_bytes);
+    const auto initial = store_block(block_dir, first, block_bytes);
+    if (!aes_gcm_available()) {
+        check(std::get<DocumentError>(initial).code == Code::provider_unavailable,
+              "block store reports a missing digest provider");
+        check(std::filesystem::is_empty(block_dir), "unavailable provider leaves no blocks");
+        return;
+    }
+
+    const auto digest = std::get<Sha256Digest>(initial);
+    const auto first_file = std::filesystem::directory_iterator(block_dir)->path();
+    check(std::get<std::vector<B>>(load_block(block_dir, digest, block_bytes)) ==
+          std::vector<B>(first.begin(), first.end()), "verify a content-addressed block");
+    check(std::get<DocumentError>(load_block(block_dir, digest, block_bytes - 1)).code == Code::resource_limit,
+          "bound block retrieval before allocation");
+    const auto manifest = std::get<BlockSnapshot>(store_block_snapshot(block_dir, data, block_bytes));
+    check(manifest.blocks.front() == digest &&
+          static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(block_dir),
+                                                std::filesystem::directory_iterator{})) < manifest.blocks.size(),
+          "reuse identical blocks across and within snapshots");
+    const auto repeated = std::get<BlockSnapshot>(store_block_snapshot(block_dir, data, block_bytes));
+    check(repeated.blocks == manifest.blocks && repeated.merkle == manifest.merkle, "snapshot replay is stable");
+    const auto restored = directory / "blocks-restored.ddm";
+    auto incorrect = manifest;
+    incorrect.merkle[0] ^= B{1};
+    check_error(restore_block_snapshot(block_dir, incorrect, restored), Code::integrity_failure, "reject incorrect Merkle root");
+    check(!std::filesystem::exists(restored), "do not publish an invalid manifest");
+    check(!restore_block_snapshot(block_dir, manifest, restored) && read_bytes(restored) == data,
+          "restore a verified snapshot at a fresh path");
+    check_error(restore_block_snapshot(block_dir, manifest, restored), Code::destination_exists,
+                "never overwrite a previous immutable restore");
+    std::vector<B> corrupt(first.begin(), first.end());
+    corrupt[0] ^= B{1};
+    write_bytes(first_file, corrupt);
+    check(std::get<DocumentError>(store_block(block_dir, first)).code == Code::integrity_failure &&
+          read_bytes(first_file) == corrupt, "refuse silent repair or replacement of an invalid block");
+    const auto absent = directory / "blocked.ddm";
+    check_error(restore_block_snapshot(block_dir, manifest, absent), Code::integrity_failure,
+                "reject corrupted content during reconstruction");
+    check(!std::filesystem::exists(absent), "do not publish corrupted bytes");
 }
 
 void exercise_revisions(const std::filesystem::path& directory) {
@@ -196,5 +245,6 @@ int main(int argc, char** argv) {
     const std::filesystem::path directory(argv[1]);
     check(std::filesystem::create_directory(directory), "create a fresh revision test directory");
     exercise_revisions(directory);
+    exercise_blocks(directory);
     std::filesystem::remove_all(directory);
 }

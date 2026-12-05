@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/storage.hpp"
+#include "ddm/blocks.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
-#include <algorithm>
 #include <random>
 #else
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
-#include <algorithm>
 #endif
 
 namespace ddm {
@@ -124,9 +126,12 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
 
 namespace {
 
+enum class PayloadKind { document, content_block };
+
 std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
                                           std::span<const std::byte> bytes,
-                                          ReadLimits limits, bool replace, bool durable = false) {
+                                          ReadLimits limits, bool replace, bool durable = false,
+                                          PayloadKind payload = PayloadKind::document) {
     if (target.filename().empty()) {
         return io_error();
     }
@@ -147,7 +152,7 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
     if (const auto error = write_temp(directory, bytes, temp)) {
         return error;
     }
-    {
+    if (payload == PayloadKind::document) {
         const auto opened = DocumentReader::open_file(temp.path, limits);
         if (const auto* error = std::get_if<DocumentError>(&opened)) {
             return *error;
@@ -369,6 +374,168 @@ std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& 
     }
     bytes[5] = std::byte{1};
     return publish_document(target, bytes, limits);
+}
+
+namespace {
+
+using Bytes = std::vector<std::byte>;
+
+DocumentError block_error(TransformError reason) {
+    return {reason == TransformError::provider_unavailable ? DocumentErrorCode::provider_unavailable
+                                                           : DocumentErrorCode::io_error,
+            0, std::nullopt};
+}
+
+std::filesystem::path block_path(const std::filesystem::path& directory, const Sha256Digest& digest) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string name;
+    name.reserve(digest.size() * 2 + 10);
+    for (const auto byte : digest) {
+        const auto value = std::to_integer<unsigned>(byte);
+        name.push_back(digits[value >> 4]);
+        name.push_back(digits[value & 15u]);
+    }
+    return directory / (name + ".ddm-block");
+}
+
+}  // namespace
+
+DocumentResult<Bytes> load_block(const std::filesystem::path& directory, const Sha256Digest& digest,
+                                std::size_t max_block_bytes) {
+    const auto path = block_path(directory, digest);
+    std::error_code status_error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, status_error))) {
+        return io_error();
+    }
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    const auto end = stream.tellg();
+    if (end < 0) {
+        return io_error();
+    }
+    const auto size = static_cast<std::uintmax_t>(end);
+    Bytes bytes;
+    if (size > max_block_bytes || size > bytes.max_size() ||
+        size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    bytes.resize(static_cast<std::size_t>(size));
+    if (!stream.seekg(0) || (!bytes.empty() && !stream.read(
+            reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))) {
+        return io_error();
+    }
+    const auto actual = sha256(bytes);
+    if (const auto* error = std::get_if<TransformError>(&actual)) {
+        return block_error(*error);
+    }
+    if (std::get<Sha256Digest>(actual) != digest) {
+        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+    }
+    return bytes;
+}
+
+DocumentResult<Sha256Digest> store_block(const std::filesystem::path& directory,
+                                        std::span<const std::byte> bytes,
+                                        std::size_t max_block_bytes) {
+    if (bytes.size() > max_block_bytes) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    const auto hashed = sha256(bytes);
+    if (const auto* error = std::get_if<TransformError>(&hashed)) {
+        return block_error(*error);
+    }
+    const auto& digest = std::get<Sha256Digest>(hashed);
+    const auto path = block_path(directory, digest);
+    std::error_code status_error;
+    if (!std::filesystem::exists(std::filesystem::symlink_status(path, status_error))) {
+        const auto publication = publish_impl(path, bytes, {}, false, false, PayloadKind::content_block);
+        if (!publication) {
+            return digest;
+        }
+        if (publication->code != DocumentErrorCode::destination_exists) {
+            return *publication;
+        }
+    }
+    const auto existing = load_block(directory, digest, max_block_bytes);
+    if (const auto* error = std::get_if<DocumentError>(&existing)) {
+        return *error;
+    }
+    if (!std::ranges::equal(std::get<Bytes>(existing), bytes)) {
+        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+    }
+    return digest;
+}
+
+DocumentResult<BlockSnapshot> store_block_snapshot(
+    const std::filesystem::path& directory, std::span<const std::byte> document,
+    std::size_t block_bytes, ReadLimits limits) {
+    if (block_bytes == 0) {
+        return DocumentError{DocumentErrorCode::invalid_width, 0, std::nullopt};
+    }
+    const auto count = document.size() / block_bytes + (document.size() % block_bytes != 0);
+    if (count > limits.max_fields) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(document, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+        return *error;
+    }
+    BlockSnapshot snapshot{document.size(), block_bytes, {}, {}};
+    snapshot.blocks.reserve(count);
+    while (!document.empty()) {
+        const auto length = std::min(block_bytes, document.size());
+        const auto stored = store_block(directory, document.first(length), block_bytes);
+        if (const auto* error = std::get_if<DocumentError>(&stored)) {
+            return *error;
+        }
+        snapshot.blocks.push_back(std::get<Sha256Digest>(stored));
+        document = document.subspan(length);
+    }
+    const auto root = merkle_root(snapshot.blocks);
+    if (const auto* error = std::get_if<TransformError>(&root)) {
+        return block_error(*error);
+    }
+    snapshot.merkle = std::get<Sha256Digest>(root);
+    return snapshot;
+}
+
+std::optional<DocumentError> restore_block_snapshot(
+    const std::filesystem::path& directory, const BlockSnapshot& snapshot,
+    const std::filesystem::path& target, std::size_t max_output_bytes, ReadLimits limits) {
+    if (snapshot.block_bytes == 0 || snapshot.logical_bytes == 0 ||
+        snapshot.blocks.size() != snapshot.logical_bytes / snapshot.block_bytes +
+                                  (snapshot.logical_bytes % snapshot.block_bytes != 0)) {
+        return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+    }
+    Bytes restored;
+    if (snapshot.logical_bytes > max_output_bytes || snapshot.logical_bytes > limits.max_file_bytes ||
+        snapshot.logical_bytes > restored.max_size() || snapshot.blocks.size() > limits.max_fields) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    const auto root = merkle_root(snapshot.blocks);
+    if (const auto* error = std::get_if<TransformError>(&root)) {
+        return block_error(*error);
+    }
+    if (std::get<Sha256Digest>(root) != snapshot.merkle) {
+        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+    }
+    const auto total = static_cast<std::size_t>(snapshot.logical_bytes);
+    restored.reserve(total);
+    for (const auto& digest : snapshot.blocks) {
+        const auto length = std::min(snapshot.block_bytes, total - restored.size());
+        const auto block = load_block(directory, digest, length);
+        if (const auto* error = std::get_if<DocumentError>(&block)) {
+            return *error;
+        }
+        const auto& bytes = std::get<Bytes>(block);
+        if (bytes.size() != length) {
+            return DocumentError{DocumentErrorCode::integrity_failure, restored.size(), std::nullopt};
+        }
+        restored.insert(restored.end(), bytes.begin(), bytes.end());
+    }
+    return publish_snapshot(target, restored, limits);
 }
 
 }  // namespace ddm
