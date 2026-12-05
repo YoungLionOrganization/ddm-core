@@ -16,11 +16,14 @@ std::size_t metadata_width(std::uint64_t value) {
     return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
 }
 
+enum class FieldValidation { standalone, container_child };
+
 template<class Definition, class StoredValue>
 DocumentResult<std::vector<std::byte>> encode_fields(
     std::span<const Definition> registry, std::span<const StoredValue> fields,
     std::span<const FeatureEnvelope> features,
-    unsigned minor, std::size_t max_output_bytes, std::optional<MetadataWidths> requested = std::nullopt) {
+    unsigned minor, std::size_t max_output_bytes, std::optional<MetadataWidths> requested = std::nullopt,
+    FieldValidation validation = FieldValidation::standalone) {
     std::uint64_t max_id = 0;
     std::uint64_t max_length = std::max(registry.size(), fields.size());
     for (const auto& field : registry) {
@@ -126,6 +129,9 @@ DocumentResult<std::vector<std::byte>> encode_fields(
         }
     }
 
+    if (validation == FieldValidation::container_child) {
+        return output;  // It is validated against its parent before publication.
+    }
     ReadLimits limits;
     limits.max_fields = std::max<std::uint64_t>({limits.max_fields, fields.size(), registry.size()});
     limits.max_value_bytes = max_output_bytes;
@@ -163,6 +169,41 @@ DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(
     MetadataWidths widths, std::span<const FeatureEnvelope> features,
     std::size_t max_output_bytes) {
     return encode_fields(registry, values, features, 1, max_output_bytes, widths);
+}
+
+DocumentResult<std::vector<std::byte>> encode_container_with_fields(
+    std::span<const ContainerSection> sections, std::span<const ContainerFieldSection> field_sections,
+    std::size_t max_output_bytes, ReadLimits verification) {
+    using Code = DocumentErrorCode;
+    std::vector<ContainerSection> directory;
+    if (sections.size() > verification.max_fields ||
+        field_sections.size() > verification.max_fields - sections.size() ||
+        sections.size() > directory.max_size() ||
+        field_sections.size() > directory.max_size() - sections.size()) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    directory.reserve(sections.size() + field_sections.size());
+    directory.assign(sections.begin(), sections.end());
+    std::vector<std::vector<std::byte>> owned;
+    owned.reserve(field_sections.size());
+    auto remaining = max_output_bytes;
+    for (const auto& section : sections) {
+        if (section.document.size() > remaining) {
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        remaining -= section.document.size();
+    }
+    for (const auto& child : field_sections) {
+        auto encoded = encode_fields(child.registry, child.values, child.features, 1, remaining,
+                                     child.widths, FieldValidation::container_child);
+        if (const auto* error = std::get_if<DocumentError>(&encoded)) {
+            return *error;
+        }
+        owned.push_back(std::get<std::vector<std::byte>>(std::move(encoded)));
+        remaining -= owned.back().size();
+        directory.push_back({child.id, static_cast<std::uint8_t>(Profile::standard), child.required, owned.back()});
+    }
+    return encode_container(directory, max_output_bytes, std::move(verification));
 }
 
 DocumentResult<std::vector<std::byte>> mutate_standard_fields(

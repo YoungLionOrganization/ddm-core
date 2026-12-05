@@ -550,6 +550,21 @@ void test_profile_writers() {
               DocumentErrorCode::resource_limit, "bound generated container");
 }
 
+void test_container_scoped_writer() {
+    constexpr std::array target{B{9}};
+    const std::array defs{ddm::FieldDefinition{1, "ref", ddm::ValueType::reference}};
+    const std::array fields{ddm::FieldInput{1, target}};
+    const std::array child{ddm::ContainerFieldSection{7, true, defs, fields, {1, 1, 1, 1, 1}}};
+    const std::array sections{ddm::ContainerSection{9, 1, true, fixture}};
+    const auto encoded = std::get<std::vector<B>>(ddm::encode_container_with_fields(sections, child));
+    const auto container = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    const auto reader = std::get<std::optional<DocumentReader>>(container.section(7));
+    const auto ref = std::get<std::optional<ddm::FieldValue>>(reader->field(1));
+    check_document(std::get<DocumentReader>(reader->resolve_reference(*ref)));
+    check(std::get<DocumentError>(ddm::encode_container_with_fields({}, child)).code ==
+          DocumentErrorCode::invalid_structure, "reject a dangling reference before returning writer output");
+}
+
 void test_container_mutation() {
     constexpr std::array original{B{0xaa}};
     constexpr std::array replacement{B{0xbb}};
@@ -998,6 +1013,7 @@ int main(int argc, char** argv) {
     test_compressed_blob();
     test_profile_writers();
     test_container_mutation();
+    test_container_scoped_writer();
     test_standard_mixed_writer();
     test_validation_budgets();
     test_schema_writer_layouts();

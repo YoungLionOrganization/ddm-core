@@ -109,6 +109,21 @@ struct BlobCodecChunk {
     std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits verification = {});
 
+struct ContainerFieldSection {
+    std::uint64_t id;
+    bool required;
+    std::span<const FieldDefinition> registry;
+    std::span<const FieldInput> values;
+    MetadataWidths widths;
+    std::span<const FeatureEnvelope> features{};
+};
+
+// Build StandardDDM field children in the completed parent scope. Section
+// references may address generated children or pre-encoded sections.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_container_with_fields(
+    std::span<const ContainerSection> sections, std::span<const ContainerFieldSection> field_sections,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits verification = {});
+
 struct ContainerMutation {
     std::uint64_t id;
     // nullopt removes this section. An inserted or replacement section
