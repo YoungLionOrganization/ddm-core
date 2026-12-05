@@ -1046,6 +1046,48 @@ void test_registry_only_definitions() {
 
 }  // namespace
 
+void test_hybrid_schema() {
+    const auto bytes = std::to_array<unsigned char>({
+        'D', 'D', 'M', 0, 1, 1, 2, 0, 1, 1, 1, 1, 1, 1, 17, 0, 0,
+        12, 2, 7, 2, 2, 1, 0x1b, 2, 0x0b, 2, 3, 1, 5, 1, 42,
+        15, 1, 1, 1, 4, 0, 0, 0, 0, 0, 0, 0, 5, 'A', 'B', 'C',
+        11, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    });
+    const auto wire = std::as_bytes(std::span{bytes});
+    auto opened = DocumentReader::open_memory(wire);
+    check(std::holds_alternative<DocumentReader>(opened), "open hybrid capacity schema");
+    const auto& reader = std::get<DocumentReader>(opened);
+    check(!reader.validate_all(), "validate hybrid record framing");
+    const auto first = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 1));
+    const auto null = std::get<std::optional<ddm::FieldValue>>(reader.record_field(1, 1));
+    const auto absent = std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 2));
+    const auto resolved = std::get<std::optional<ddm::FieldValue>>(reader.resolved_record_field(1, 2));
+    check(first && first->type == ddm::ValueType::string && first->bytes == std::vector{B{'A'}, B{'B'}, B{'C'}} &&
+          null && null->type == ddm::ValueType::null && !absent && resolved &&
+          resolved->bytes == std::vector{B{42}}, "preserve overflow, null, absence and defaults");
+    constexpr std::array input{B{5}, B{'A'}, B{'B'}, B{'C'}};
+    constexpr std::array default_bytes{B{42}};
+    const std::array fields{
+        ddm::SchemaFieldInput{1, ddm::ValueType::dynamic, 2, true, true, {}, true},
+        ddm::SchemaFieldInput{2, ddm::ValueType::unsigned_integer, 1, true, false,
+                              ddm::RecordValueInput{ddm::ValueType::unsigned_integer, default_bytes}},
+    };
+    const std::array first_row{std::optional{ddm::RecordValueInput{ddm::ValueType::dynamic, input}},
+                               std::optional<ddm::RecordValueInput>{}};
+    const std::array second_row{std::optional{ddm::RecordValueInput{ddm::ValueType::null, {}}},
+                                std::optional<ddm::RecordValueInput>{}};
+    const std::array rows{ddm::RecordInput{first_row}, ddm::RecordInput{second_row}};
+    const auto encoded = ddm::encode_schema_records(
+        {7, 2}, fields, rows, ddm::SchemaLayout::hybrid_capacity, {1, 1, 1, 1, 1});
+    check(std::holds_alternative<std::vector<B>>(encoded) &&
+          std::ranges::equal(std::get<std::vector<B>>(encoded), wire), "write the hybrid golden layout");
+    auto invalid = bytes;
+    invalid[43] = 1;  // First byte of the missing second slot's inline area.
+    opened = DocumentReader::open_memory(std::as_bytes(std::span{invalid}));
+    check(std::get<DocumentReader>(opened).validate_all()->code == DocumentErrorCode::invalid_structure,
+          "reject nonzero padding in a missing hybrid slot");
+}
+
 int main(int argc, char** argv) {
     test_schema_records();
     test_packed_record_array();
@@ -1064,6 +1106,7 @@ int main(int argc, char** argv) {
     test_profile_writers();
     test_container_mutation();
     test_container_scoped_writer();
+    test_hybrid_schema();
     test_standard_mixed_writer();
     test_validation_budgets();
     test_schema_writer_layouts();

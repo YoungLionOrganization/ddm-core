@@ -824,10 +824,11 @@ struct DocumentReader::State {
     }
 
     bool record_mode() const noexcept {
-        return mode == 5 || (profile == Profile::schema && (mode >= 6 && mode <= 9));
+        return mode == 5 || (profile == Profile::schema && ((mode >= 6 && mode <= 9) || mode == 12));
     }
 
-    bool uses_presence() const noexcept { return mode == 6 || mode == 7; }
+    bool uses_presence() const noexcept { return mode == 6 || mode == 7 || mode == 12; }
+    bool uses_capacity() const noexcept { return mode == 9 || mode == 12; }
 
     void read_runs() {
         const auto count = read_uint(body, length_width);
@@ -1062,7 +1063,7 @@ struct DocumentReader::State {
             field_count > limits.max_fields / count) {
             fail(Code::resource_limit, body - length_width);
         }
-        variable_record = uses_presence() || mode == 8 || mode == 9;
+        variable_record = uses_presence() || mode == 8 || uses_capacity();
         std::unordered_set<std::uint64_t> ids;
         for (std::uint64_t i = 0; i < count; ++i) {
             const auto start = body;
@@ -1074,13 +1075,14 @@ struct DocumentReader::State {
             if (!ids.insert(id).second || (width == 0 && profile == Profile::packed)) {
                 fail(Code::invalid_structure, start);
             }
-            const auto overhead = mode == 9 ? 1 + length_width + offset_width : 0;
+            const auto overhead = uses_capacity() ? 1 + length_width + offset_width : 0;
             if (width > std::numeric_limits<std::uint64_t>::max() - stride ||
                 overhead > std::numeric_limits<std::uint64_t>::max() - stride - width) {
                 fail(Code::invalid_structure, start);
             }
-            const auto flags = uses_presence() || mode == 9 ? read_uint(body, 1) : 0;
-            if (flags > (mode == 9 ? 1u : mode == 7 ? 7u : 3u)) {
+            const auto flags = uses_presence() || uses_capacity() ? read_uint(body, 1) : 0;
+            const auto max_flags = mode == 12 ? 15u : mode == 9 ? 1u : mode == 7 ? 7u : 3u;
+            if (flags > max_flags) {
                 fail(Code::unsupported_feature, body - 1);
             }
             std::optional<FieldValue> fallback;
@@ -1151,7 +1153,13 @@ struct DocumentReader::State {
         return selected;
     }
 
-    void check_zeroes(std::uint64_t offset, std::uint64_t remaining) const {
+    void check_zeroes(std::uint64_t offset, std::uint64_t remaining, ValidationBudget* budget) const {
+        if (remaining > limits.max_validation_bytes) {
+            fail(Code::resource_limit, offset);
+        }
+        if (budget) {
+            budget->materialize(remaining, offset);
+        }
         std::array<Byte, 256> buffer{};
         while (remaining != 0) {
             const auto count = static_cast<std::size_t>(
@@ -1168,40 +1176,67 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> read_capacity_record(std::uint64_t first, std::uint64_t end,
-                                                    std::optional<std::uint64_t> id,
-                                                  ValidationBudget* budget) const {
+                                                    std::optional<std::uint64_t> id, bool resolve_defaults,
+                                                    std::span<const Byte> presence, std::span<const Byte> validity,
+                                                    ValidationBudget* budget) const {
         if (stride > end - first) {
             fail(Code::truncated_input, first);
         }
         const auto tail = first + stride;
         std::uint64_t overflow_bytes = 0;
         std::optional<FieldValue> selected;
-        for (const auto& field : schema) {
+        for (std::size_t i = 0; i < schema.size(); ++i) {
+            const auto& field = schema[i];
             try {
                 const auto start = first;
                 const auto kind = read_uint(first, 1);
                 const auto length = read_uint(first, length_width);
                 const auto relative = read_uint(first, offset_width);
+                const bool selected_field = !id || *id == field.id;
+                if (mode == 12) {
+                    const auto mask = 1u << (i % 8);
+                    const bool present = (std::to_integer<unsigned>(presence[i / 8]) & mask) != 0;
+                    const bool valid = (std::to_integer<unsigned>(validity[i / 8]) & mask) != 0;
+                    if (!present || !valid) {
+                        if ((!present && (valid || (field.flags & 1) == 0)) ||
+                            (present && (field.flags & 2) == 0) || kind != 0 || length != 0 || relative != 0) {
+                            fail(Code::invalid_structure, start);
+                        }
+                        if (budget) {
+                            budget->visit(start);
+                        }
+                        if (selected_field) {
+                            check_zeroes(first, field.width, budget);
+                            if (present) {
+                                selected = FieldValue{ValueType::null, {}};
+                            } else if (resolve_defaults) {
+                                selected = field.default_value;
+                            }
+                        }
+                        first += field.width;
+                        continue;
+                    }
+                }
                 auto payload = first;
                 if (kind == 0) {
                     if (relative != 0 || length > field.width) {
                         fail(Code::invalid_structure, start);
                     }
-                    if (!id || *id == field.id) {
-                        check_zeroes(first + length, field.width - length);
+                    if (selected_field) {
+                        check_zeroes(first + length, field.width - length, budget);
                     }
                 } else {
-                    if (kind != 1 || field.flags == 0 || length <= field.width ||
+                    if (kind != 1 || (field.flags & (mode == 12 ? 8u : 1u)) == 0 || length <= field.width ||
                         relative != overflow_bytes || length > end - tail - overflow_bytes) {
                         fail(Code::invalid_structure, start);
                     }
-                    if (!id || *id == field.id) {
-                        check_zeroes(first, field.width);
+                    if (selected_field) {
+                        check_zeroes(first, field.width, budget);
                     }
                     payload = tail + overflow_bytes;
                     overflow_bytes += length;
                 }
-                if (!id || *id == field.id) {
+                if (selected_field) {
                     selected = read_value(field.type_id, payload, length, budget);
                 }
                 first += field.width;
@@ -1237,9 +1272,8 @@ struct DocumentReader::State {
                 offset = end;
                 continue;
             }
-            if (mode == 8 || mode == 9) {
-                auto selected = mode == 8 ? read_offset_record(offset, end, id, budget)
-                                          : read_capacity_record(offset, end, id, budget);
+            if (mode == 8) {
+                auto selected = read_offset_record(offset, end, id, budget);
                 offset = end;
                 if (index) {
                     return selected;
@@ -1263,6 +1297,20 @@ struct DocumentReader::State {
                 offset += bitmap_size;
                 read(offset, validity);
                 offset += bitmap_size;
+                if (mode == 12 && schema.size() % 8 != 0) {
+                    const auto used = (1u << (schema.size() % 8)) - 1;
+                    if ((std::to_integer<unsigned>(presence.back() | validity.back()) & ~used) != 0) {
+                        fail(Code::invalid_structure, offset - 1);
+                    }
+                }
+            }
+            if (uses_capacity()) {
+                auto value = read_capacity_record(offset, end, id, resolve_defaults, presence, validity, budget);
+                offset = end;
+                if (index) {
+                    return value;
+                }
+                continue;
             }
             for (std::size_t i = 0; i < schema.size(); ++i) {
                 const auto& field = schema[i];
@@ -1900,7 +1948,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                   (state->version.minor == 1 && (state->mode == 3 || state->mode == 5))
                 : state->profile == Profile::schema
                     ? state->mode == 5 || state->mode == 6 ||
-                      (state->version.minor == 1 && (state->mode >= 7 && state->mode <= 9))
+                      (state->version.minor == 1 && ((state->mode >= 7 && state->mode <= 9) || state->mode == 12))
                     : state->profile == Profile::blob ? state->mode == 10
                     : state->profile == Profile::delta ? state->mode == 11
                     : (state->mode >= 1 && state->mode <= 3) || state->mode == 5 ||

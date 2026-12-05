@@ -344,7 +344,8 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
     SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
     try {
         ProfileOutput output(max_output_bytes);
-        const bool defaults_allowed = layout == SchemaLayout::presence;
+        const bool hybrid = layout == SchemaLayout::hybrid_capacity;
+        const bool defaults_allowed = layout == SchemaLayout::presence || hybrid;
         const bool presence = defaults_allowed || layout == SchemaLayout::presence_without_defaults;
         if (layout != SchemaLayout::inline_fields && !presence &&
             layout != SchemaLayout::offset_tail && layout != SchemaLayout::capacity) {
@@ -362,7 +363,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
         output.number(widths.length, schema.revision);
         output.number(widths.length, fields.size());
         const bool offset_tail = layout == SchemaLayout::offset_tail;
-        const bool capacity = layout == SchemaLayout::capacity;
+        const bool capacity = layout == SchemaLayout::capacity || hybrid;
         const bool variable = std::ranges::any_of(fields, [](const SchemaFieldInput& field) {
             return field.fixed_width == 0;
         });
@@ -376,12 +377,9 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             if (field.allow_overflow && !capacity) {
                 output.fail(DocumentErrorCode::invalid_structure);
             }
-            if (capacity) {
-                output.number(1, field.allow_overflow);
-            }
             if (presence) {
                 output.number(1, (field.optional ? 1u : 0u) | (field.nullable ? 2u : 0u) |
-                                     (field.default_value ? 4u : 0u));
+                                     (field.default_value ? 4u : 0u) | (field.allow_overflow ? 8u : 0u));
                 if (const auto& fallback = field.default_value) {
                     if (!defaults_allowed || !field.optional || fallback->type != field.type) {
                         output.fail(DocumentErrorCode::invalid_structure);
@@ -389,8 +387,13 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
                     output.number(widths.length, fallback->bytes.size());
                     output.append(fallback->bytes);
                 }
-            } else if (field.optional || field.nullable || field.default_value) {
-                output.fail(DocumentErrorCode::invalid_structure);
+            } else {
+                if (field.optional || field.nullable || field.default_value) {
+                    output.fail(DocumentErrorCode::invalid_structure);
+                }
+                if (capacity) {
+                    output.number(1, field.allow_overflow);
+                }
             }
         }
 
@@ -436,9 +439,15 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             output.append(present);
             output.append(valid);
             if (capacity) {
+                const auto payload = [&](std::size_t i) -> std::span<const std::byte> {
+                    if (hybrid && (valid[i / 8] & static_cast<std::byte>(1u << (i % 8))) == std::byte{0}) {
+                        return {};
+                    }
+                    return record[i].value().bytes;
+                };
                 std::size_t tail = 0;
                 for (std::size_t i = 0; i < fields.size(); ++i) {
-                    const auto bytes = record[i].value().bytes;
+                    const auto bytes = payload(i);
                     const auto available = fields[i].fixed_width;
                     const bool overflow = bytes.size() > available;
                     if (overflow && !fields[i].allow_overflow) {
@@ -459,7 +468,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
                     }
                 }
                 for (std::size_t i = 0; i < fields.size(); ++i) {
-                    const auto bytes = record[i].value().bytes;
+                    const auto bytes = payload(i);
                     if (bytes.size() > fields[i].fixed_width) {
                         output.append(bytes);
                     }

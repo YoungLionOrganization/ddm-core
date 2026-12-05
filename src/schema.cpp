@@ -256,7 +256,8 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
                 continue;
             }
             auto result = migrate_value(source, std::move(*value), field, widths, same_context,
-                                        layout == SchemaLayout::capacity, remaining);
+                                        layout == SchemaLayout::capacity || layout == SchemaLayout::hybrid_capacity,
+                                        remaining);
             if (const auto* problem = std::get_if<DocumentError>(&result)) {
                 return *problem;
             }
