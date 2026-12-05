@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <istream>
 #include <optional>
 #include <memory>
 
@@ -37,6 +38,40 @@ TransformResult<Sha256Digest> sha256([[maybe_unused]] std::span<const std::byte>
     unsigned size = 0;
     if (EVP_Digest(bytes.data(), bytes.size(), reinterpret_cast<unsigned char*>(result.data()),
                    &size, EVP_sha256(), nullptr) != 1 || size != result.size()) {
+        return TransformError::provider_failure;
+    }
+    return result;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+TransformResult<Sha256Digest> sha256_stream(
+    [[maybe_unused]] std::istream& input, [[maybe_unused]] std::uint64_t size) {
+#ifdef DDM_WITH_OPENSSL
+    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+        return TransformError::provider_failure;
+    }
+    std::array<char, 64 * 1024> buffer;
+    try {
+        while (size != 0) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(size, buffer.size()));
+            if (!input.read(buffer.data(), static_cast<std::streamsize>(count))) {
+                return TransformError::invalid_input;
+            }
+            if (EVP_DigestUpdate(context.get(), buffer.data(), count) != 1) {
+                return TransformError::provider_failure;
+            }
+            size -= count;
+        }
+    } catch (const std::ios_base::failure&) {
+        return TransformError::invalid_input;
+    }
+    Sha256Digest result;
+    unsigned written = 0;
+    if (EVP_DigestFinal_ex(context.get(), reinterpret_cast<unsigned char*>(result.data()), &written) != 1 ||
+        written != result.size()) {
         return TransformError::provider_failure;
     }
     return result;

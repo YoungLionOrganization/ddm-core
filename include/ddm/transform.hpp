@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <span>
 #include <variant>
 #include <vector>
@@ -34,6 +35,8 @@ using TransformResult = std::variant<T, TransformError>;
 
 using Sha256Digest = std::array<std::byte, 32>;
 [[nodiscard]] TransformResult<Sha256Digest> sha256(std::span<const std::byte> bytes);
+// Consume exactly size bytes from the current stream position.
+[[nodiscard]] TransformResult<Sha256Digest> sha256_stream(std::istream& input, std::uint64_t size);
 
 // Merkle root over ordered content digests. Uses SHA256(0x00 || digest)
 // for leaves, SHA256(0x01 || left || right) for branches, and SHA256(empty)

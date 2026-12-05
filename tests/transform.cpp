@@ -3,6 +3,7 @@
 #include "ddm/transform.hpp"
 
 #include <cstdlib>
+#include <sstream>
 #include <string_view>
 
 bool test_merkle() {
@@ -27,6 +28,19 @@ bool test_merkle() {
 }
 
 int main() {
+    const std::string content(160000, 'x');
+    std::istringstream stream(content + "tail");
+    const auto stream_digest = ddm::sha256_stream(stream, content.size());
+    if (stream_digest != ddm::sha256(std::as_bytes(std::span{content}))) {
+        return EXIT_FAILURE;
+    }
+    if (ddm::aes_gcm_available()) {
+        if (stream.peek() != 't' ||
+            ddm::sha256_stream(stream, 5) != ddm::TransformResult<ddm::Sha256Digest>{ddm::TransformError::invalid_input}) {
+            return EXIT_FAILURE;
+        }
+    }
+
     if (!test_merkle()) {
         return EXIT_FAILURE;
     }
