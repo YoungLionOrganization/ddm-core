@@ -775,13 +775,23 @@ void test_schema_capacity() {
 
 void test_registry_only_definitions() {
     const std::array registry{ddm::FieldDefinition{1, "r", ddm::ValueType::record},
-                              ddm::FieldDefinition{2, "n", ddm::ValueType::unsigned_integer}};
+                              ddm::FieldDefinition{2, "n", ddm::ValueType::unsigned_integer},
+                              ddm::FieldDefinition{3, "n", ddm::ValueType::boolean}};
     constexpr std::array record_bytes{B{1}, B{2}, B{1}, B{42}};
     const std::array values{ddm::FieldInput{1, record_bytes}};
     const auto output = std::get<std::vector<B>>(
         ddm::encode_standard_document_v1_1(registry, values, {1, 1, 1, 1, 1}));
     const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(output));
     check(reader.info().entry_count == 1, "registry-only definition does not add a root field");
+    const auto definitions = reader.field_registry();
+    check(definitions.size() == 3 && definitions[0].name == "r" && definitions[1].id == 2,
+          "enumerate declarations in wire order including nested-only fields");
+    const auto* nested_definition = reader.field_definition(2);
+    check(nested_definition && nested_definition->type_id == static_cast<unsigned>(ddm::ValueType::unsigned_integer) &&
+          nested_definition->name == "n", "find an absent root field's declaration by ID");
+    check(!reader.field_definition(4) && reader.field_ids("n") == std::vector<std::uint64_t>{2, 3},
+          "preserve ambiguous names without changing stable IDs");
+    check(reader.field_ids("absent").empty(), "report absent field names");
     const auto record = std::get<std::optional<ddm::FieldValue>>(reader.field(1)).value();
     const auto nested = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(record, 2));
     check(nested && nested->bytes == std::vector{B{42}}, "write nested-only registered field");

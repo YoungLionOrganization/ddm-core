@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -88,6 +89,12 @@ struct DocumentInfo {
     std::size_t offset_width;
 };
 
+struct FieldRegistryEntry {
+    std::uint64_t id;
+    std::uint64_t type_id;
+    std::string_view name;
+};
+
 struct SectionInfo {
     std::uint64_t id;
     std::uint64_t profile;
@@ -155,6 +162,12 @@ public:
     [[nodiscard]] DocumentResult<std::optional<ByteView>> section_bytes(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;
+    // Registry declarations in wire order, including declarations with no root value.
+    // The span and names borrow storage from this reader and its copies.
+    [[nodiscard]] std::span<const FieldRegistryEntry> field_registry() const noexcept;
+    [[nodiscard]] const FieldRegistryEntry* field_definition(std::uint64_t id) const noexcept;
+    // Names need not be unique. Return every matching ID in declaration order.
+    [[nodiscard]] std::vector<std::uint64_t> field_ids(std::string_view name) const;
     [[nodiscard]] FormatVersion version() const noexcept;
     // The view borrows storage from this reader and its copies.
     [[nodiscard]] std::span<const FeatureEnvelope> features() const noexcept;

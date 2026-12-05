@@ -245,7 +245,9 @@ struct DocumentReader::State {
     std::uint64_t bit_width = 0;
     std::uint64_t body = 0;
     std::uint64_t field_count = 0;
-    std::unordered_map<std::uint64_t, std::uint64_t> types;
+    std::vector<Byte> registry_bytes;
+    std::vector<FieldRegistryEntry> definitions;
+    std::unordered_map<std::uint64_t, std::size_t> field_index;
     std::optional<DocumentError> descriptor_error;
 
     void check_range(std::uint64_t offset, std::uint64_t count) const {
@@ -413,11 +415,11 @@ struct DocumentReader::State {
             std::uint64_t raw_type;
             if (type == ValueType::record) {
                 key = next(id_width);
-                const auto entry = types.find(key);
-                if (entry == types.end() || !seen.insert(key).second) {
+                const auto entry = field_index.find(key);
+                if (entry == field_index.end() || !seen.insert(key).second) {
                     fail(Code::invalid_structure, start);
                 }
-                raw_type = entry->second;
+                raw_type = definitions[entry->second].type_id;
             } else {
                 raw_type = next(type_width);
             }
@@ -1681,14 +1683,14 @@ struct DocumentReader::State {
             const auto entry = offset;
             const auto id = read_uint(offset, id_width);
             try {
-                const auto type = types.find(id);
-                if (type == types.end() || !seen.insert(id).second) {
+                const auto type = field_index.find(id);
+                if (type == field_index.end() || !seen.insert(id).second) {
                     fail(Code::invalid_structure, entry);
                 }
                 const auto length = read_uint(offset, length_width);
                 check_range(offset, length);
                 if (!target || *target == id) {
-                    auto value = load(type->second, offset, length);
+                    auto value = load(definitions[type->second].type_id, offset, length);
                     if (target) {
                         return value;
                     }
@@ -1765,7 +1767,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (budget) {
             budget->materialize(header, 0);
         }
-        std::vector<Byte> registry(header - prefix.size());
+        auto& registry = state->registry_bytes;
+        registry.resize(header - prefix.size());
         state->read(prefix.size(), registry);
         BinaryReader cursor(registry);
         const auto next = [&](std::size_t width) {
@@ -1797,9 +1800,12 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 fail(Code::truncated_input, name_offset);
             }
             validate_utf8(name, name_offset);
-            if (!state->types.emplace(id, type).second) {
+            if (!state->field_index.emplace(id, state->definitions.size()).second) {
                 fail(Code::invalid_structure, entry);
             }
+            state->definitions.push_back({id, type, {
+                reinterpret_cast<const char*>(name.data()), name.size(),
+            }});
         }
         if (state->version.minor == 1) {
             std::unordered_set<std::uint64_t> ids;
@@ -2028,6 +2034,25 @@ DocumentResult<std::optional<ByteView>> DocumentReader::section_bytes(std::uint6
         return *error;
     }
     return std::optional{std::get<ByteView>(std::move(bytes))};
+}
+
+std::span<const FieldRegistryEntry> DocumentReader::field_registry() const noexcept {
+    return state_->definitions;
+}
+
+const FieldRegistryEntry* DocumentReader::field_definition(std::uint64_t id) const noexcept {
+    const auto entry = state_->field_index.find(id);
+    return entry == state_->field_index.end() ? nullptr : &state_->definitions[entry->second];
+}
+
+std::vector<std::uint64_t> DocumentReader::field_ids(std::string_view name) const {
+    std::vector<std::uint64_t> ids;
+    for (const auto& entry : field_registry()) {
+        if (entry.name == name) {
+            ids.push_back(entry.id);
+        }
+    }
+    return ids;
 }
 
 DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
