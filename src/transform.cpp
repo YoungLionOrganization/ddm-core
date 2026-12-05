@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <memory>
 
 #ifdef DDM_WITH_ZSTD
@@ -211,6 +212,54 @@ TransformResult<std::vector<std::byte>> decrypt_aes256_gcm(
 #else
     return TransformError::provider_unavailable;
 #endif
+}
+
+TransformResult<Sha256Digest> merkle_root(std::span<const Sha256Digest> leaves) {
+    const auto branch = [](const Sha256Digest& left, const Sha256Digest& right) {
+        std::array<std::byte, 65> bytes{};
+        bytes[0] = std::byte{1};
+        std::ranges::copy(left, bytes.begin() + 1);
+        std::ranges::copy(right, bytes.begin() + 33);
+        return sha256(bytes);
+    };
+    std::array<Sha256Digest, std::numeric_limits<std::size_t>::digits> frontier{};
+    std::size_t completed = 0;
+    for (const auto& leaf : leaves) {
+        std::array<std::byte, 33> bytes{};
+        std::ranges::copy(leaf, bytes.begin() + 1);
+        auto node = sha256(bytes);
+        std::size_t height = 0;
+        for (auto occupied = completed; (occupied & 1) != 0; occupied >>= 1, ++height) {
+            if (const auto* error = std::get_if<TransformError>(&node)) {
+                return *error;
+            }
+            node = branch(frontier[height], std::get<Sha256Digest>(node));
+        }
+        if (const auto* error = std::get_if<TransformError>(&node)) {
+            return *error;
+        }
+        frontier[height] = std::get<Sha256Digest>(node);
+        ++completed;
+    }
+    if (completed == 0) {
+        return sha256({});
+    }
+    std::optional<Sha256Digest> right;
+    for (std::size_t height = 0; completed != 0; completed >>= 1, ++height) {
+        if ((completed & 1) == 0) {
+            continue;
+        }
+        if (right) {
+            const auto root = branch(frontier[height], *right);
+            if (const auto* error = std::get_if<TransformError>(&root)) {
+                return *error;
+            }
+            right = std::get<Sha256Digest>(root);
+        } else {
+            right = frontier[height];
+        }
+    }
+    return *right;
 }
 
 }  // namespace ddm

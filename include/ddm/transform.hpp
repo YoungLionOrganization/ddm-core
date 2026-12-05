@@ -35,6 +35,11 @@ using TransformResult = std::variant<T, TransformError>;
 using Sha256Digest = std::array<std::byte, 32>;
 [[nodiscard]] TransformResult<Sha256Digest> sha256(std::span<const std::byte> bytes);
 
+// Merkle root over ordered content digests. Uses SHA256(0x00 || digest)
+// for leaves, SHA256(0x01 || left || right) for branches, and SHA256(empty)
+// for the empty tree. An incomplete subtree is promoted without padding.
+[[nodiscard]] TransformResult<Sha256Digest> merkle_root(std::span<const Sha256Digest> leaves);
+
 using Aes256Key = std::array<std::byte, 32>;
 
 struct AesGcmBlock {

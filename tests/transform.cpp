@@ -5,7 +5,31 @@
 #include <cstdlib>
 #include <string_view>
 
+bool test_merkle() {
+    using B = std::byte;
+    std::array<ddm::Sha256Digest, 3> leaves{};
+    leaves[1].fill(B{1});
+    leaves[2].fill(B{2});
+    const auto root = ddm::merkle_root(leaves);
+    if (!ddm::aes_gcm_available()) {
+        return std::get<ddm::TransformError>(root) == ddm::TransformError::provider_unavailable;
+    }
+    constexpr ddm::Sha256Digest expected{
+        B{0xba}, B{0x8d}, B{0x94}, B{0xb7}, B{0xfb}, B{0xce}, B{0xca}, B{0xe7},
+        B{0xb8}, B{0x1c}, B{0x4c}, B{0x80}, B{0x57}, B{0x4f}, B{0xe2}, B{0x47},
+        B{0x34}, B{0xa6}, B{0x91}, B{0x7b}, B{0xf9}, B{0xc1}, B{0xec}, B{0xd6},
+        B{0x6f}, B{0xf3}, B{0xe0}, B{0xc3}, B{0x4e}, B{0xad}, B{0x46}, B{0x20},
+    };
+    std::swap(leaves[0], leaves[1]);
+    return std::get<ddm::Sha256Digest>(root) == expected &&
+           std::get<ddm::Sha256Digest>(ddm::merkle_root(leaves)) != expected &&
+           ddm::merkle_root({}) == ddm::sha256({});
+}
+
 int main() {
+    if (!test_merkle()) {
+        return EXIT_FAILURE;
+    }
     const std::string_view text = "123456789";
     const auto input = std::as_bytes(std::span{text.data(), text.size()});
     const std::vector expected(input.begin(), input.end());
