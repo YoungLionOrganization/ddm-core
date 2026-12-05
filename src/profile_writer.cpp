@@ -77,7 +77,7 @@ public:
         number(1, widths.length);
         number(1, widths.reference);
         number(1, widths.offset);
-        number(1, root == RootKind::list ? 1 : 0);
+        number(1, root == RootKind::mixed ? 2 : root == RootKind::list ? 1 : 0);
         number(2, 16 + widths.length);
         number(widths.length, 0);
     }
@@ -101,10 +101,9 @@ private:
     std::size_t limit_;
 };
 
-}  // namespace
-
-DocumentResult<std::vector<std::byte>> encode_container(std::span<const ContainerSection> sections,
-                                                       std::size_t max_output_bytes, ReadLimits verification) {
+DocumentResult<std::vector<std::byte>> encode_directory(
+    Profile profile, RootKind root, std::span<const ContainerSection> sections,
+    std::size_t max_output_bytes, ReadLimits verification) {
     try {
         ProfileOutput output(max_output_bytes);
         std::uint64_t max_id = 0;
@@ -113,7 +112,7 @@ DocumentResult<std::vector<std::byte>> encode_container(std::span<const Containe
         }
         const auto bound_width = width_for(max_output_bytes);
         const MetadataWidths widths{width_for(max_id), 1, bound_width, 1, bound_width};
-        output.bootstrap(Profile::container, RootKind::sections, widths);
+        output.bootstrap(profile, root, widths);
         output.number(widths.length, sections.size());
         const auto entry_width = widths.id + 2 + widths.offset + widths.length;
         if (sections.size() > output.remaining() / entry_width) {
@@ -141,6 +140,24 @@ DocumentResult<std::vector<std::byte>> encode_container(std::span<const Containe
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> encode_container(
+    std::span<const ContainerSection> sections, std::size_t max_output_bytes, ReadLimits verification) {
+    return encode_directory(Profile::container, RootKind::sections, sections,
+                            max_output_bytes, std::move(verification));
+}
+
+DocumentResult<std::vector<std::byte>> encode_standard_mixed(
+    std::span<const std::byte> fields, std::span<const std::byte> list,
+    std::size_t max_output_bytes, ReadLimits verification) {
+    constexpr auto standard = static_cast<std::uint8_t>(Profile::standard);
+    const std::array sections{ContainerSection{0, standard, true, fields},
+                              ContainerSection{1, standard, true, list}};
+    return encode_directory(Profile::standard, RootKind::mixed, sections,
+                            max_output_bytes, std::move(verification));
 }
 
 DocumentResult<std::vector<std::byte>> encode_encrypted_section(

@@ -458,6 +458,26 @@ void test_profile_writers() {
               DocumentErrorCode::resource_limit, "bound generated container");
 }
 
+void test_standard_mixed_writer() {
+    constexpr std::array data{B{42}};
+    const std::array values{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, data}};
+    const auto list = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::fixed, ddm::ValueType::unsigned_integer,
+        values, ddm::MetadataWidths{1, 1, 2, 1, 2}));
+    const auto mixed = std::get<std::vector<B>>(ddm::encode_standard_mixed(fixture, list));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(mixed));
+    check(reader.root_kind() == ddm::RootKind::mixed && !reader.validate_all(),
+          "validate generated StandardDDM mixed root");
+    const auto field = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
+    const auto element = std::get<std::optional<ddm::FieldValue>>(reader.at(0));
+    check(field && field->bytes == std::vector{B{20}} &&
+          element && element->bytes == std::vector{B{42}}, "access both generated children");
+    check(std::get<DocumentError>(ddm::encode_standard_mixed(list, fixture)).code ==
+              DocumentErrorCode::invalid_structure, "reject mixed children in the wrong order");
+    check(std::get<DocumentError>(ddm::encode_standard_mixed(fixture, list, 32)).code ==
+              DocumentErrorCode::resource_limit, "bound generated mixed root");
+}
+
 void test_schema_writer_layouts() {
     constexpr std::array one{B{7}};
     constexpr std::array text{B{0x41}, B{0x42}};
@@ -731,6 +751,7 @@ int main(int argc, char** argv) {
     test_blob_ranges();
     test_compressed_blob();
     test_profile_writers();
+    test_standard_mixed_writer();
     test_schema_writer_layouts();
     test_encrypted_container();
     test_canonical_values();

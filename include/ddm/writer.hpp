@@ -91,6 +91,12 @@ struct BlobChunkInput {
     std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits verification = {});
 
+// Wrap complete StandardDDM field and list documents in a 1.1 mixed root.
+// Each child retains its own wire version and metadata widths.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> encode_standard_mixed(
+    std::span<const std::byte> fields, std::span<const std::byte> list,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits verification = {});
+
 // Prepare an encrypted extent for a directory entry with the same identity.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_encrypted_section(
     ContainerSection plaintext, std::uint64_t key_id, const Aes256Key& key,
