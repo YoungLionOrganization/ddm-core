@@ -1,6 +1,17 @@
 # Getting started with DDM Core
 
-Run `make all` to build `ddm-inspect` and `make test test-inspect` to test the library and CLI. Compile consumers with C++20, include `include/`, and link the objects built from `src/binary.cpp` and `src/document.cpp`.
+Run `make all` to build `ddm-inspect` and `make test test-inspect` to test the library and CLI. To install the C++20 library and CLI, use CMake 3.20 or later.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+cmake --install build --config Release --prefix "$PWD/ddm-install"
+```
+
+Set `CMAKE_PREFIX_PATH` to that installation prefix in a consuming project.
+Call `find_package(DDMCore CONFIG REQUIRED)` and link your target with
+`target_link_libraries(your_target PRIVATE DDM::Core)`.
 
 ## Read one field
 
@@ -66,7 +77,7 @@ See the [candidate wire rules](https://github.com/YoungLionOrganization/ddm-spec
 
 ## Write a StandardDDM field root
 
-Include `ddm/writer.hpp` and compile `src/writer.cpp` alongside the reader.
+Include `ddm/writer.hpp` and link `DDM::Core`.
 Pass a span of `StandardField` descriptors to `encode_standard_fields`.
 Each descriptor supplies a numeric ID, field name, logical type and encoded
 payload bytes. The encoder selects shared widths, writes type information in
@@ -109,9 +120,40 @@ the target. Serialize writes and control the target directory.
   `publish_snapshot()` uses a fresh path without replacing a prior
   snapshot. `apply_snapshot_delta()` verifies a SHA-256 base, applies
   ordered byte edits and validates the result before publication. Delta
-  edits are currently a C++ API representation.
+  edits can be stored using `encode_delta_document()` or `ddm-inspect delta-create`.
 - Set `DDM_WITH_ZSTD=ON` and `DDM_WITH_OPENSSL=ON` in CMake to enable
   compressed BlobDDM and SHA-256/AES-256-GCM helpers. The default build
   has no codec dependencies. AES-GCM helpers authenticate before returning
   plaintext. Callers provide keys and associated data. CRC32C detects
   corruption in stored chunks.
+
+## Select providers and access modes
+
+- Set `DDM_WITH_LZ4=ON` and `DDM_WITH_DEFLATE=ON` to add the standalone
+  LZ4-frame and zlib-wrapped DEFLATE providers to `ddm/compression.hpp`.
+  BlobDDM 1.1 defines raw and Zstd chunks. A build without a provider returns
+  `provider_unavailable` if that codec is requested.
+- `open_shared_memory()` lets the reader and its views retain an owning
+  buffer. `open_mapped()` offers borrowed byte views when the file can be
+  mapped. `fixed_sequence_view()` decodes supported scalar values from
+  bounded bytes with explicit little-endian interpretation.
+- `LazyReader` supports bounded LRU or CLOCK caching, selective prefetch,
+  and cache metrics. `write_blob_stream()` processes one chunk at a time.
+  If the output must be published atomically, give it a temporary stream
+  and publish only after a successful write.
+
+## Inspect and publish files from the CLI
+
+```sh
+ddm-inspect analyze input.ddm --json
+ddm-inspect record records.ddm 0 7 --resolved
+ddm-inspect blob-range data.ddm 7 5
+ddm-inspect optimize values.ddm --dry-run
+ddm-inspect snapshot input.ddm snapshot.ddm
+ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm
+ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
+```
+
+Snapshot and delta commands require a fresh output path. Delta creation
+and application require OpenSSL for SHA-256. The delta writer emits a
+byte-range replacement based on the longest common prefix and suffix.

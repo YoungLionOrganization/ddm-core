@@ -17,14 +17,16 @@ The milestones below describe engineering work. Release claims require evidence 
 
 | Area | In main | Still required |
 |---|---|---|
-| Bootstrap and registries | Legacy 1.0 and development 1.1, opaque optional feature envelopes, field registry, section-local registries | Custom type definitions, registry inheritance, and full schema registry |
-| Logical values | NULL, BOOL, arbitrary-width integers, exact DECIMAL, FLOAT, temporal scalars, nested RECORD/LIST/TUPLE/UNION, scalar-keyed MAP and scalar SET, section-root references | Custom values, composite key identity, canonical comparison and remaining compound types |
-| StandardDDM | Field, list and mixed roots. Heterogeneous, variable, fixed and nullable offset-indexed lists. | Block-adaptive and schema-record lists, remaining composites, dynamic registry fields, and opaque optional field preservation |
-| SchemaDDM | Fixed and inline records, nullable and optional fields, defaults, fixed prefix with offset tail | Dynamic fields, capacity and overflow layouts, schema evolution |
-| PackedDDM | Fixed and variable sequences, adaptive blocks, fixed record arrays, RLE, bit packing, dictionary reads and machine-width UINT writing | General profile writer, full scalar and schema combinations, limit cases, and independent layout-level release evidence |
-| ContainerDDM | Bounded mixed sections, local headers and registries, unknown optional sections, section-root references | Expanded reference targets, extension framing, transformed sections and release-level compatibility fixtures |
-| Encoding and storage | Bounded reads, checked offsets and strides, indexed access, StandardDDM field writing, atomic replacement, read-only mapping, verified BlobDDM chunk reads, snapshot publication and checked delta application | Remaining codecs, general file writing and growth, persistent delta format, encrypted section framing |
-| Tools | `ddm-inspect` reports file framing, validates supported layouts, selects fields and elements, and upgrades 1.0 files to 1.1 | Semantic analyzer, general optimizer beyond PackedDDM UINT, conversion between layouts, and complete validation and reporting |
+| Bootstrap and registries | Legacy 1.0 and draft 1.1, bounded metadata, opaque optional envelopes and document-local fields | Custom type definitions, registry inheritance, stable object identities and versioned schema registry |
+| Logical values | Built-in scalar and compound values, canonical encoding, bounded integer and exact decimal arithmetic | Floating-point operations, composite key identity, and a public registry-aware equality and hash contract |
+| StandardDDM | Read and write field, list and mixed roots, including adaptive and shared-schema sequences | Independent general writer coverage and explicit registry-scope rules for list records |
+| SchemaDDM | Read and write modes 5–9, preserving absence, explicit null, defaults and local overflow | General hybrid records, constraints, schema evolution and transactional growth |
+| PackedDDM | General list and fixed-record writers, RLE, dictionary and a UINT packing optimizer | General signed bit packing, width tables, delta and frame-of-reference composition, and independent writer coverage |
+| ContainerDDM | Bounded children, local references, opaque optional section framing and AES-GCM sections | Directory editing, opaque payload access, object-reference semantics and relocation |
+| Storage and transforms | Read-only mapped views, cached lazy access, streamed raw and Zstd blobs, immutable copies and persisted byte deltas. Optional LZ4 and DEFLATE transform providers. | Writable mapping, COW blocks, streaming and semantic deltas, chain compaction, chunk encryption, Merkle integrity and signatures |
+| Tools and verification | JSON analysis, bounded sequence repacking, UINT optimization, source packaging and executable independent fixtures | General conversion and optimization, storage fault injection, independent evidence for uncovered layouts and complete profile results |
+
+See the [implementation status](docs/IMPLEMENTATION-STATUS.md) for current verified behavior and specific release blockers.
 
 Current format decisions are in the [bootstrap draft](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md). Each supported layout needs a reviewed positive and negative vector. The release gate records complete results by profile. A passing CI build alone only establishes the behavior exercised by that suite.
 
