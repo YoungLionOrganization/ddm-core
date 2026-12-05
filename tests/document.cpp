@@ -603,6 +603,30 @@ void test_persistent_delta(const std::filesystem::path& path) {
               DocumentErrorCode::invalid_structure, "reject invalid stored delta bounds");
 }
 
+void test_unused_type_descriptors() {
+    const auto expect = [](const auto& bytes, std::uint64_t offset, std::optional<std::uint64_t> id) {
+        const auto opened = DocumentReader::open_memory(std::as_bytes(std::span{bytes}));
+        const auto error = std::get<DocumentReader>(opened).validate_all();
+        check(error && error->code == DocumentErrorCode::unsupported_feature &&
+                  error->offset == offset && error->field_id == id, "reject an unused unsupported type");
+    };
+    constexpr auto sequence = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 17, 0, 0,
+        1, 0, 0xff,
+    });
+    expect(sequence, 19, std::nullopt);
+    constexpr auto schema = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 0, 2, 0, 1, 1, 1, 1, 1, 1, 17, 0, 0,
+        5, 0, 7, 1, 1, 3, 4, 4,
+    });
+    expect(schema, 23, 3);
+    constexpr auto fields = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 21, 0,
+        1, 5, 0xff, 1, 'x', 0,
+    });
+    expect(fields, 18, 5);
+}
+
 void test_dynamic_and_opaque() {
     auto bytes = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 25, 0,
@@ -711,6 +735,7 @@ int main(int argc, char** argv) {
     test_encrypted_container();
     test_canonical_values();
     test_dynamic_and_opaque();
+    test_unused_type_descriptors();
     test_general_sequence_writer();
     test_schema_capacity();
     test_registry_only_definitions();

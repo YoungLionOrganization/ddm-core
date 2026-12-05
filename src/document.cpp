@@ -234,6 +234,7 @@ struct DocumentReader::State {
     std::uint64_t body = 0;
     std::uint64_t field_count = 0;
     std::unordered_map<std::uint64_t, std::uint64_t> types;
+    std::optional<DocumentError> descriptor_error;
 
     void check_range(std::uint64_t offset, std::uint64_t count) const {
         if (offset > size || count > size - offset) {
@@ -453,12 +454,46 @@ struct DocumentReader::State {
         return {coefficient, exponent};
     }
 
+    bool supported_type(ValueType type) const noexcept {
+        switch (type) {
+            case ValueType::null:
+            case ValueType::boolean:
+            case ValueType::integer:
+            case ValueType::unsigned_integer:
+            case ValueType::string:
+            case ValueType::bytes:
+            case ValueType::reference:
+                return true;
+            case ValueType::floating:
+            case ValueType::decimal:
+            case ValueType::timestamp:
+            case ValueType::duration:
+            case ValueType::record:
+            case ValueType::list:
+            case ValueType::map:
+            case ValueType::set:
+            case ValueType::tuple:
+            case ValueType::union_value:
+            case ValueType::opaque:
+            case ValueType::dynamic:
+                return version.minor != 0;
+        }
+        return false;
+    }
+
+    void observe_descriptor(std::uint64_t raw_type, std::uint64_t offset,
+                            std::optional<std::uint64_t> id = std::nullopt) {
+        if (!descriptor_error && (raw_type > 0xff || !supported_type(static_cast<ValueType>(raw_type)))) {
+            descriptor_error = DocumentError{Code::unsupported_feature, offset, id};
+        }
+    }
+
     void validate_value(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
                         std::size_t depth, std::uint64_t& nodes) const {
+        if (!supported_type(type)) {
+            fail(Code::unsupported_feature, offset);
+        }
         if (composite(type)) {
-            if (version.minor == 0) {
-                fail(Code::unsupported_feature, offset);
-            }
             if (depth >= std::min<std::size_t>(limits.max_value_depth, 256)) {
                 fail(Code::resource_limit, offset);
             }
@@ -477,11 +512,6 @@ struct DocumentReader::State {
             return;
         }
 
-        if (version.minor == 0 && (type == ValueType::floating || type == ValueType::decimal ||
-                                   type == ValueType::timestamp || type == ValueType::duration ||
-                                   type == ValueType::opaque)) {
-            fail(Code::unsupported_feature, offset);
-        }
         switch (type) {
             case ValueType::floating:
                 if (bytes.size() != 4 && bytes.size() != 8) {
@@ -999,7 +1029,9 @@ struct DocumentReader::State {
         for (std::uint64_t i = 0; i < count; ++i) {
             const auto start = body;
             const auto id = read_uint(body, id_width);
+            const auto type_offset = body;
             const auto type = read_uint(body, type_width);
+            observe_descriptor(type, type_offset, id);
             const auto width = read_uint(body, length_width);
             if (!ids.insert(id).second || (width == 0 && profile == Profile::packed)) {
                 fail(Code::invalid_structure, start);
@@ -1695,7 +1727,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         for (std::uint64_t i = 0; i < entries; ++i) {
             const auto entry = prefix.size() + cursor.position();
             const auto id = next(state->id_width);
+            const auto type_offset = prefix.size() + cursor.position();
             const auto type = next(state->type_width);
+            state->observe_descriptor(type, type_offset, id);
             const auto name_length = next(state->length_width);
             const auto name_offset = prefix.size() + cursor.position();
             std::span<const Byte> name;
@@ -1764,7 +1798,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             return DocumentReader(std::move(state));
         }
         if (state->mode != 0 && state->mode < 10 && !state->record_mode()) {
+            const auto type_offset = state->body;
             state->common_type = state->read_uint(state->body, state->type_width);
+            state->observe_descriptor(state->common_type, type_offset);
         }
         if (state->mode == 2) {
             const auto stride_offset = state->body;
@@ -2294,7 +2330,7 @@ std::optional<DocumentError> DocumentReader::validate_all() const {
         } else {
             static_cast<void>(state_->scan(std::nullopt));
         }
-        return std::nullopt;
+        return state_->descriptor_error;
     } catch (const DocumentError& error) {
         return error;
     }
