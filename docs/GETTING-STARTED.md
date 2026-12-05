@@ -123,7 +123,10 @@ the target. Serialize writes and control the target directory.
   extension. See the format for the admitted key/member types.
 - `schema_info()` identifies the stored descriptor. `record_field()`
   preserves absence. `resolved_record_field()` applies a descriptor
-  default only to an absent field. Explicit NULL stays NULL.
+  default only to an absent field. Explicit NULL stays NULL. Use
+  `migrate_schema_records()` to re-encode compatible revisions under the same
+  schema ID. Hybrid mode 12 stores variable fields inline up to their declared
+  capacity and puts larger values in an overflow tail.
 - `encode_packed_uint()` compares complete fixed, RLE and bit-packed
   sizes and writes the smallest candidate. It accepts machine-width UINT
   values and returns all three sizes with its decision.
@@ -132,6 +135,8 @@ the target. Serialize writes and control the target directory.
   snapshot. `apply_snapshot_delta()` verifies a SHA-256 base, applies
   ordered byte edits and validates the result before publication. Delta
   edits can be stored using `encode_delta_document()` or `ddm-inspect delta-create`.
+  Use `--stream` to generate the edits with bounded buffers. `apply_field_delta()`
+  applies a guarded batch to registered StandardDDM root fields.
 - Set `DDM_WITH_ZSTD=ON` and `DDM_WITH_OPENSSL=ON` in CMake to enable
   compressed BlobDDM and SHA-256/AES-256-GCM helpers. The default build
   has no codec dependencies. AES-GCM helpers authenticate before returning
@@ -145,11 +150,16 @@ the target. Serialize writes and control the target directory.
   BlobDDM 1.1 maps raw, Zstd, LZ4-frame and zlib-wrapped DEFLATE chunks.
   A build without a provider returns `provider_unavailable` if its codec
   is requested. Set `max_decompressed_chunk_bytes` or `max_decompression_ratio`
-  in `ReadLimits` to restrict expansion further.
+  in `ReadLimits` to restrict expansion further. Use
+  `encode_authenticated_blob()` with OpenSSL for mode 13. Configure
+  `ReadLimits::blob_key` to resolve the stored key IDs. Each touched chunk
+  must authenticate before the reader returns or streams that chunk.
 - `open_shared_memory()` lets the reader and its views retain an owning
   buffer. `open_mapped()` offers borrowed byte views when the file can be
   mapped. `fixed_sequence_view()` decodes supported scalar values from
-  bounded bytes with explicit little-endian interpretation.
+  bounded bytes with explicit little-endian interpretation. `MappedEdit`
+  supplies mutable private bytes and bounded resize. Its publish method
+  validates the edited document before creating a fresh output path.
 - `LazyReader` supports bounded LRU or CLOCK caching, selective prefetch,
   and cache metrics. `write_blob_stream()` processes one chunk at a time.
   If the output must be published atomically, give it a temporary stream
@@ -163,7 +173,7 @@ ddm-inspect record records.ddm 0 7 --resolved
 ddm-inspect blob-range data.ddm 7 5
 ddm-inspect optimize values.ddm --dry-run
 ddm-inspect snapshot input.ddm snapshot.ddm
-ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm
+ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm --stream
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
