@@ -82,7 +82,7 @@ void help(std::ostream& stream) {
               "       ddm-inspect blob-range FILE OFFSET LENGTH | blob-extract FILE OFFSET LENGTH\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
-              "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT\n"
+              "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT [--stream]\n"
               "       ddm-inspect delta-apply BASE DELTA OUTPUT | delta-compact BASE OUTPUT DELTA...\n"
               "       ddm-inspect --help | version\n";
 }
@@ -283,6 +283,13 @@ int main(int argc, char** argv) {
             return report(*error);
         }
         std::cout << "Wrote validated snapshot\n";
+        return 0;
+    }
+    if (argc == 6 && command == "delta-create" && std::string_view(argv[5]) == "--stream") {
+        if (const auto error = ddm::create_delta_file_streaming(argv[2], argv[3], argv[4])) {
+            return report(*error);
+        }
+        std::cout << "Wrote DeltaDDM\n";
         return 0;
     }
     if (argc == 5 && (command == "delta-create" || command == "delta-apply")) {

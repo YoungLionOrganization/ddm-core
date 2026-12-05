@@ -250,10 +250,18 @@ def main():
         delta = path.with_name("change.ddm")
         restored = path.with_name("restored.ddm")
         result = run("delta-create", path, target, delta)
+        streamed = path.with_name("streamed.ddm")
+        stream_result = run("delta-create", path, target, streamed, "--stream")
         if "provider_unavailable" in result.stderr:
             assert result.returncode == 1 and not delta.exists(), result
+            assert "provider_unavailable" in stream_result.stderr and not streamed.exists(), stream_result
         else:
             assert result.returncode == 0, result
+            assert stream_result.returncode == 0, stream_result
+            stream_output = path.with_name("stream-output.ddm")
+            stream_apply = run("delta-apply", path, streamed, stream_output)
+            assert stream_apply.returncode == 0, stream_apply
+            assert stream_output.read_bytes() == target.read_bytes()
             assert "DeltaDDM" in run("validate", delta).stdout
             applied = run("delta-apply", path, delta, restored)
             assert applied.returncode == 0, applied
