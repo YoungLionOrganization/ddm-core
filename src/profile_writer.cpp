@@ -234,7 +234,9 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
     SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
     try {
         ProfileOutput output(max_output_bytes);
-        if (layout != SchemaLayout::inline_fields && layout != SchemaLayout::presence &&
+        const bool defaults_allowed = layout == SchemaLayout::presence;
+        const bool presence = defaults_allowed || layout == SchemaLayout::presence_without_defaults;
+        if (layout != SchemaLayout::inline_fields && !presence &&
             layout != SchemaLayout::offset_tail && layout != SchemaLayout::capacity) {
             output.fail(DocumentErrorCode::unsupported_feature);
         }
@@ -249,7 +251,6 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
         output.number(widths.id, schema.id);
         output.number(widths.length, schema.revision);
         output.number(widths.length, fields.size());
-        const bool presence = layout == SchemaLayout::presence;
         const bool offset_tail = layout == SchemaLayout::offset_tail;
         const bool capacity = layout == SchemaLayout::capacity;
         const bool variable = std::ranges::any_of(fields, [](const SchemaFieldInput& field) {
@@ -272,7 +273,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
                 output.number(1, (field.optional ? 1u : 0u) | (field.nullable ? 2u : 0u) |
                                      (field.default_value ? 4u : 0u));
                 if (const auto& fallback = field.default_value) {
-                    if (!field.optional || fallback->type != field.type) {
+                    if (!defaults_allowed || !field.optional || fallback->type != field.type) {
                         output.fail(DocumentErrorCode::invalid_structure);
                     }
                     output.number(widths.length, fallback->bytes.size());

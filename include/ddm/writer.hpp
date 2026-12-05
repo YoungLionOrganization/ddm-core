@@ -120,7 +120,9 @@ struct SchemaFieldInput {
 };
 
 using RecordInput = std::span<const std::optional<RecordValueInput>>;
-enum class SchemaLayout { inline_fields = 5, presence = 7, offset_tail = 8, capacity = 9 };
+enum class SchemaLayout {
+    inline_fields = 5, presence_without_defaults = 6, presence = 7, offset_tail = 8, capacity = 9,
+};
 
 // Record entries follow schema declaration order. Widths govern both
 // metadata and the framing of any supplied context-dependent payloads.

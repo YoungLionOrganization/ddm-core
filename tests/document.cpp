@@ -105,6 +105,27 @@ void test_nullable_schema() {
     check(!std::get<std::optional<ddm::FieldValue>>(reader.record_field(0, 8)), "absent field");
     const auto value = std::get<std::optional<ddm::FieldValue>>(reader.record_field(1, 8));
     check(value && value->type == ddm::ValueType::null, "explicitly null field");
+    constexpr std::array first_value{B{20}};
+    constexpr std::array second_value{B{21}};
+    const std::array first{std::optional{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, first_value}},
+                           std::optional<ddm::RecordValueInput>{}};
+    const std::array second{std::optional{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, second_value}},
+                            std::optional{ddm::RecordValueInput{ddm::ValueType::null, {}}}};
+    const std::array records{ddm::RecordInput{first}, ddm::RecordInput{second}};
+    std::array fields{ddm::SchemaFieldInput{7, ddm::ValueType::unsigned_integer, 1},
+                      ddm::SchemaFieldInput{8, ddm::ValueType::string, 0, true, true}};
+    constexpr ddm::MetadataWidths widths{1, 1, 2, 1, 2};
+    constexpr auto mode = ddm::SchemaLayout::presence_without_defaults;
+    const auto encoded = std::get<std::vector<B>>(
+        ddm::encode_schema_records({1, 1}, fields, records, mode, widths));
+    auto expected = bytes;
+    expected[5] = 1;
+    check(std::ranges::equal(encoded, std::as_bytes(std::span{expected})),
+          "match the legacy presence framing with a 1.1 header");
+    fields[1].default_value = ddm::RecordValueInput{ddm::ValueType::string, {}};
+    check(std::get<DocumentError>(ddm::encode_schema_records({1, 1}, fields, records, mode, widths)).code ==
+              DocumentErrorCode::invalid_structure, "mode 6 cannot encode defaults");
+
     auto bad = bytes;
     bad[39] = 3;  // Validity cannot mark the absent field as valid.
     const auto invalid = std::get<ddm::DocumentReader>(
