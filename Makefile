@@ -100,7 +100,7 @@ test-blob-stream:
 .PHONY: test-revisions
 test-revisions:
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp tests/revisions.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp tests/revisions.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
 	"$$scratch/test" "$$scratch/revisions"
 
 .PHONY: test-compression

@@ -2,6 +2,7 @@
 
 #include "ddm/revisions.hpp"
 #include "ddm/blocks.hpp"
+#include "ddm/mapped_edit.hpp"
 #include "ddm/writer.hpp"
 
 #include <algorithm>
@@ -52,6 +53,27 @@ std::vector<B> document(std::string_view content) {
     const std::array fields{StandardField{1, "content", ValueType::string,
                                          std::as_bytes(std::span{content})}};
     return std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+}
+
+void exercise_mapped_edit(const std::filesystem::path& directory) {
+    const auto source = directory / "mapped-source.ddm";
+    const auto target = directory / "mapped-target.ddm";
+    const auto original = document("abc");
+    write_bytes(source, original);
+    auto edit = std::get<MappedEdit>(MappedEdit::open(source, original.size() + 1));
+    check(edit.bytes().back() == B{'c'}, "open a private writable snapshot mapping");
+    edit.bytes().back() = B{0xff};
+    check_error(edit.publish(target), Code::invalid_utf8, "reject an invalid staged edit");
+    check(!std::filesystem::exists(target) && read_bytes(source) == original, "preserve the original and destination");
+    edit.bytes().back() = B{'d'};
+    check(!edit.resize(original.size() + 1) && edit.bytes().back() == B{0}, "bounded growth zero-fills new bytes");
+    check(!edit.resize(original.size()), "resize back to the verified extent");
+    check_error(edit.resize(original.size() + 2), Code::resource_limit, "enforce the edit limit");
+    check(!edit.publish(target), "publish a valid private edit as a fresh snapshot");
+    auto expected = original;
+    expected.back() = B{'d'};
+    check(read_bytes(target) == expected && read_bytes(source) == original, "publish without modifying the source");
+    check_error(edit.publish(target), Code::destination_exists, "a repeated edit cannot replace the published snapshot");
 }
 
 void exercise_blocks(const std::filesystem::path& directory) {
@@ -259,5 +281,6 @@ int main(int argc, char** argv) {
     check(std::filesystem::create_directory(directory), "create a fresh revision test directory");
     exercise_revisions(directory);
     exercise_blocks(directory);
+    exercise_mapped_edit(directory);
     std::filesystem::remove_all(directory);
 }
