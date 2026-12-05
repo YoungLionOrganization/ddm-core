@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -205,6 +206,11 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     blob_range(std::uint64_t offset, std::size_t length) const;
+    // Write a logical range to a caller-owned binary stream, one verified
+    // chunk at a time. On failure the stream may contain a verified prefix.
+    [[nodiscard]] std::optional<DocumentError> stream_blob_range(
+        std::uint64_t offset, std::uint64_t length, std::ostream& output) const;
+
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     canonical_bytes(const FieldValue& value) const;
     [[nodiscard]] std::optional<DeltaInfo> delta_info() const noexcept;

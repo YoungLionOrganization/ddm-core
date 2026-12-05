@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 namespace {
 
@@ -391,11 +392,29 @@ void test_blob_ranges() {
     check(reader.blob_size() == 18 && !reader.validate_all(), "validate chunked resource");
     const auto range = std::get<std::vector<B>>(reader.blob_range(7, 4));
     check(range == std::vector{B{0x38}, B{0x39}, B{0x31}, B{0x32}}, "read cross-chunk range");
+    ddm::ReadLimits limits;
+    limits.max_value_bytes = 9;
+    const auto bounded = std::get<DocumentReader>(DocumentReader::open_memory(input, limits));
+    check(std::get<DocumentError>(bounded.blob_range(0, 18)).code == DocumentErrorCode::resource_limit,
+          "owning range honors its materialization cap");
+    std::ostringstream output;
+    check(!bounded.stream_blob_range(0, 18, output) && output.str() == "123456789123456789",
+          "stream a range larger than the owning cap with bounded chunks");
+    check(!bounded.stream_blob_range(18, 0, output), "stream an empty range at EOF");
+    check(bounded.stream_blob_range(17, 2, output)->code == DocumentErrorCode::invalid_structure,
+          "reject a range outside the logical blob");
+    std::ostream failed(nullptr);
+    failed.exceptions(std::ios::goodbit);
+    check(bounded.stream_blob_range(7, 1, failed)->code == DocumentErrorCode::io_error,
+          "report a failed stream write");
     bytes.back() = 0;
     const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(input));
     check(std::get<std::vector<B>>(damaged.blob_range(0, 9)).size() == 9, "read unaffected chunk");
     const auto error = damaged.validate_all();
     check(error && error->code == DocumentErrorCode::integrity_failure, "detect corrupted blob chunk");
+    std::ostringstream prefix;
+    check(damaged.stream_blob_range(7, 4, prefix)->code == DocumentErrorCode::integrity_failure &&
+          prefix.str() == "89", "stream only a verified prefix when a later chunk is damaged");
 }
 
 void test_compressed_blob() {

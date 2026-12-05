@@ -1511,28 +1511,40 @@ struct DocumentReader::State {
         return FieldValue{ValueType::bytes, std::get<std::vector<Byte>>(std::move(decoded))};
     }
 
-    std::vector<Byte> blob_part(std::uint64_t offset, std::size_t length) const {
+    void check_blob_range(std::uint64_t offset, std::uint64_t length) const {
         if (offset > logical_size || length > logical_size - offset) {
             fail(Code::invalid_structure, offset);
         }
+    }
+
+    template<class Consume>
+    void visit_blob_range(std::uint64_t offset, std::uint64_t length, Consume consume) const {
+        if (length == 0) {
+            return;
+        }
+        auto chunk = std::prev(std::ranges::upper_bound(chunks, offset, {}, &BlobChunk::first));
+        while (length != 0) {
+            const auto bytes = read_blob_chunk(*chunk);
+            const auto within = static_cast<std::size_t>(offset - chunk->first);
+            const auto count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(length, bytes.bytes.size() - within));
+            consume(std::span{bytes.bytes}.subspan(within, count), offset);
+            offset += count;
+            length -= count;
+            ++chunk;
+        }
+    }
+
+    std::vector<Byte> blob_part(std::uint64_t offset, std::size_t length) const {
+        check_blob_range(offset, length);
         std::vector<Byte> result;
         if (length > limits.max_value_bytes || length > result.max_size()) {
             fail(Code::resource_limit, offset);
         }
-        if (length == 0) {
-            return result;
-        }
         result.reserve(length);
-        auto chunk = std::prev(std::ranges::upper_bound(chunks, offset, {}, &BlobChunk::first));
-        while (result.size() < length) {
-            const auto bytes = read_blob_chunk(*chunk);
-            const auto within = static_cast<std::size_t>(offset - chunk->first);
-            const auto count = std::min(length - result.size(), bytes.bytes.size() - within);
-            const auto range = std::span{bytes.bytes}.subspan(within, count);
-            result.insert(result.end(), range.begin(), range.end());
-            offset += count;
-            ++chunk;
-        }
+        visit_blob_range(offset, length, [&](auto bytes, auto) {
+            result.insert(result.end(), bytes.begin(), bytes.end());
+        });
         return result;
     }
 
@@ -2425,6 +2437,35 @@ DocumentReader::blob_range(std::uint64_t offset, std::size_t length) const {
             fail(Code::invalid_structure, 6);
         }
         return state_->blob_part(offset, length);
+    } catch (const DocumentError& error) {
+        return error;
+    }
+}
+
+std::optional<DocumentError> DocumentReader::stream_blob_range(
+    std::uint64_t offset, std::uint64_t length, std::ostream& output) const {
+    try {
+        if (state_->profile != Profile::blob) {
+            fail(Code::invalid_structure, 6);
+        }
+        state_->check_blob_range(offset, length);
+        state_->visit_blob_range(offset, length, [&](std::span<const Byte> bytes, std::uint64_t logical_offset) {
+            while (!bytes.empty()) {
+                const auto count = static_cast<std::size_t>(std::min<std::uintmax_t>(
+                    bytes.size(), std::numeric_limits<std::streamsize>::max()));
+                try {
+                    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(count));
+                } catch (const std::ios_base::failure&) {
+                    fail(Code::io_error, logical_offset);
+                }
+                if (!output) {
+                    fail(Code::io_error, logical_offset);
+                }
+                bytes = bytes.subspan(count);
+                logical_offset += count;
+            }
+        });
+        return std::nullopt;
     } catch (const DocumentError& error) {
         return error;
     }
