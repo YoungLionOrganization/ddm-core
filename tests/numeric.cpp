@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-#include "ddm/numeric.hpp"
+#include "ddm/schema.hpp"
 
 #include <array>
 #include <cstdlib>
@@ -32,6 +32,34 @@ int main() {
         std::get<DocumentError>(encode_decimal(decimal, 0)).code != DocumentErrorCode::invalid_width ||
         std::get<DocumentError>(decode_decimal(context, {ValueType::decimal, {B{1}}})).code !=
             DocumentErrorCode::truncated_input) {
+        return EXIT_FAILURE;
+    }
+    constexpr auto schema = std::to_array<unsigned char>({
+        'D', 'D', 'M', 0, 1, 1, 2, 0, 1, 1, 1, 1, 1, 1, 17, 0, 0,
+        6, 2, 7, 1, 2, 4, 3, 2, 1, 6, 5, 0, 2,
+        3, 2, 2, 0, 4, 3, 1, 0, 0,
+    });
+    const auto records = std::get<DocumentReader>(DocumentReader::open_memory(std::as_bytes(std::span{schema})));
+    constexpr std::array allowed{ValueType::unsigned_integer};
+    std::array rules{SchemaFieldConstraint{.id = 4, .required = true, .allowed_types = allowed},
+                     SchemaFieldConstraint{.id = 6, .required = true, .nullable = true, .maximum_bytes = 0}};
+    const auto missing = validate_schema_record(records, 0, rules);
+    if (!missing || missing->code != DocumentErrorCode::constraint_violation || missing->field_id != 4 ||
+        validate_schema_record(records, 1, rules)) {
+        return EXIT_FAILURE;
+    }
+    rules[0].required = false;
+    rules[1].nullable = false;
+    rules[0].minimum_value = std::get<FieldValue>(encode_integer(Integer::from_signed(-1)));
+    if (validate_schema_record(records, 0, rules) ||
+        validate_schema_record(records, 1, rules)->field_id != 6) {
+        return EXIT_FAILURE;
+    }
+    rules[1].nullable = true;
+    rules[0].minimum_value = std::get<FieldValue>(encode_integer(Integer::from_unsigned(1)));
+    const auto below_minimum = validate_schema_record(records, 1, rules);
+    if (!below_minimum || below_minimum->code != DocumentErrorCode::constraint_violation ||
+        below_minimum->field_id != 4) {
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

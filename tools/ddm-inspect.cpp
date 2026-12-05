@@ -33,6 +33,7 @@ std::string_view error_name(ddm::DocumentErrorCode code) {
         case provider_unavailable: return "provider_unavailable";
         case key_unavailable: return "key_unavailable";
         case durability_uncertain: return "durability_uncertain";
+        case constraint_violation: return "constraint_violation";
         case destination_exists: return "destination_exists";
         case integrity_failure: return "integrity_failure";
         case resource_limit: return "resource_limit";
