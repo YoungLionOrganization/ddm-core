@@ -56,6 +56,13 @@ struct FieldInput {
     MetadataWidths widths, std::span<const FeatureEnvelope> features = {},
     std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+// Change metadata widths of a StandardDDM field root. Nested framing is
+// re-encoded, while stable field IDs, declarations and scalar bytes survive.
+// Opaque values and optional features require unchanged widths.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> reencode_standard_fields(
+    std::span<const std::byte> source, MetadataWidths widths,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 struct FieldMutation {
     std::uint64_t id;
     // nullopt removes the root value. An empty span stores an empty payload.

@@ -2,6 +2,7 @@
 
 #include "ddm/writer.hpp"
 #include "ddm/binary.hpp"
+#include "reencode.hpp"
 
 #include <algorithm>
 #include <array>
@@ -205,6 +206,80 @@ DocumentResult<std::vector<std::byte>> encode_container_with_fields(
         directory.push_back({child.id, static_cast<std::uint8_t>(Profile::standard), child.required, owned.back()});
     }
     return encode_container(directory, max_output_bytes, std::move(verification));
+}
+
+DocumentResult<std::vector<std::byte>> reencode_standard_fields(
+    std::span<const std::byte> source, MetadataWidths widths, std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    if (!detail::valid_widths(widths)) {
+        return DocumentError{Code::invalid_width, 8, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(source, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& reader = std::get<DocumentReader>(opened);
+    const auto info = reader.info();
+    if (info.profile != Profile::standard || info.root != RootKind::fields) {
+        return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+    }
+    if (const auto error = reader.validate_all()) {
+        return *error;
+    }
+    if (detail::same_widths(info, widths)) {
+        if (source.size() > max_output_bytes) {
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        return std::vector<std::byte>(source.begin(), source.end());
+    }
+    if (!reader.features().empty()) {
+        return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+    }
+
+    const auto definitions = reader.field_registry();
+    const auto charge = sizeof(FieldInput) + sizeof(std::vector<std::byte>);
+    if (definitions.size() > max_output_bytes / sizeof(FieldDefinition) ||
+        info.entry_count > (max_output_bytes - definitions.size() * sizeof(FieldDefinition)) / charge) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    std::vector<FieldDefinition> registry;
+    registry.reserve(definitions.size());
+    for (const auto& field : definitions) {
+        registry.push_back({field.id, field.name, static_cast<ValueType>(field.type_id)});
+    }
+    std::vector<std::vector<std::byte>> payloads;
+    std::vector<FieldInput> fields;
+    payloads.reserve(static_cast<std::size_t>(info.entry_count));
+    fields.reserve(static_cast<std::size_t>(info.entry_count));
+    auto remaining = max_output_bytes - definitions.size() * sizeof(FieldDefinition) -
+                     static_cast<std::size_t>(info.entry_count) * charge;
+    BinaryReader body(source.subspan(static_cast<std::size_t>(info.header_bytes) + info.length_width));
+    for (std::uint64_t i = 0; i < info.entry_count; ++i) {
+        const auto offset = info.header_bytes + info.length_width + body.position();
+        std::uint64_t id = 0;
+        std::uint64_t length = 0;
+        std::span<const std::byte> value;
+        if (body.read_uint_le(info.id_width, id) != BinaryError::none ||
+            body.read_uint_le(info.length_width, length) != BinaryError::none || length > source.size() ||
+            body.read_bytes(static_cast<std::size_t>(length), value) != BinaryError::none) {
+            return DocumentError{Code::truncated_input, offset, id};
+        }
+        const auto type = static_cast<ValueType>(reader.field_definition(id)->type_id);
+        detail::ValueReencoder engine(reader, widths, std::min(remaining, limits.max_value_bytes),
+                                      limits.max_value_depth);
+        auto result = engine.encode(type, value);
+        if (const auto* error = std::get_if<DocumentError>(&result)) {
+            return DocumentError{error->code, offset, id};
+        }
+        const auto& saved = payloads.emplace_back(std::get<std::vector<std::byte>>(std::move(result)));
+        if (saved.capacity() > remaining) {
+            return DocumentError{Code::resource_limit, offset, id};
+        }
+        remaining -= saved.capacity();
+        fields.push_back({id, saved});
+    }
+    return encode_fields(std::span<const FieldDefinition>(registry), std::span<const FieldInput>(fields),
+                         {}, reader.version().minor, max_output_bytes, widths);
 }
 
 DocumentResult<std::vector<std::byte>> mutate_standard_fields(

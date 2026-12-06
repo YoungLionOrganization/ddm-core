@@ -1083,6 +1083,42 @@ void test_nested_standard_edit() {
           DocumentErrorCode::invalid_width, "reject length width overflow in an ancestor");
 }
 
+void test_standard_width_reencoding() {
+    // RECORD fields are registry-typed. Only the DYNAMIC member carries TYPE.
+    constexpr auto nested = std::to_array<unsigned char>({
+        2, 2, 5, 7, 1, 1, 1, 0xff, 3, 4, 1, 3, 1, 42,
+    });
+    constexpr std::array registry{
+        ddm::FieldDefinition{1, "record", ddm::ValueType::record},
+        ddm::FieldDefinition{2, "amount", ddm::ValueType::dynamic},
+        ddm::FieldDefinition{3, "items", ddm::ValueType::list},
+    };
+    const auto source = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        registry, std::array{ddm::FieldInput{1, std::as_bytes(std::span{nested})}}, {1, 1, 1, 1, 1}));
+    constexpr ddm::MetadataWidths widths{2, 2, 3, 2, 2};
+    const auto wide = std::get<std::vector<B>>(ddm::reencode_standard_fields(source, widths));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(wide));
+    constexpr auto expected = std::to_array<unsigned char>({
+        2, 0, 0,
+        2, 0, 10, 0, 0, 7, 0, 1, 0, 0, 1, 1, 0, 0, 0xff,
+        3, 0, 9, 0, 0, 1, 0, 0, 3, 0, 1, 0, 0, 42,
+    });
+    const auto record = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+    check(record && std::ranges::equal(record->bytes, std::as_bytes(std::span{expected})),
+          "rewrite nested IDs, lengths and dynamic type tags using their target widths");
+    check(std::get<std::vector<B>>(ddm::reencode_standard_fields(wide, {1, 1, 1, 1, 1})) == source,
+          "widen and narrow without changing the encoded logical payloads");
+    check(std::get<DocumentError>(ddm::reencode_standard_fields(source, widths, 8)).code ==
+          DocumentErrorCode::resource_limit, "bound output and intermediate payloads");
+    const std::array opaque{ddm::FeatureEnvelope{513, false, {B{0xaa}}}};
+    const auto extended = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        registry, std::array{ddm::FieldInput{1, std::as_bytes(std::span{nested})}}, {1, 1, 1, 1, 1}, opaque));
+    check(std::get<DocumentError>(ddm::reencode_standard_fields(extended, widths)).code ==
+          DocumentErrorCode::unsupported_feature, "protect unknown width-dependent metadata");
+    check(std::get<std::vector<B>>(ddm::reencode_standard_fields(extended, {1, 1, 1, 1, 1})) == extended,
+          "retain optional features in unchanged context");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -1259,6 +1295,7 @@ int main(int argc, char** argv) {
     test_standard_mutation();
     test_standard_registry_edits();
     test_nested_standard_edit();
+    test_standard_width_reencoding();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
