@@ -8,6 +8,7 @@
 #include <bit>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ddm {
 namespace {
@@ -209,8 +210,16 @@ DocumentResult<std::vector<std::byte>> encode_container_with_fields(
 DocumentResult<std::vector<std::byte>> mutate_standard_fields(
     std::span<const std::byte> source, std::span<const FieldMutation> changes,
     std::size_t max_output_bytes, ReadLimits limits) {
+    return edit_standard_fields(source, {}, {}, changes, max_output_bytes, std::move(limits));
+}
+
+DocumentResult<std::vector<std::byte>> edit_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames, std::span<const FieldMutation> changes,
+    std::size_t max_output_bytes, ReadLimits limits) {
     using Code = DocumentErrorCode;
-    if (changes.size() > limits.max_fields) {
+    if (changes.size() > limits.max_fields || declarations.size() > limits.max_fields ||
+        renames.size() > limits.max_fields) {
         return DocumentError{Code::resource_limit, 0, std::nullopt};
     }
     const auto opened = DocumentReader::open_memory(source, limits);
@@ -224,9 +233,35 @@ DocumentResult<std::vector<std::byte>> mutate_standard_fields(
     if (const auto error = reader.validate_all()) {
         return *error;
     }
+    const auto original = reader.field_registry();
+    std::vector<FieldDefinition> registry;
+    if (declarations.size() > limits.max_fields - original.size() ||
+        original.size() > registry.max_size() || declarations.size() > registry.max_size() - original.size()) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    std::unordered_map<std::uint64_t, std::string_view> names;
+    for (const auto& rename : renames) {
+        if (!reader.field_definition(rename.id) || !names.emplace(rename.id, rename.name).second) {
+            return DocumentError{Code::invalid_structure, 0, rename.id};
+        }
+    }
+    registry.reserve(original.size() + declarations.size());
+    for (const auto& field : original) {
+        const auto rename = names.find(field.id);
+        registry.push_back({field.id, rename == names.end() ? std::string_view(field.name) : rename->second,
+                            static_cast<ValueType>(field.type_id)});
+    }
+    std::unordered_set<std::uint64_t> added;
+    for (const auto& declaration : declarations) {
+        if (reader.field_definition(declaration.id) || !added.insert(declaration.id).second) {
+            return DocumentError{Code::invalid_structure, 0, declaration.id};
+        }
+        registry.push_back(declaration);
+    }
     std::unordered_map<std::uint64_t, const FieldMutation*> pending;
     for (const auto& change : changes) {
-        if (!reader.field_definition(change.id) || !pending.emplace(change.id, &change).second) {
+        if ((!reader.field_definition(change.id) && !added.contains(change.id)) ||
+            !pending.emplace(change.id, &change).second) {
             return DocumentError{Code::invalid_structure, 0, change.id};
         }
         if (change.replacement && change.replacement->size() > limits.max_value_bytes) {
@@ -266,11 +301,6 @@ DocumentResult<std::vector<std::byte>> mutate_standard_fields(
     }
     if (values.size() > limits.max_fields) {
         return DocumentError{Code::resource_limit, info.header_bytes, std::nullopt};
-    }
-    std::vector<FieldDefinition> registry;
-    registry.reserve(reader.field_registry().size());
-    for (const auto& field : reader.field_registry()) {
-        registry.push_back({field.id, field.name, static_cast<ValueType>(field.type_id)});
     }
     const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
     return encode_fields(std::span<const FieldDefinition>(registry), std::span<const FieldInput>(values),

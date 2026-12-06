@@ -1014,6 +1014,43 @@ void test_standard_mutation() {
           "preserve opaque envelopes and distinguish empty payload from absence");
 }
 
+void test_standard_registry_edits() {
+    constexpr std::array value{B{17}};
+    const std::array additions{ddm::FieldDefinition{9, "new", ddm::ValueType::unsigned_integer}};
+    const std::array renames{ddm::FieldRename{2, "years"}};
+    const std::array changes{ddm::FieldMutation{9, std::span<const B>{value}}};
+    const auto edited = std::get<std::vector<B>>(
+        ddm::edit_standard_fields(fixture, additions, renames, changes));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(edited));
+    check(reader.version() == ddm::FormatVersion{1, 0} && !reader.validate_all() &&
+          reader.field_definition(2)->name == "years" &&
+          reader.field_definition(2)->type_id == static_cast<unsigned>(ddm::ValueType::unsigned_integer) &&
+          reader.field_registry().back().id == 9 &&
+          std::get<std::optional<ddm::FieldValue>>(reader.field(9))->bytes == std::vector(value.begin(), value.end()),
+          "rename and declare stable IDs in an atomic batch with root changes");
+    check(std::get<DocumentError>(ddm::edit_standard_fields(
+        fixture, std::array{ddm::FieldDefinition{2, "new", ddm::ValueType::string}}, {}, {})).field_id == 2,
+        "reject reuse of an existing ID");
+    const auto repeated = std::array{renames[0], renames[0]};
+    check(std::get<DocumentError>(ddm::edit_standard_fields(fixture, additions, repeated, changes)).code ==
+          DocumentErrorCode::invalid_structure, "reject multiple renames for the same ID");
+    check(std::get<DocumentError>(ddm::edit_standard_fields(
+        fixture, std::array{ddm::FieldDefinition{256, "wide", ddm::ValueType::bytes}}, {}, {})).code ==
+        DocumentErrorCode::invalid_width, "preserve the source ID width");
+    const std::array opaque_feature{ddm::FeatureEnvelope{513, false, {B{0xaa}, B{0xbb}}}};
+    constexpr std::array nested{B{1}, B{9}, B{1}, B{17}};
+    const std::array registry{ddm::FieldDefinition{1, "record", ddm::ValueType::record}, additions[0]};
+    const auto source = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        registry, std::array{ddm::FieldInput{1, nested}}, {1, 1, 1, 1, 1}, opaque_feature));
+    const auto renamed = std::get<std::vector<B>>(
+        ddm::edit_standard_fields(source, {}, std::array{ddm::FieldRename{9, "member"}}, {}));
+    const auto extended = std::get<DocumentReader>(DocumentReader::open_memory(renamed));
+    const auto record = std::get<std::optional<ddm::FieldValue>>(extended.field(1));
+    check(record && std::ranges::equal(record->bytes, nested) && extended.field_definition(9)->name == "member" &&
+          extended.features()[0].payload == opaque_feature[0].payload && !extended.validate_all(),
+          "preserve opaque features and nested wire IDs when renaming");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -1188,6 +1225,7 @@ int main(int argc, char** argv) {
     test_registry_only_definitions();
     test_registered_sequence();
     test_standard_mutation();
+    test_standard_registry_edits();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

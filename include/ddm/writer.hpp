@@ -68,6 +68,19 @@ struct FieldMutation {
     std::span<const std::byte> source, std::span<const FieldMutation> changes,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+struct FieldRename {
+    std::uint64_t id;
+    std::string_view name;
+};
+
+// Declare new IDs and rename existing entries without changing their types.
+// Field changes may use newly declared IDs. The edit preserves wire widths,
+// declaration order, existing payloads and optional feature envelopes.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> edit_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames, std::span<const FieldMutation> changes,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
