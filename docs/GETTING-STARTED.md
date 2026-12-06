@@ -216,6 +216,17 @@ Compaction verifies each intermediate revision in order and publishes only the f
   `fixed_record_field_view()` borrows a fixed-stride payload where the
   backing supports views.
 
+## Edit StandardDDM field roots
+
+`edit_standard_fields()` adds declarations and renames existing ones in the
+same batch as root-value changes. New values can use IDs declared by that
+batch. Retained children keep their encoded payloads and declaration IDs.
+`replace_standard_record_field()` takes an array of registered field IDs.
+Each intermediate value must be a RECORD, including records wrapped in
+DYNAMIC. Encode a replacement with the existing widths and include the
+TYPE prefix for a dynamic leaf. The operation validates the rebuilt
+document before returning bytes.
+
 ## Rebuild directories and store immutable snapshots
 
 `mutate_container()` rebuilds offsets from the requested section order and
@@ -231,12 +242,15 @@ POSIX parent-directory sync in addition to staged-file flush.
 sync failed. Windows continues to offer atomic visibility through
 `publish_document()` and `publish_snapshot()`.
 
-In `ddm/blocks.hpp`, use `store_block_snapshot()` to split a validated file
-into deduplicated blocks, and `encode_block_manifest()` to persist their
-ordered identities. Restore through `decode_block_manifest()` and
-`restore_block_snapshot()`. Restoration verifies the Merkle root and
-every block before publishing a fresh file. Keep blocks and manifests in
-a caller-controlled directory.
+In `ddm/blocks.hpp`, use `store_block_snapshot()` for an in-memory document
+or `store_block_snapshot_file()` for a stable source file. Both deduplicate
+blocks and produce the same ordered identities. Persist them with
+`encode_block_manifest()`. Restore through `decode_block_manifest()` and
+`restore_block_snapshot()`. Restoration verifies the Merkle root and each
+block, validates the staged document and publishes it at a fresh path.
+File capture and restore keep a block buffer and the digest metadata in
+memory, with separate limits for document parsing. Keep source files and
+the caller-controlled block directory stable during these operations.
 
 Run `ddm-inspect blob-extract FILE OFFSET LENGTH > output.bin` to stream
 a binary range. If extraction fails, the file can contain a verified
