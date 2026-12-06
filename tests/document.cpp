@@ -1051,6 +1051,38 @@ void test_standard_registry_edits() {
           "preserve opaque features and nested wire IDs when renaming");
 }
 
+void test_nested_standard_edit() {
+    // A dynamic root RECORD contains a RECORD and an unrelated UINT.
+    constexpr std::array root{B{0x10}, B{2}, B{2}, B{4}, B{1}, B{3}, B{1}, B{'x'},
+                              B{4}, B{1}, B{42}};
+    constexpr std::array registry{
+        ddm::FieldDefinition{1, "root", ddm::ValueType::dynamic},
+        ddm::FieldDefinition{2, "detail", ddm::ValueType::record},
+        ddm::FieldDefinition{3, "text", ddm::ValueType::string},
+        ddm::FieldDefinition{4, "other", ddm::ValueType::unsigned_integer},
+    };
+    const auto source = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        registry, std::array{ddm::FieldInput{1, root}}, {1, 1, 1, 1, 1}));
+    constexpr std::array<std::uint64_t, 3> path{1, 2, 3};
+    constexpr std::array replacement{B{'y'}, B{'e'}, B{'s'}};
+    const auto changed = std::get<std::vector<B>>(ddm::replace_standard_record_field(source, path, replacement));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(changed));
+    constexpr std::array expected{B{2}, B{2}, B{6}, B{1}, B{3}, B{3}, B{'y'}, B{'e'}, B{'s'},
+                                  B{4}, B{1}, B{42}};
+    const auto updated = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+    check(!reader.validate_all() && updated && updated->type == ddm::ValueType::record &&
+          std::ranges::equal(updated->bytes, expected), "update nested lengths and preserve untouched members");
+    constexpr std::array<std::uint64_t, 3> missing{1, 2, 4};
+    const auto absent = ddm::replace_standard_record_field(source, missing, replacement);
+    check(std::get<DocumentError>(absent).field_id == 4, "require the selected nested field to exist");
+    constexpr std::array invalid{B{0xff}};
+    check(std::get<DocumentError>(ddm::replace_standard_record_field(source, path, invalid)).code ==
+          DocumentErrorCode::invalid_utf8, "reject invalid replacement data");
+    const std::vector<B> oversized(253, B{'z'});
+    check(std::get<DocumentError>(ddm::replace_standard_record_field(source, path, oversized)).code ==
+          DocumentErrorCode::invalid_width, "reject length width overflow in an ancestor");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -1226,6 +1258,7 @@ int main(int argc, char** argv) {
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();
+    test_nested_standard_edit();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

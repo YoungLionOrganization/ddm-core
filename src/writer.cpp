@@ -307,6 +307,141 @@ DocumentResult<std::vector<std::byte>> edit_standard_fields(
                          reader.features(), reader.version().minor, max_output_bytes, widths);
 }
 
+namespace {
+
+struct RecordMember {
+    std::size_t length_offset;
+    std::span<const std::byte> payload;
+};
+
+// RECORD framing was validated when the root value was loaded. Keep the
+// member's encoded bytes so that dynamic tags and other siblings survive.
+std::optional<RecordMember> find_record_member(std::span<const std::byte> record,
+    std::uint64_t id, std::size_t id_width, std::size_t length_width) {
+    BinaryReader input(record);
+    std::uint64_t count = 0;
+    if (input.read_uint_le(length_width, count) != BinaryError::none) {
+        return std::nullopt;
+    }
+    for (std::uint64_t i = 0; i < count; ++i) {
+        std::uint64_t key = 0;
+        if (input.read_uint_le(id_width, key) != BinaryError::none) {
+            return std::nullopt;
+        }
+        const auto length_offset = input.position();
+        std::uint64_t length = 0;
+        std::span<const std::byte> payload;
+        if (input.read_uint_le(length_width, length) != BinaryError::none ||
+            length > record.size() || input.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
+            return std::nullopt;
+        }
+        if (key == id) {
+            return RecordMember{length_offset, payload};
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> replace_standard_record_field(
+    std::span<const std::byte> source, std::span<const std::uint64_t> path,
+    std::span<const std::byte> replacement, std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    if (path.size() < 2) {
+        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+    }
+    if (path.size() - 1 > std::min<std::size_t>(limits.max_value_depth, 256) ||
+        replacement.size() > limits.max_value_bytes) {
+        return DocumentError{Code::resource_limit, 0, path.back()};
+    }
+    const auto opened = DocumentReader::open_memory(source, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& reader = std::get<DocumentReader>(opened);
+    if (reader.profile() != Profile::standard || reader.root_kind() != RootKind::fields) {
+        return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+    }
+    const auto read = reader.field(path.front());
+    if (const auto* error = std::get_if<DocumentError>(&read)) {
+        return *error;
+    }
+    const auto& root = std::get<std::optional<FieldValue>>(read);
+    if (!root || root->type != ValueType::record) {
+        return DocumentError{Code::invalid_structure, 0, path.front()};
+    }
+    const auto info = reader.info();
+    const auto record_type = static_cast<unsigned>(ValueType::record);
+    const auto dynamic_type = static_cast<unsigned>(ValueType::dynamic);
+    const bool dynamic_root = reader.field_definition(path.front())->type_id == dynamic_type;
+    const std::span<const std::byte> original(root->bytes);
+    auto current = original;
+    std::vector<RecordMember> members;
+    members.reserve(path.size() - 1);
+    for (std::size_t level = 1; level < path.size(); ++level) {
+        const auto id = path[level];
+        auto member = find_record_member(current, id, info.id_width, info.length_width);
+        if (!member) {
+            return DocumentError{Code::invalid_structure, 0, id};
+        }
+        member->length_offset += static_cast<std::size_t>(current.data() - original.data());
+        members.push_back(*member);
+        current = member->payload;
+        if (level == path.size() - 1) {
+            break;
+        }
+        auto type = reader.field_definition(id)->type_id;
+        if (type == dynamic_type) {
+            BinaryReader tag(current);
+            if (tag.read_uint_le(info.type_width, type) != BinaryError::none) {
+                return DocumentError{Code::invalid_structure, 0, id};
+            }
+            current = current.subspan(info.type_width);
+        }
+        if (type != record_type) {
+            return DocumentError{Code::invalid_structure, 0, id};
+        }
+    }
+
+    const auto leaf = members.back().payload;
+    const auto prefix_bytes = dynamic_root ? info.type_width : 0;
+    const auto retained = original.size() - leaf.size();
+    const auto cap = std::min(max_output_bytes, limits.max_value_bytes);
+    if (prefix_bytes > cap || retained > cap - prefix_bytes ||
+        replacement.size() > cap - prefix_bytes - retained) {
+        return DocumentError{Code::resource_limit, 0, path.back()};
+    }
+    const auto new_size = prefix_bytes + retained + replacement.size();
+    if (metadata_width(new_size) > info.length_width) {
+        return DocumentError{Code::invalid_width, 0, path.front()};
+    }
+    std::vector<std::byte> updated;
+    if (new_size > updated.max_size()) {
+        return DocumentError{Code::resource_limit, 0, path.front()};
+    }
+    updated.resize(new_size);
+    BinaryWriter output(updated);
+    if (dynamic_root && output.write_uint_le(info.type_width, record_type) != BinaryError::none) {
+        return DocumentError{Code::invalid_width, 0, path.front()};
+    }
+    std::size_t cursor = 0;
+    for (const auto& member : members) {
+        const auto length = member.payload.size() - leaf.size() + replacement.size();
+        if (output.write_bytes(original.subspan(cursor, member.length_offset - cursor)) != BinaryError::none ||
+            output.write_uint_le(info.length_width, length) != BinaryError::none) {
+            return DocumentError{Code::invalid_width, member.length_offset, path.back()};
+        }
+        cursor = member.length_offset + info.length_width;
+    }
+    if (output.write_bytes(replacement) != BinaryError::none ||
+        output.write_bytes(original.subspan(cursor + leaf.size())) != BinaryError::none) {
+        return DocumentError{Code::resource_limit, cursor, path.back()};
+    }
+    const std::array change{FieldMutation{path.front(), std::span<const std::byte>(updated)}};
+    return mutate_standard_fields(source, change, max_output_bytes, std::move(limits));
+}
+
 DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes) {
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();

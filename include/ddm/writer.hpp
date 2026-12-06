@@ -81,6 +81,14 @@ struct FieldRename {
     std::span<const FieldRename> renames, std::span<const FieldMutation> changes,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Replace an existing value at a path of registered IDs through RECORDs.
+// Supply encoded leaf bytes in the source width context, including TYPE for
+// a dynamic leaf. Unrelated payloads and the source metadata widths survive.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> replace_standard_record_field(
+    std::span<const std::byte> source, std::span<const std::uint64_t> path,
+    std::span<const std::byte> replacement, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
