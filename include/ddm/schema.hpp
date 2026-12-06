@@ -36,4 +36,23 @@ struct SchemaFieldConstraint {
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes = 64 * 1024 * 1024);
 
+struct SchemaCatalogKey {
+    SchemaInfo logical;
+    std::uint64_t layout_id;
+    std::uint64_t layout_revision;
+};
+
+// Persist a validated zero-record SchemaDDM descriptor at a fresh key in a
+// caller-controlled directory. On POSIX the file and directory are synced.
+[[nodiscard]] std::optional<DocumentError> publish_schema_layout(
+    const std::filesystem::path& directory, SchemaCatalogKey key,
+    std::span<const std::byte> descriptor, std::size_t max_bytes = 4 * 1024 * 1024,
+    ReadLimits limits = {});
+
+// Read a matching catalog entry. An absent key returns an empty optional.
+// The returned reader owns the file and lends its physical descriptor.
+[[nodiscard]] DocumentResult<std::optional<DocumentReader>> open_schema_layout(
+    const std::filesystem::path& directory, SchemaCatalogKey key,
+    std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
+
 }  // namespace ddm

@@ -3,6 +3,7 @@
 #include "ddm/revisions.hpp"
 #include "ddm/blocks.hpp"
 #include "ddm/mapped_edit.hpp"
+#include "ddm/schema.hpp"
 #include "ddm/writer.hpp"
 
 #include <algorithm>
@@ -184,6 +185,37 @@ void exercise_blocks(const std::filesystem::path& directory) {
     check(!std::filesystem::exists(absent), "do not publish a malformed document");
 }
 
+void exercise_schema_catalog(const std::filesystem::path& directory) {
+    const auto catalog = directory / "schemas";
+    check(std::filesystem::create_directory(catalog), "create a schema catalog directory");
+    constexpr SchemaInfo logical{23, 4};
+    constexpr SchemaCatalogKey first{logical, 8, 1};
+    constexpr SchemaCatalogKey second{logical, 9, 2};
+    constexpr SchemaCatalogKey different{logical, 9, 3};
+    constexpr std::array fields{SchemaFieldInput{1, ValueType::unsigned_integer, 1}};
+    const auto compact = std::get<std::vector<B>>(encode_schema_records(
+        logical, fields, {}, SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+    const auto wide = std::get<std::vector<B>>(encode_schema_records(
+        logical, fields, {}, SchemaLayout::presence, {2, 2, 2, 2, 2}));
+    check(!std::get<std::optional<DocumentReader>>(open_schema_layout(catalog, first)),
+          "an absent catalog entry is a missing result");
+    check(!publish_schema_layout(catalog, first, compact) && !publish_schema_layout(catalog, second, wide),
+          "publish two physical layouts for one logical schema");
+    const auto reopened_first = std::get<std::optional<DocumentReader>>(open_schema_layout(catalog, first));
+    const auto reopened_second = std::get<std::optional<DocumentReader>>(open_schema_layout(catalog, second));
+    check(reopened_first && reopened_first->schema_layout()->mode == 5 &&
+          reopened_second && reopened_second->schema_layout()->mode == 7 &&
+          reopened_second->info().entry_count == 0 && reopened_second->info().id_width == 2,
+          "return the selected on-disk layout without rewriting older catalog entries");
+    check_error(publish_schema_layout(catalog, first, wide), Code::destination_exists,
+                "reject replacement of an existing layout key");
+    check_error(publish_schema_layout(catalog, {{24, 4}, 8, 1}, compact), Code::constraint_violation,
+                "reject a schema ID that disagrees with the descriptor");
+    std::filesystem::copy_file(catalog / "schema-23-4-9-2.ddm", catalog / "schema-23-4-9-3.ddm");
+    check(std::get<DocumentError>(open_schema_layout(catalog, different)).code == Code::integrity_failure,
+          "detect catalog contents stored under a different key");
+}
+
 void exercise_revisions(const std::filesystem::path& directory) {
     const auto base = directory / "base.ddm";
     const auto revised = directory / "revised.ddm";
@@ -330,6 +362,7 @@ int main(int argc, char** argv) {
     exercise_revisions(directory);
     exercise_blocks(directory);
     exercise_mapped_edit(directory);
+    exercise_schema_catalog(directory);
     exercise_streamed_delta(directory);
     std::filesystem::remove_all(directory);
 }
