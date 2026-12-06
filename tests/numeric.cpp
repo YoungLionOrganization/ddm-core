@@ -85,6 +85,41 @@ int main() {
     if (std::get<DocumentError>(dropped).code != DocumentErrorCode::constraint_violation) {
         return EXIT_FAILURE;
     }
+    // The nested decimal retains its sign extension and scale when both
+    // the tuple framing and the component lengths grow.
+    constexpr auto old_tuple = std::to_array<B>(
+        {B{1}, B{7}, B{6}, B{2}, B{0x2a}, B{0}, B{2}, B{0xff}, B{0xff}});
+    constexpr auto wide_tuple = std::to_array<B>(
+        {B{1}, B{0}, B{7}, B{0}, B{8}, B{0}, B{2}, B{0}, B{0x2a}, B{0}, B{2}, B{0}, B{0xff}, B{0xff}});
+    const std::array old_desc{SchemaFieldInput{5, ValueType::tuple, 0, true, false,
+        RecordValueInput{ValueType::tuple, old_tuple}}};
+    const std::array new_desc{SchemaFieldInput{5, ValueType::tuple, 0, true, false,
+        RecordValueInput{ValueType::tuple, wide_tuple}}};
+    const std::array<std::optional<RecordValueInput>, 1> absent{};
+    const std::array present{std::optional{RecordValueInput{ValueType::tuple, old_tuple}}};
+    const std::array tuple_rows{RecordInput{absent}, RecordInput{present}};
+    const auto old_schema = std::get<std::vector<B>>(encode_schema_records(
+        {45, 1}, old_desc, tuple_rows, SchemaLayout::presence, {1, 1, 1, 1, 1}));
+    const auto old_reader = std::get<DocumentReader>(DocumentReader::open_memory(old_schema));
+    const auto wide_schema = migrate_schema_records(
+        old_reader, {45, 2}, new_desc, SchemaLayout::presence, {2, 2, 2, 2, 2});
+    const auto* wide_bytes = std::get_if<std::vector<B>>(&wide_schema);
+    if (!wide_bytes) {
+        return EXIT_FAILURE;
+    }
+    const auto wide_reader = std::get<DocumentReader>(DocumentReader::open_memory(*wide_bytes));
+    const auto raw = std::get<std::optional<FieldValue>>(wide_reader.record_field(1, 5));
+    const auto resolved = std::get<std::optional<FieldValue>>(wide_reader.resolved_record_field(0, 5));
+    if (wide_reader.validate_all() || !raw || !resolved ||
+        std::get<std::optional<FieldValue>>(wide_reader.record_field(0, 5)) ||
+        !std::ranges::equal(raw->bytes, wide_tuple) || !std::ranges::equal(resolved->bytes, wide_tuple)) {
+        return EXIT_FAILURE;
+    }
+    const auto incompatible = migrate_schema_records(
+        old_reader, {45, 2}, old_desc, SchemaLayout::presence, {2, 2, 2, 2, 2});
+    if (std::get<DocumentError>(incompatible).code != DocumentErrorCode::constraint_violation) {
+        return EXIT_FAILURE;
+    }
     constexpr std::array age{B{20}};
     constexpr std::array padded_age{B{20}, B{0}};
     constexpr std::array increment{B{2}};

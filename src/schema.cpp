@@ -2,6 +2,7 @@
 
 #include "ddm/schema.hpp"
 #include "ddm/binary.hpp"
+#include "reencode.hpp"
 
 #include <algorithm>
 #include <unordered_map>
@@ -90,13 +91,6 @@ std::optional<DocumentError> validate_schema_record(
 
 namespace {
 
-bool context_free(ValueType type) {
-    return type == ValueType::null || type == ValueType::boolean || type == ValueType::integer ||
-           type == ValueType::unsigned_integer || type == ValueType::floating ||
-           type == ValueType::string || type == ValueType::bytes || type == ValueType::timestamp ||
-           type == ValueType::duration;
-}
-
 bool integer_type(ValueType type) {
     return type == ValueType::integer || type == ValueType::unsigned_integer;
 }
@@ -143,18 +137,13 @@ DocumentResult<FieldValue> migrate_value(const DocumentReader& source, FieldValu
         }
     } else if (type != value.type) {
         return error(Code::unsupported_feature);
-    } else if (type == ValueType::decimal && widths.length != source.info().length_width) {
-        const auto decoded = decode_decimal(source, value);
-        if (const auto* problem = std::get_if<DocumentError>(&decoded)) {
-            return error(problem->code);
-        }
-        auto encoded = encode_decimal(std::get<Decimal>(decoded), widths.length);
+    } else if (!same_context) {
+        detail::ValueReencoder engine(source, widths, remaining, 256);
+        auto encoded = engine.encode(type, value.bytes);
         if (const auto* problem = std::get_if<DocumentError>(&encoded)) {
             return error(problem->code);
         }
-        value = std::get<FieldValue>(std::move(encoded));
-    } else if (!same_context && !context_free(type)) {
-        return error(Code::unsupported_feature);
+        value.bytes = std::get<std::vector<std::byte>>(std::move(encoded));
     }
 
     if (dynamic) {
@@ -185,10 +174,11 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
         target.revision <= current->logical.revision || !source.features().empty()) {
         return DocumentError{Code::unsupported_feature, 0, std::nullopt};
     }
-    for (const auto width : {widths.id, widths.type, widths.length, widths.reference, widths.offset}) {
-        if (width == 0 || width > 8) {
-            return DocumentError{Code::invalid_width, 0, std::nullopt};
-        }
+    if (!detail::valid_widths(widths)) {
+        return DocumentError{Code::invalid_width, 0, std::nullopt};
+    }
+    if (const auto error = source.validate_all()) {
+        return *error;
     }
     constexpr auto cell_bytes = sizeof(std::optional<FieldValue>) + sizeof(std::optional<RecordValueInput>);
     constexpr auto row_bytes = sizeof(RecordInput);
@@ -209,9 +199,7 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
     }
     const auto cells = rows * fields.size();
     remaining -= cells * cell_bytes;
-    const bool same_context = widths.id == info.id_width && widths.type == info.type_width &&
-        widths.length == info.length_width && widths.reference == info.ref_width &&
-        widths.offset == info.offset_width;
+    const bool same_context = detail::same_widths(info, widths);
     std::unordered_map<std::uint64_t, const SchemaFieldInput*> by_id;
     for (const auto& field : fields) {
         if (!by_id.emplace(field.id, &field).second) {
@@ -223,16 +211,39 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
         if (found == by_id.end()) {
             return DocumentError{Code::constraint_violation, 0, field.id};
         }
+        if (!field.default_value) {
+            continue;
+        }
         const auto& fallback = found->second->default_value;
-        if (field.default_value &&
-            (!fallback || fallback->type != field.default_value->type ||
-             (!same_context && !context_free(fallback->type)) ||
-             !std::ranges::equal(fallback->bytes, field.default_value->bytes))) {
+        const auto type = static_cast<ValueType>(field.type_id);
+        if (!fallback || fallback->type != type || found->second->type != type) {
             return DocumentError{Code::constraint_violation, 0, field.id};
         }
-    }
-    if (const auto error = source.validate_all()) {
-        return *error;
+        const auto& old = *field.default_value;
+        auto target_bytes = fallback->bytes;
+        if (type == ValueType::dynamic) {
+            BinaryReader reader(target_bytes);
+            std::uint64_t actual = 0;
+            if (reader.read_uint_le(widths.type, actual) != BinaryError::none ||
+                actual != static_cast<unsigned>(old.type)) {
+                return DocumentError{Code::constraint_violation, 0, field.id};
+            }
+            target_bytes = target_bytes.subspan(reader.position());
+        }
+        auto expected = std::span<const std::byte>{old.bytes};
+        std::vector<std::byte> converted;
+        if (!same_context) {
+            detail::ValueReencoder engine(source, widths, remaining, 256);
+            auto result = engine.encode(old.type, old.bytes);
+            if (const auto* problem = std::get_if<DocumentError>(&result)) {
+                return DocumentError{problem->code, 0, field.id};
+            }
+            converted = std::get<std::vector<std::byte>>(std::move(result));
+            expected = converted;
+        }
+        if (!std::ranges::equal(expected, target_bytes)) {
+            return DocumentError{Code::constraint_violation, 0, field.id};
+        }
     }
 
     std::vector<std::optional<FieldValue>> owned;
@@ -262,7 +273,10 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
                 return *problem;
             }
             const auto& saved = owned.emplace_back(std::get<FieldValue>(std::move(result))).value();
-            remaining -= saved.bytes.size();
+            if (saved.bytes.capacity() > remaining) {
+                return DocumentError{Code::resource_limit, 0, field.id};
+            }
+            remaining -= saved.bytes.capacity();
             encoded.emplace_back(RecordValueInput{saved.type, saved.bytes});
         }
         input.push_back(std::span{encoded}.last(fields.size()));
