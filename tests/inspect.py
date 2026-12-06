@@ -43,6 +43,16 @@ def main():
         assert target.read_bytes() == data[:5] + b"\x01" + data[6:]
         assert run("validate", target).returncode == 0
         assert "Version: 1.1" in run("analyze", target).stdout
+        widened = path.with_name("widened.ddm")
+        original = path.read_bytes()
+        result = run("reencode-widths", path, widened, 2, 2, 2, 1, 1)
+        assert result.returncode == 0 and widened.exists(), result
+        assert path.read_bytes() == original
+        widened_info = json.loads(run("analyze", widened, "--json").stdout)
+        assert widened_info["metadata_widths"] == {"id": 2, "type": 2, "length": 2, "reference": 1, "offset": 1}
+        denied = run("reencode-widths", path, widened, 1, 1, 1, 1, 1)
+        assert denied.returncode == 1 and "destination_exists" in denied.stderr, denied
+
         path.write_bytes(data[:-1])
         assert run("field", path, 1).returncode == 0
         assert run("analyze", path).returncode == 0

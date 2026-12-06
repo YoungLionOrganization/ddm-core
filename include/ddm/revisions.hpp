@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "ddm/document.hpp"
+#include "ddm/writer.hpp"
 
 namespace ddm {
 
@@ -10,6 +10,11 @@ namespace ddm {
 // files must remain stable while being read. Publication requires a fresh path.
 [[nodiscard]] std::optional<DocumentError> copy_snapshot_file(
     const std::filesystem::path& source, const std::filesystem::path& target,
+    std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+// Reframe a StandardDDM field document, then validate and publish at a fresh path.
+[[nodiscard]] std::optional<DocumentError> reencode_standard_file(
+    const std::filesystem::path& source, const std::filesystem::path& target, MetadataWidths widths,
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
 // Encode a SHA-256-identified DeltaDDM after validating both input documents.

@@ -141,6 +141,21 @@ std::optional<DocumentError> copy_snapshot_file(const std::filesystem::path& sou
     return publish_snapshot(target, std::get<Bytes>(input), limits);
 }
 
+std::optional<DocumentError> reencode_standard_file(
+    const std::filesystem::path& source, const std::filesystem::path& target, MetadataWidths widths,
+    std::size_t max_file_bytes, ReadLimits limits) {
+    const auto bound = static_cast<std::size_t>(std::min<std::uint64_t>(max_file_bytes, limits.max_file_bytes));
+    const auto input = read_bytes(source, bound);
+    if (const auto* error = std::get_if<DocumentError>(&input)) {
+        return *error;
+    }
+    const auto output = reencode_standard_fields(std::get<Bytes>(input), widths, bound, limits);
+    if (const auto* error = std::get_if<DocumentError>(&output)) {
+        return *error;
+    }
+    return publish_snapshot(target, std::get<Bytes>(output), limits);
+}
+
 std::optional<DocumentError> create_delta_file(const std::filesystem::path& base,
                                                const std::filesystem::path& revised,
                                                const std::filesystem::path& target,

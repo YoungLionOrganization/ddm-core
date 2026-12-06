@@ -6,6 +6,7 @@
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
+#include <array>
 #include <charconv>
 #include <cstdio>
 #include <iomanip>
@@ -81,6 +82,7 @@ void help(std::ostream& stream) {
               "       ddm-inspect nested-field FILE PARENT_ID ID | element-field FILE INDEX ID\n"
               "       ddm-inspect blob-range FILE OFFSET LENGTH | blob-extract FILE OFFSET LENGTH\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
+              "       ddm-inspect reencode-widths FILE OUTPUT ID TYPE LENGTH REF OFFSET\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
               "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT [--stream]\n"
               "       ddm-inspect delta-apply BASE DELTA OUTPUT | delta-compact BASE OUTPUT DELTA...\n"
@@ -106,7 +108,13 @@ std::optional<std::uint64_t> identifier(std::string_view argument) {
 }
 
 void print_value(ddm::ValueType type, std::span<const std::byte> bytes) {
-    std::cout << type_name(type) << ' ' << bytes.size() << " bytes";
+    const auto id = static_cast<unsigned>(type);
+    if (id >= 0x100 && id <= 0xffff) {
+        std::cout << "CUSTOM[" << id << ']';
+    } else {
+        std::cout << type_name(type);
+    }
+    std::cout << ' ' << bytes.size() << " bytes";
     for (const auto byte : bytes) {
         std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
                   << std::to_integer<unsigned>(byte);
@@ -156,6 +164,10 @@ void analyze_json(const ddm::DocumentReader& reader, std::string_view profile, s
     if (const auto schema = reader.schema_info()) {
         std::cout << ",\"schema\":{\"id\":" << schema->id
                   << ",\"revision\":" << schema->revision << '}';
+    }
+    if (const auto registry = reader.type_registry()) {
+        std::cout << ",\"type_registry\":{\"revision\":" << registry->revision
+                  << ",\"definition_count\":" << reader.type_definitions().size() << '}';
     }
     if (const auto size = reader.blob_size()) {
         std::cout << ",\"logical_blob_bytes\":" << *size;
@@ -323,6 +335,22 @@ int main(int argc, char** argv) {
     }
     if (argc == 6 && std::string_view(argv[1]) == "repack") {
         return repack(argv[2], argv[3], argv[4], argv[5]);
+    }
+    if (argc == 9 && command == "reencode-widths") {
+        std::array<std::size_t, 5> widths{};
+        for (std::size_t i = 0; i < widths.size(); ++i) {
+            const auto number = identifier(argv[4 + i]);
+            if (!number || *number == 0 || *number > 8) {
+                return usage();
+            }
+            widths[i] = static_cast<std::size_t>(*number);
+        }
+        if (const auto error = ddm::reencode_standard_file(
+            argv[2], argv[3], {widths[0], widths[1], widths[2], widths[3], widths[4]})) {
+            return report(*error);
+        }
+        std::cout << "Wrote StandardDDM with requested metadata widths\n";
+        return 0;
     }
     if (argc == 4 && std::string_view(argv[1]) == "convert") {
         if (const auto error = ddm::upgrade_document_file(argv[2], argv[3])) {
