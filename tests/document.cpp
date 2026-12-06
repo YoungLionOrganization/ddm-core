@@ -660,6 +660,40 @@ void test_validation_budgets() {
     const auto short_nodes = std::get<DocumentReader>(DocumentReader::open_memory(encoded, limits));
     check(short_nodes.validate_all()->code == DocumentErrorCode::resource_limit,
           "charge section and field nodes across children");
+    ddm::ReadLimits allocation_limits;
+    allocation_limits.max_reader_allocation_bytes = 0;
+    const auto no_index = DocumentReader::open_memory(encoded, allocation_limits);
+    check(std::get<DocumentError>(no_index).code == DocumentErrorCode::resource_limit,
+          "reject metadata allocation before building the index");
+
+    // Choose a limit that permits two child opens but not their combined
+    // validation allocations. Avoid assuming a particular stdlib node size.
+    std::uint64_t low = 0;
+    std::uint64_t high = 64 * 1024;
+    while (high - low > 1) {
+        const auto middle = low + (high - low) / 2;
+        allocation_limits.max_reader_allocation_bytes = middle;
+        auto opened = DocumentReader::open_memory(encoded, allocation_limits);
+        const auto* container = std::get_if<DocumentReader>(&opened);
+        if (container && !container->validate_all()) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    allocation_limits.max_reader_allocation_bytes = low;
+    const auto limited = std::get<DocumentReader>(DocumentReader::open_memory(encoded, allocation_limits));
+    const auto first = std::get<std::optional<DocumentReader>>(limited.section(1));
+    const auto second = std::get<std::optional<DocumentReader>>(limited.section(2));
+    check(first && second && !first->validate_all() && !second->validate_all(),
+          "each child fits on its own");
+    const auto allocation_exhausted = limited.validate_all();
+    check(allocation_exhausted && allocation_exhausted->code == DocumentErrorCode::resource_limit &&
+          allocation_exhausted->offset >= limited.sections()[1].offset,
+          "cumulative allocation charges reach the second child");
+    allocation_limits.max_reader_allocation_bytes = high;
+    const auto enough = std::get<DocumentReader>(DocumentReader::open_memory(encoded, allocation_limits));
+    check(!enough.validate_all() && !enough.validate_all(), "allocation budget is renewed per operation");
     limits.max_file_bytes = encoded.size() - 1;
     check(std::get<DocumentError>(DocumentReader::open_memory(encoded, limits)).code ==
               DocumentErrorCode::resource_limit, "bound the file extent when opening");

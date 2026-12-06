@@ -51,6 +51,15 @@ counts values, nested values and directory entries visited by validation.
 Raise these limits when validating large trusted inputs. Selected reads
 keep their per-value limits and do not consume a previous validation's budget.
 
+`max_reader_allocation_bytes` (1 GiB by default) independently caps cumulative
+parser allocation charges for each open, section open or full validation.
+Indexes and descriptor arrays are charged as they grow. Full validation
+also charges child metadata, payloads, duplicate-detection structures,
+and application-owned decryption and decompression buffers against the same
+allocation budget. The charge includes a conservative allowance for index
+nodes and buckets. It measures parser requests. Libraries, streams and
+application-provided callbacks may allocate additional memory.
+
 ## CLI exit codes
 
 | Code | Meaning |

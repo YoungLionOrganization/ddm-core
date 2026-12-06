@@ -65,6 +65,8 @@ struct ReadLimits {
     std::uint64_t max_decompression_ratio = 0;
     std::uint64_t max_canonical_work = 64ULL * 1024 * 1024;
     std::function<std::optional<Aes256Key>(std::uint64_t)> blob_key{};
+    // Cumulative parser allocation charges per open, section or validate_all.
+    std::uint64_t max_reader_allocation_bytes = 1024ULL * 1024 * 1024;
 };
 
 enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
