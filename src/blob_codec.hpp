@@ -21,6 +21,12 @@ inline std::optional<std::uint8_t> blob_codec_id(CompressionCodec codec) {
                                   : std::optional{static_cast<std::uint8_t>(it - blob_codecs.begin())};
 }
 
+struct BlobSeal {
+    const BlobIdentity& identity;
+    const Aes256Key& key;
+    std::uint64_t key_id;
+};
+
 inline constexpr std::size_t blob_auth_overhead = 28;
 
 inline std::array<std::byte, 61> blob_aad(

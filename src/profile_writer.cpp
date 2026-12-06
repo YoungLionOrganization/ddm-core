@@ -278,16 +278,10 @@ DocumentResult<std::vector<std::byte>> encode_encrypted_section(
 
 namespace {
 
-struct BlobSeal {
-    const BlobIdentity& identity;
-    const Aes256Key& key;
-    std::uint64_t key_id;
-};
-
 template<class Chunk, class SelectCodec>
 DocumentResult<std::vector<std::byte>> encode_blob_chunks(
     std::span<const Chunk> chunks, std::size_t max_output_bytes, SelectCodec select_codec,
-    const BlobSeal* seal = nullptr) {
+    const detail::BlobSeal* seal = nullptr) {
     try {
         ProfileOutput output(max_output_bytes);
         const auto length = width_for(max_output_bytes);
@@ -387,7 +381,7 @@ DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
 DocumentResult<std::vector<std::byte>> encode_authenticated_blob(
     std::span<const BlobCodecChunk> chunks, const BlobIdentity& identity, std::uint64_t key_id,
     const Aes256Key& key, std::size_t max_output_bytes) {
-    const BlobSeal seal{identity, key, key_id};
+    const detail::BlobSeal seal{identity, key, key_id};
     return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec, &seal);
 }
 

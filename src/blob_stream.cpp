@@ -56,14 +56,13 @@ void write_number(BinaryWriter& writer, std::size_t width, std::uint64_t value, 
     }
 }
 
-}  // namespace
-
-std::optional<DocumentError> write_blob_stream_with_codec(
+std::optional<DocumentError> write_stream(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
-    std::size_t chunk_size, CompressionCodec codec) {
+    std::size_t chunk_size, CompressionCodec codec, const detail::BlobSeal* seal,
+    std::uint64_t max_output_bytes) {
     std::uint64_t output_offset = 0;
     try {
-        if (chunk_size == 0) {
+        if (chunk_size == 0 || (seal && logical_size == 0)) {
             fail(Code::invalid_structure, 0);
         }
         if (!input || !output) {
@@ -74,7 +73,7 @@ std::optional<DocumentError> write_blob_stream_with_codec(
             fail(Code::unsupported_feature, 0);
         }
         const bool compressed = codec != CompressionCodec::none;
-        if (logical_size != 0 && !compression_available(codec)) {
+        if ((seal && !aes_gcm_available()) || (logical_size != 0 && !compression_available(codec))) {
             fail(Code::provider_unavailable, 0);
         }
 
@@ -84,16 +83,19 @@ std::optional<DocumentError> write_blob_stream_with_codec(
         // A compressed frame may be larger than its logical chunk.
         const auto length_width = compressed && chunk_count != 0 ? std::size_t{8}
             : std::max<std::size_t>(1, (length_bits + 7) / 8);
-        const auto prefix_size = 17 + 2 * length_width;
+        const auto blob_metadata_size = seal ? seal->identity.size() + sizeof(seal->key_id) : 0;
+        const auto prefix_size = 17 + 2 * length_width + blob_metadata_size;
         const auto chunk_header_size = 5 + 2 * length_width;
+        const auto chunk_overhead = chunk_header_size + (seal ? detail::blob_auth_overhead : 0);
         const auto minimum_payload = compressed ? chunk_count : logical_size;
-        if (minimum_payload > max_stream_offset - prefix_size ||
-            chunk_count > (max_stream_offset - prefix_size - minimum_payload) / chunk_header_size) {
+        if (prefix_size > max_output_bytes || minimum_payload > max_output_bytes - prefix_size ||
+            chunk_count > (max_output_bytes - prefix_size - minimum_payload) / chunk_overhead) {
             fail(Code::resource_limit, 0);
         }
 
         std::vector<std::byte> chunk;
-        if (max_chunk > max_stream_transfer || max_chunk > chunk.max_size()) {
+        if (max_chunk > max_stream_transfer || max_chunk > chunk.max_size() ||
+            (seal && !compressed && max_chunk > static_cast<unsigned>(std::numeric_limits<int>::max()))) {
             fail(Code::resource_limit, 0);
         }
         chunk.resize(static_cast<std::size_t>(max_chunk));
@@ -101,7 +103,7 @@ std::optional<DocumentError> write_blob_stream_with_codec(
             require_eof(input, 0);
         }
 
-        std::array<std::byte, 33> prefix{
+        std::array<std::byte, 57> prefix{
             std::byte{'D'}, std::byte{'D'}, std::byte{'M'}, std::byte{0},
             std::byte{1}, std::byte{1}, static_cast<std::byte>(Profile::blob), std::byte{0},
             std::byte{1}, std::byte{1}, static_cast<std::byte>(length_width),
@@ -110,8 +112,14 @@ std::optional<DocumentError> write_blob_stream_with_codec(
         BinaryWriter prefix_writer(std::span{prefix}.subspan(14));
         write_number(prefix_writer, 2, 16 + length_width, 0);
         write_number(prefix_writer, length_width, 0, 0);
-        write_number(prefix_writer, 1, 10, 0);
+        write_number(prefix_writer, 1, seal ? 13 : 10, 0);
         write_number(prefix_writer, length_width, chunk_count, 0);
+        if (seal) {
+            if (prefix_writer.write_bytes(seal->identity) != BinaryError::none) {
+                fail(Code::invalid_width, 0);
+            }
+            write_number(prefix_writer, 8, seal->key_id, 0);
+        }
         append(output, output_offset, std::span{prefix}.first(prefix_size));
 
         for (std::uint64_t logical_offset = 0; logical_offset < logical_size;) {
@@ -120,15 +128,14 @@ std::optional<DocumentError> write_blob_stream_with_codec(
             if (const auto error = detail::read_exact(input, logical_offset, bytes)) {
                 throw *error;
             }
-            logical_offset += size;
-            if (logical_offset == logical_size) {
-                require_eof(input, logical_offset);
+            if (size == logical_size - logical_offset) {
+                require_eof(input, logical_size);
             }
 
-            if (max_stream_offset - output_offset < chunk_header_size) {
+            if (max_output_bytes - output_offset < chunk_overhead) {
                 fail(Code::resource_limit, output_offset);
             }
-            const auto remaining = max_stream_offset - output_offset - chunk_header_size;
+            const auto remaining = max_output_bytes - output_offset - chunk_overhead;
             std::vector<std::byte> frame;
             std::span<const std::byte> stored = bytes;
             if (compressed) {
@@ -143,6 +150,21 @@ std::optional<DocumentError> write_blob_stream_with_codec(
                 stored = frame;
             }
 
+            AesGcmBlock block;
+            if (seal) {
+                const auto aad = detail::blob_aad(seal->identity, *wire_id, seal->key_id, chunk_count,
+                                                  logical_offset, stored.size(), size);
+                const auto budget = static_cast<std::size_t>(std::min<std::uintmax_t>(remaining, stored.size()));
+                auto encrypted = encrypt_aes256_gcm(stored, seal->key, aad, budget);
+                if (const auto* error = std::get_if<TransformError>(&encrypted)) {
+                    fail(*error == TransformError::provider_unavailable ? Code::provider_unavailable
+                        : *error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
+                        output_offset);
+                }
+                block = std::get<AesGcmBlock>(std::move(encrypted));
+                stored = block.ciphertext;
+            }
+
             std::array<std::byte, 21> header{};
             BinaryWriter writer(header);
             write_number(writer, 1, *wire_id, output_offset);
@@ -150,7 +172,12 @@ std::optional<DocumentError> write_blob_stream_with_codec(
             write_number(writer, length_width, size, output_offset);
             write_number(writer, 4, crc32c(stored), output_offset);
             append(output, output_offset, std::span{header}.first(chunk_header_size));
+            if (seal) {
+                append(output, output_offset, block.nonce);
+                append(output, output_offset, block.tag);
+            }
             append(output, output_offset, stored);
+            logical_offset += size;
         }
         return std::nullopt;
     } catch (const DocumentError& error) {
@@ -158,6 +185,22 @@ std::optional<DocumentError> write_blob_stream_with_codec(
     } catch (const std::bad_alloc&) {
         return DocumentError{Code::resource_limit, output_offset, std::nullopt};
     }
+}
+
+}  // namespace
+
+std::optional<DocumentError> write_blob_stream_with_codec(
+    std::istream& input, std::ostream& output, std::uint64_t logical_size,
+    std::size_t chunk_size, CompressionCodec codec) {
+    return write_stream(input, output, logical_size, chunk_size, codec, nullptr, max_stream_offset);
+}
+
+std::optional<DocumentError> write_authenticated_blob_stream(
+    std::istream& input, std::ostream& output, std::uint64_t logical_size,
+    std::size_t chunk_size, const BlobIdentity& identity, std::uint64_t key_id,
+    const Aes256Key& key, CompressionCodec codec, std::uint64_t max_output_bytes) {
+    const detail::BlobSeal seal{identity, key, key_id};
+    return write_stream(input, output, logical_size, chunk_size, codec, &seal, max_output_bytes);
 }
 
 std::optional<DocumentError> write_blob_stream(std::istream& input, std::ostream& output,

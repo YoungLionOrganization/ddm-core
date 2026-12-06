@@ -31,4 +31,13 @@ namespace ddm {
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
     std::size_t chunk_size, CompressionCodec codec);
 
+// Write mode 13 using an independent random nonce per chunk. Input must
+// contain at least one byte. The caller supplies a unique blob identity
+// under the given key. The same stream and partial-output rules apply.
+[[nodiscard]] std::optional<DocumentError> write_authenticated_blob_stream(
+    std::istream& input, std::ostream& output, std::uint64_t logical_size,
+    std::size_t chunk_size, const BlobIdentity& identity, std::uint64_t key_id,
+    const Aes256Key& key, CompressionCodec codec = CompressionCodec::none,
+    std::uint64_t max_output_bytes = std::numeric_limits<std::uint64_t>::max());
+
 }  // namespace ddm

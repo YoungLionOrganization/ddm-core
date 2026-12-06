@@ -136,6 +136,62 @@ void extra_codec_round_trips() {
     }
 }
 
+void authenticated_round_trips() {
+    ddm::BlobIdentity identity{};
+    identity[0] = std::byte{0x55};
+    ddm::Aes256Key key{};
+    key[1] = std::byte{0x37};
+    constexpr std::uint64_t key_id = 91;
+    ddm::ReadLimits limits;
+    limits.blob_key = [&](std::uint64_t id) {
+        return id == key_id ? std::optional{key} : std::nullopt;
+    };
+    for (const auto codec : {ddm::CompressionCodec::none, ddm::CompressionCodec::zstd,
+                             ddm::CompressionCodec::lz4, ddm::CompressionCodec::deflate}) {
+        std::string plain = "0123456789abcdefgh";
+        NonseekableInput source(plain);
+        NonseekableOutput target;
+        std::istream input(&source);
+        std::ostream output(&target);
+        const auto error = ddm::write_authenticated_blob_stream(input, output, plain.size(), 8,
+                                                                identity, key_id, key, codec);
+        if (!ddm::aes_gcm_available() || !ddm::compression_available(codec)) {
+            expect_error(error, DocumentErrorCode::provider_unavailable, 0, "report unavailable auth or codec");
+            check(input.peek() == '0' && target.data.empty(), "provider failure preserves streams");
+            continue;
+        }
+        check(!error, "write authenticated BlobDDM to a nonseekable stream");
+        auto read = ddm::DocumentReader::open_memory(bytes(target.data), limits);
+        auto& reader = std::get<ddm::DocumentReader>(read);
+        check(reader.blob_identity() == identity && reader.blob_size() == plain.size() && !reader.validate_all(),
+              "validate streamed mode 13 framing");
+        std::ostringstream excerpt;
+        check(!reader.stream_blob_range(6, 7, excerpt) && excerpt.str() == plain.substr(6, 7),
+              "authenticate every touched chunk before streaming ranges");
+
+        // The current framing stores the 16-byte blob identity just after
+        // the count. Modifying it leaves CRC intact and must fail GCM.
+        const auto width = static_cast<unsigned char>(target.data[10]);
+        target.data[17 + 2 * width] ^= 1;
+        read = ddm::DocumentReader::open_memory(bytes(target.data), limits);
+        std::ostringstream rejected;
+        const auto failure = std::get<ddm::DocumentReader>(read).stream_blob_range(0, 1, rejected);
+        check(failure && failure->code == DocumentErrorCode::integrity_failure && rejected.str().empty(),
+              "tampered identity exposes no plaintext");
+    }
+
+    std::istringstream source("a");
+    std::ostringstream rejected;
+    expect_error(ddm::write_authenticated_blob_stream(source, rejected, 0, 1, identity, key_id, key),
+                 DocumentErrorCode::invalid_structure, 0, "mode 13 requires at least one chunk");
+    if (ddm::aes_gcm_available()) {
+        expect_error(ddm::write_authenticated_blob_stream(source, rejected, 1, 1, identity, key_id, key,
+                                                         ddm::CompressionCodec::none, 32),
+                     DocumentErrorCode::resource_limit, 0, "bound encoded output before reading");
+    }
+    check(source.peek() == 'a' && rejected.str().empty(), "invalid output constraints preserve streams");
+}
+
 void invalid_streams() {
     std::istringstream empty;
     std::ostringstream zero_chunks;
@@ -202,6 +258,7 @@ int main() {
     raw_round_trip();
     compressed_round_trip();
     extra_codec_round_trips();
+    authenticated_round_trips();
     invalid_streams();
     large_blob_framing();
 }

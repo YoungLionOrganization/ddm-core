@@ -163,6 +163,10 @@ the target. Serialize writes and control the target directory.
   `encode_authenticated_blob()` with OpenSSL for mode 13. Configure
   `ReadLimits::blob_key` to resolve the stored key IDs. Each touched chunk
   must authenticate before the reader returns or streams that chunk.
+  `write_authenticated_blob_stream()` writes the same mode from a known
+  logical size using bounded chunk buffers and works with nonseekable streams.
+  It checks that the supplied logical size matches the input and enforces
+  an optional total output cap. Discard partial output after an error.
 - `open_shared_memory()` lets the reader and its views retain an owning
   buffer. `open_mapped()` offers borrowed byte views when the file can be
   mapped. `fixed_sequence_view()` decodes supported scalar values from
