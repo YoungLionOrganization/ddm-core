@@ -95,19 +95,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: c177cad30244902601b22f41fbc8c7fe7efbc735dccc955927bd6d714b543a00
+          ref: 9d10117632f2786776da53b619ca9873e2b261a36fc713134965b8099ae36549
           path: independent-conformance
           persist-credentials: false
       - name: Install independent test providers
         if: matrix.providers == 'enabled'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libzstd-dev libssl-dev liblz4-dev zlib1g-dev
+          sudo apt-get install -y libzstd-dev libssl-dev liblz4-dev zlib1g-dev python3-cryptography
       - name: Run independent golden vectors
         env:
           PROVIDERS: ${{ matrix.providers }}
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = c177cad30244902601b22f41fbc8c7fe7efbc735dccc955927bd6d714b543a00
+          test "$(git -C independent-conformance rev-parse HEAD)" = 9d10117632f2786776da53b619ca9873e2b261a36fc713134965b8099ae36549
           flags=()
           providers=()
           if [ "$PROVIDERS" = enabled ]; then
@@ -120,7 +120,7 @@ jobs:
           cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
           cmake --build build-adapter --parallel 2
-          python3 independent-conformance/tools/run_vectors.py "${flags[@]}" \
+          /usr/bin/python3 independent-conformance/tools/run_vectors.py "${flags[@]}" \
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
             --implementation-revision "$GITHUB_SHA" --report conformance-results.json
