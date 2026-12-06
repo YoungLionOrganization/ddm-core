@@ -227,6 +227,32 @@ DYNAMIC. Encode a replacement with the existing widths and include the
 TYPE prefix for a dynamic leaf. The operation validates the rebuilt
 document before returning bytes.
 
+Use `reencode_standard_fields()` or
+`ddm-inspect reencode-widths source.ddm target.ddm 2 2 2 1 1` to change
+the ID, TYPE, LENGTH, REF and OFFSET widths of a field root. Nested
+metadata is rewritten and the CLI publishes at a fresh path. Unknown
+optional metadata and opaque values require their original widths.
+
+`encode_type_registry()` builds the required StandardDDM 1.1 type
+descriptor. Assign IDs 256–65,535 and choose at least two-byte TYPE
+metadata. `type_definition()` resolves the stored type and exposes its
+built-in representation. Compare canonical bytes computed by each
+owning reader to compare custom scalars across documents. These bytes
+use the stable type identity, namespace and type revision.
+[Type registry wire rules](https://github.com/YoungLionOrganization/ddm-spec/blob/main/FORMAT-1.1.md#document-local-custom-type-registry)
+
+## Persist schema layouts
+
+Use `encode_schema_records()` with an empty record sequence to produce a
+layout descriptor. `publish_schema_layout()` persists it at a key that
+combines logical schema ID and revision with physical layout ID and
+revision. Multiple layout keys can coexist. `open_schema_layout()`
+checks the stored key and returns a reader for the chosen descriptor.
+The caller is responsible for publishing mutually compatible layouts
+under a logical revision. Policy descriptors and mixed physical layouts
+within one data file remain open.
+[Schema catalog entry format](https://github.com/YoungLionOrganization/ddm-spec/blob/main/SCHEMA-CATALOG-1.md)
+
 ## Rebuild directories and store immutable snapshots
 
 `mutate_container()` rebuilds offsets from the requested section order and

@@ -17,10 +17,10 @@ The milestones below describe engineering work. Release claims require evidence 
 
 | Area | In main | Still required |
 |---|---|---|
-| Bootstrap and registries | Legacy 1.0 and draft 1.1, bounded metadata, opaque optional envelopes and document-local fields | Custom type definitions, registry inheritance, stable object identities and versioned schema registry |
-| Logical values | Built-in scalar and compound values, canonical encoding, bounded integer and exact decimal arithmetic | Floating-point operations, composite key identity, and a public registry-aware equality and hash contract |
-| StandardDDM | Read and write field, list and mixed roots, including adaptive and shared-schema sequences and a required list registry. Atomically declare and rename fields and replace nested RECORD members. | Width migration, list mutation and streamed field output |
-| SchemaDDM | Read and write modes 5–9 and 12, enforce logical rules, inspect physical layouts and migrate compatible revisions by field ID | Persistent schema catalog, arbitrary context changes and transactional growth |
+| Bootstrap and registries | Legacy 1.0 and draft 1.1, bounded metadata, opaque optional envelopes, document-local fields and persistent namespaced custom types | Registry inheritance, retired identities and stable object identities |
+| Logical values | Built-in scalar and compound values, canonical encoding, namespaced custom scalar identity, bounded integer and exact decimal arithmetic | Floating-point operations and cross-registry compound identity |
+| StandardDDM | Read and write field, list and mixed roots, including adaptive and shared-schema sequences and a required list registry. Atomically declare and rename fields and replace nested RECORD members. Explicit width conversion preserves nested framing. | Automatic width growth, list mutation and streamed field output |
+| SchemaDDM | Read and write modes 5–9 and 12, enforce logical rules, inspect and persist physical layouts and migrate compatible compound framing by field ID | Persisted policy metadata, mixed physical layouts in one document and transactional growth |
 | PackedDDM | General list and fixed-record writers, RLE, dictionary and a UINT packing optimizer | General signed bit packing, width tables, delta and frame-of-reference composition, and independent writer coverage |
 | ContainerDDM | Editable bounded directories, opaque payload preservation, parent-scoped child writing and AES-GCM sections | Stable object identities, cross-container reference semantics and relocation |
 | Storage and transforms | Mapped views and private writable snapshots, lazy caches, streamed BlobDDM with optional chunk authentication, deduplicated blocks with streamed snapshots and Merkle manifests, streamed byte deltas and guarded root-field operations | Snapshot catalog, nested and persisted semantic deltas, partial blob mutation and signatures |
