@@ -3,6 +3,7 @@
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/transform.hpp"
+#include "ddm/writer.hpp"
 #include "section_transform.hpp"
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
@@ -15,6 +16,7 @@
 #include <limits>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -81,6 +83,92 @@ void validate_utf8(std::span<const Byte> bytes, std::uint64_t offset) {
         }
         i += count;
     }
+}
+
+constexpr std::uint16_t type_registry_feature = 2;
+
+bool custom_type_id(std::uint64_t id) noexcept {
+    return id >= 0x100 && id <= 0xffff;
+}
+
+bool nonzero_identity(const StableTypeIdentity& id) {
+    return std::ranges::any_of(id, [](auto byte) { return byte != Byte{0}; });
+}
+
+template<class Charge, class Accept>
+TypeRegistryIdentity parse_type_registry(std::span<const Byte> payload, std::uint64_t base,
+                                         std::uint64_t max_fields, Charge charge, Accept accept) {
+    BinaryReader reader(payload);
+    const auto offset = [&] { return base + reader.position(); };
+    const auto number = [&](std::size_t width) {
+        std::uint64_t result = 0;
+        const auto start = offset();
+        if (reader.read_uint_le(width, result) != BinaryError::none) {
+            fail(Code::truncated_input, start);
+        }
+        return result;
+    };
+    const auto bytes = [&](std::size_t count) {
+        const auto start = offset();
+        std::span<const Byte> result;
+        if (reader.read_bytes(count, result) != BinaryError::none) {
+            fail(Code::truncated_input, start);
+        }
+        return result;
+    };
+    const auto identity = [&] {
+        StableTypeIdentity id;
+        std::ranges::copy(bytes(id.size()), id.begin());
+        return id;
+    };
+    if (number(1) != 1) {
+        fail(Code::unsupported_feature, base);
+    }
+    const auto registry = TypeRegistryIdentity{identity(), number(8)};
+    const auto count = number(2);
+    if (!nonzero_identity(registry.id) || registry.revision == 0 || count == 0) {
+        fail(Code::invalid_structure, base);
+    }
+    if (count > max_fields) {
+        fail(Code::resource_limit, base);
+    }
+    std::set<std::tuple<std::string_view, StableTypeIdentity, std::uint64_t>> identities;
+    std::uint64_t previous = 0;
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const auto start = offset();
+        const auto id = number(2);
+        const auto stable = identity();
+        const auto revision = number(8);
+        const auto type = number(1);
+        const auto ns_length = static_cast<std::size_t>(number(1));
+        const auto name_length = static_cast<std::size_t>(number(1));
+        const auto text = [&](std::size_t length) {
+            const auto begin = offset();
+            const auto data = bytes(length);
+            validate_utf8(data, begin);
+            return std::string_view(reinterpret_cast<const char*>(data.data()), data.size());
+        };
+        if (!custom_type_id(id) || id <= previous || !nonzero_identity(stable) || revision == 0 ||
+            ns_length == 0 || name_length == 0) {
+            fail(Code::invalid_structure, start);
+        }
+        if (!((type >= 1 && type <= 9) || (type >= 0x10 && type <= 0x14) || type == 0x19)) {
+            fail(Code::unsupported_feature, start);
+        }
+        const auto name_space = text(ns_length);
+        const auto name = text(name_length);
+        charge(start);
+        if (!identities.emplace(name_space, stable, revision).second) {
+            fail(Code::invalid_structure, start);
+        }
+        accept(TypeDefinition{static_cast<std::uint16_t>(id), stable, revision,
+                              static_cast<ValueType>(type), name_space, name}, start);
+        previous = id;
+    }
+    if (reader.position() != payload.size()) {
+        fail(Code::invalid_structure, offset());
+    }
+    return registry;
 }
 
 }  // namespace
@@ -151,6 +239,57 @@ std::optional<float> FixedSequenceView::float32_at(std::size_t index) const noex
 
 std::optional<double> FixedSequenceView::float64_at(std::size_t index) const noexcept {
     return read_float<double, std::uint64_t>(type_, width_, payload_, index);
+}
+
+DocumentResult<FeatureEnvelope> encode_type_registry(
+    TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions, std::size_t max_payload_bytes) {
+    constexpr std::size_t prefix_bytes = 27;
+    constexpr std::size_t entry_bytes = 29;
+    const auto limit = std::min<std::size_t>(max_payload_bytes, std::numeric_limits<std::uint16_t>::max());
+    if (limit < prefix_bytes || definitions.size() > (limit - prefix_bytes) / entry_bytes) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    auto size = prefix_bytes + definitions.size() * entry_bytes;
+    for (const auto& entry : definitions) {
+        if (entry.name_space.size() > 255 || entry.name.size() > 255 ||
+            entry.name_space.size() + entry.name.size() > limit - size) {
+            return DocumentError{Code::resource_limit, 0, entry.local_id};
+        }
+        size += entry.name_space.size() + entry.name.size();
+    }
+    FeatureEnvelope envelope{type_registry_feature, true, std::vector<Byte>(size)};
+    BinaryWriter writer(envelope.payload);
+    try {
+        const auto put = [&](std::size_t width, std::uint64_t value) {
+            if (writer.write_uint_le(width, value) != BinaryError::none) {
+                fail(Code::invalid_width, writer.position());
+            }
+        };
+        const auto append = [&](std::span<const Byte> value) {
+            if (writer.write_bytes(value) != BinaryError::none) {
+                fail(Code::resource_limit, writer.position());
+            }
+        };
+        put(1, 1);
+        append(registry.id);
+        put(8, registry.revision);
+        put(2, definitions.size());
+        for (const auto& entry : definitions) {
+            put(2, entry.local_id);
+            append(entry.stable_id);
+            put(8, entry.revision);
+            put(1, static_cast<unsigned>(entry.base));
+            put(1, entry.name_space.size());
+            put(1, entry.name.size());
+            append(std::as_bytes(std::span{entry.name_space}));
+            append(std::as_bytes(std::span{entry.name}));
+        }
+        static_cast<void>(parse_type_registry(envelope.payload, 0, definitions.size(),
+                                              [](auto) {}, [](const auto&, auto) {}));
+        return envelope;
+    } catch (const DocumentError& error) {
+        return error;
+    }
 }
 
 struct DocumentReader::ValidationBudget {
@@ -274,6 +413,8 @@ struct DocumentReader::State {
     std::uint64_t field_count = 0;
     std::vector<Byte> registry_bytes;
     std::vector<FieldRegistryEntry> definitions;
+    std::optional<TypeRegistryIdentity> type_catalog;
+    std::vector<TypeDefinition> custom_types;
     std::unordered_map<std::uint64_t, std::size_t> field_index;
     std::optional<DocumentError> descriptor_error;
 
@@ -331,6 +472,23 @@ struct DocumentReader::State {
         return value;
     }
 
+    const TypeDefinition* type_definition(std::uint64_t id) const noexcept {
+        if (!custom_type_id(id)) {
+            return nullptr;
+        }
+        const auto found = std::ranges::lower_bound(custom_types, id, {}, &TypeDefinition::local_id);
+        return found != custom_types.end() && found->local_id == id ? &*found : nullptr;
+    }
+
+    bool admitted_type_number(std::uint64_t id) const noexcept {
+        return id <= 0xff || type_definition(id);
+    }
+
+    ValueType base_type(ValueType type) const noexcept {
+        const auto* definition = type_definition(static_cast<unsigned>(type));
+        return definition ? definition->base : type;
+    }
+
     struct ChildValue {
         std::uint64_t key;
         ValueType type;
@@ -350,7 +508,7 @@ struct DocumentReader::State {
         if (reader.read_uint_le(type_width, actual) != BinaryError::none) {
             fail(Code::truncated_input, value.offset);
         }
-        if (actual > 0xff || actual == static_cast<unsigned>(ValueType::dynamic)) {
+        if (!admitted_type_number(actual) || actual == static_cast<unsigned>(ValueType::dynamic)) {
             fail(Code::unsupported_feature, value.offset);
         }
         value.type = static_cast<ValueType>(actual);
@@ -455,7 +613,7 @@ struct DocumentReader::State {
                 cursor.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
                 fail(Code::truncated_input, payload_offset);
             }
-            if (raw_type > 0xff) {
+            if (!admitted_type_number(raw_type)) {
                 fail(Code::unsupported_feature, payload_offset);
             }
             const auto child = ChildValue{key, static_cast<ValueType>(raw_type), payload_offset, payload};
@@ -494,7 +652,7 @@ struct DocumentReader::State {
     }
 
     bool supported_type(ValueType type) const noexcept {
-        switch (type) {
+        switch (base_type(type)) {
             case ValueType::null:
             case ValueType::boolean:
             case ValueType::integer:
@@ -522,7 +680,7 @@ struct DocumentReader::State {
 
     void observe_descriptor(std::uint64_t raw_type, std::uint64_t offset,
                             std::optional<std::uint64_t> id = std::nullopt) {
-        if (!descriptor_error && (raw_type > 0xff || !supported_type(static_cast<ValueType>(raw_type)))) {
+        if (!descriptor_error && (!admitted_type_number(raw_type) || !supported_type(static_cast<ValueType>(raw_type)))) {
             descriptor_error = DocumentError{Code::unsupported_feature, offset, id};
         }
     }
@@ -535,6 +693,7 @@ struct DocumentReader::State {
         if (!supported_type(type)) {
             fail(Code::unsupported_feature, offset);
         }
+        type = base_type(type);
         if (composite(type)) {
             if (depth >= std::min<std::size_t>(limits.max_value_depth, 256)) {
                 fail(Code::resource_limit, offset);
@@ -601,7 +760,7 @@ struct DocumentReader::State {
     }
 
     void check_value_size(std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
-        if (type > 0xff) {
+        if (!admitted_type_number(type)) {
             fail(Code::unsupported_feature, offset);
         }
         if (length > limits.max_value_bytes) {
@@ -771,6 +930,22 @@ struct DocumentReader::State {
 
     std::vector<Byte> canonical_node(ValueType type, std::span<const Byte> bytes,
                                     std::uint64_t& work) const {
+        if (const auto* custom = type_definition(static_cast<unsigned>(type))) {
+            if (composite(custom->base)) {
+                fail(Code::unsupported_feature, 0);
+            }
+            std::vector<Byte> body;
+            canonical_number(body, custom->name_space.size(), work);
+            canonical_append(body, std::as_bytes(std::span{custom->name_space}), work);
+            canonical_append(body, custom->stable_id, work);
+            canonical_number(body, custom->revision, work);
+            canonical_append(body, canonical_node(custom->base, bytes, work), work);
+            std::vector<Byte> output;
+            canonical_append(output, std::array{Byte{0xff}}, work);
+            canonical_number(output, body.size(), work);
+            canonical_append(output, body, work);
+            return output;
+        }
         if (type == ValueType::reference) {
             fail(Code::unsupported_feature, 0);
         }
@@ -817,7 +992,8 @@ struct DocumentReader::State {
 
     std::optional<FieldValue> nested_lookup(const FieldValue& value, std::uint64_t key,
                                             bool field) const {
-        if (!composite(value.type) || value.type == ValueType::map || field != (value.type == ValueType::record)) {
+        const auto base = base_type(value.type);
+        if (!composite(base) || base == ValueType::map || field != (base == ValueType::record)) {
             fail(Code::invalid_structure, 0);
         }
         if (value.bytes.size() > limits.max_value_bytes) {
@@ -826,7 +1002,7 @@ struct DocumentReader::State {
         std::uint64_t nodes = 0;
         validate_value(value.type, value.bytes, 0, 0, nodes);
         std::optional<FieldValue> result;
-        visit_children(value.type, value.bytes, 0, [&](const ChildValue& item) {
+        visit_children(base, value.bytes, 0, [&](const ChildValue& item) {
             if (item.key == key) {
                 result = FieldValue{item.type, {item.bytes.begin(), item.bytes.end()}};
             }
@@ -1965,7 +2141,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 const auto id = number(source, base, state->id_width);
                 const auto type_offset = base + source.position();
                 const auto type = number(source, base, state->type_width);
-                state->observe_descriptor(type, type_offset, id);
+                if (!custom_type_id(type)) {
+                    state->observe_descriptor(type, type_offset, id);
+                }
                 const auto name_length = number(source, base, state->length_width);
                 const auto name_offset = base + source.position();
                 std::span<const Byte> name;
@@ -2010,7 +2188,20 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                 if (id == 0 || !ids.insert(id).second) {
                     fail(Code::invalid_structure, start);
                 }
-                if (flags == 1 && id == detail::list_registry_feature) {
+                if (flags == 1 && id == type_registry_feature) {
+                    if (state->profile != Profile::standard ||
+                        (state->root != RootKind::fields && state->root != RootKind::list)) {
+                        fail(Code::unsupported_feature, start);
+                    }
+                    state->type_catalog = parse_type_registry(payload, payload_offset, state->limits.max_fields,
+                        [&](auto entry) { budget.index_entry(entry); }, [&](const auto& definition, auto entry) {
+                            if (state->type_width < 2) {
+                                fail(Code::invalid_width, entry);
+                            }
+                            budget.grow(state->custom_types, entry);
+                            state->custom_types.push_back(definition);
+                        });
+                } else if (flags == 1 && id == detail::list_registry_feature) {
                     if (state->root != RootKind::list ||
                         (state->profile != Profile::standard && state->profile != Profile::packed)) {
                         fail(Code::invalid_structure, start);
@@ -2038,6 +2229,11 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         }
         if (prefix.size() + cursor.position() != header) {
             fail(Code::invalid_structure, prefix.size() + cursor.position());
+        }
+        for (const auto& field : state->definitions) {
+            if (custom_type_id(field.type_id) && !state->type_definition(field.type_id)) {
+                state->observe_descriptor(field.type_id, prefix.size(), field.id);
+            }
         }
         state->header_size = header;
         state->body = header;
@@ -2621,6 +2817,18 @@ DocumentResult<DecimalParts> DocumentReader::decimal_parts(const FieldValue& val
     } catch (const DocumentError& error) {
         return error;
     }
+}
+
+std::optional<TypeRegistryIdentity> DocumentReader::type_registry() const noexcept {
+    return state_->type_catalog;
+}
+
+std::span<const TypeDefinition> DocumentReader::type_definitions() const noexcept {
+    return state_->custom_types;
+}
+
+const TypeDefinition* DocumentReader::type_definition(std::uint64_t id) const noexcept {
+    return state_->type_definition(id);
 }
 
 std::optional<std::uint64_t> DocumentReader::blob_size() const noexcept {

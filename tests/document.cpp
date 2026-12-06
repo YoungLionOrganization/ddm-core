@@ -1119,6 +1119,46 @@ void test_standard_width_reencoding() {
           "retain optional features in unchanged context");
 }
 
+void test_persistent_type_registry() {
+    constexpr ddm::TypeRegistryIdentity catalog{{B{1}}, 4};
+    const auto make = [&](std::uint16_t id, std::string_view space, std::string_view name,
+                          std::uint64_t revision, std::span<const B> payload) {
+        const std::array types{ddm::TypeDefinition{id, {B{2}}, revision, ddm::ValueType::unsigned_integer,
+                                                  space, name}};
+        const auto descriptor = std::get<ddm::FeatureEnvelope>(ddm::encode_type_registry(catalog, types));
+        const std::array fields{ddm::StandardField{1, "number", static_cast<ddm::ValueType>(id), payload}};
+        return ddm::encode_standard_fields_v1_1(fields, std::array{descriptor}, {1, 2, 1, 1, 1});
+    };
+    constexpr std::array wide{B{42}, B{0}};
+    constexpr std::array narrow{B{42}};
+    const auto first = std::get<std::vector<B>>(make(300, "example.telemetry", "Count", 1, wide));
+    const auto second = std::get<std::vector<B>>(make(400, "example.telemetry", "Total", 1, narrow));
+    const auto distinct = std::get<std::vector<B>>(make(300, "example.billing", "Count", 1, narrow));
+    const auto newer = std::get<std::vector<B>>(make(300, "example.telemetry", "Count", 2, narrow));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(first));
+    const auto other = std::get<DocumentReader>(DocumentReader::open_memory(second));
+    const auto foreign = std::get<DocumentReader>(DocumentReader::open_memory(distinct));
+    const auto revision = std::get<DocumentReader>(DocumentReader::open_memory(newer));
+    const auto definition = reader.type_definition(300);
+    check(!reader.validate_all() && reader.type_registry()->revision == 4 && definition &&
+          definition->name == "Count" && definition->name_space == "example.telemetry" &&
+          definition->base == ddm::ValueType::unsigned_integer, "read persistent custom type declarations");
+    const auto canonical = [](const DocumentReader& input) {
+        const auto value = std::get<std::optional<ddm::FieldValue>>(input.field(1));
+        return std::get<std::vector<B>>(input.canonical_bytes(*value));
+    };
+    check(canonical(reader) == canonical(other) && canonical(reader) != canonical(foreign) &&
+          canonical(reader) != canonical(revision), "use stable type identity instead of local ID or display name");
+    check(std::get<DocumentError>(make(300, "example.telemetry", "Count", 1, {})).code ==
+          DocumentErrorCode::invalid_structure, "validate a custom value using its base type");
+    const std::array duplicate{
+        ddm::TypeDefinition{300, {B{2}}, 1, ddm::ValueType::string, "example", "Text"},
+        ddm::TypeDefinition{400, {B{2}}, 1, ddm::ValueType::string, "example", "Other"},
+    };
+    check(std::get<DocumentError>(ddm::encode_type_registry(catalog, duplicate)).code ==
+          DocumentErrorCode::invalid_structure, "reject duplicate logical type identity");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -1296,6 +1336,7 @@ int main(int argc, char** argv) {
     test_standard_registry_edits();
     test_nested_standard_edit();
     test_standard_width_reencoding();
+    test_persistent_type_registry();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

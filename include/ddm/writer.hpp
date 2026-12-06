@@ -39,6 +39,12 @@ struct MetadataWidths {
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
     MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024);
 
+// Build the required 1.1 registry envelope. Definitions
+// are supplied in ascending local ID order. Include it in a StandardDDM root.
+[[nodiscard]] DocumentResult<FeatureEnvelope> encode_type_registry(
+    TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions,
+    std::size_t max_payload_bytes = 64 * 1024 - 1);
+
 struct FieldDefinition {
     std::uint64_t id;
     std::string_view name;

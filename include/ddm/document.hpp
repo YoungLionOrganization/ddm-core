@@ -108,6 +108,22 @@ struct FieldRegistryEntry {
     std::string_view name;
 };
 
+using StableTypeIdentity = std::array<std::byte, 16>;
+
+struct TypeRegistryIdentity {
+    StableTypeIdentity id;
+    std::uint64_t revision;
+};
+
+struct TypeDefinition {
+    std::uint16_t local_id;
+    StableTypeIdentity stable_id;
+    std::uint64_t revision;
+    ValueType base;
+    std::string_view name_space;
+    std::string_view name;
+};
+
 struct SectionInfo {
     std::uint64_t id;
     std::uint64_t profile;
@@ -222,6 +238,11 @@ public:
     // retains mapped or shared backing, with a bounded copy for file I/O.
     [[nodiscard]] DocumentResult<std::optional<FieldValueView>>
     fixed_record_field_view(std::uint64_t index, std::uint64_t id) const;
+
+    [[nodiscard]] std::optional<TypeRegistryIdentity> type_registry() const noexcept;
+    // Returned entries and their names borrow this reader's lifetime.
+    [[nodiscard]] std::span<const TypeDefinition> type_definitions() const noexcept;
+    [[nodiscard]] const TypeDefinition* type_definition(std::uint64_t id) const noexcept;
 
     [[nodiscard]] std::optional<SchemaInfo> schema_info() const noexcept;
     // The physical fields borrow storage from this reader and its copies.
