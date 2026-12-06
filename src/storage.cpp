@@ -4,6 +4,7 @@
 #include "ddm/blocks.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
+#include "stream_io.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -412,22 +413,19 @@ std::optional<DocumentError> create_delta_file_streaming(
         hashes[i] = std::get<Sha256Digest>(hash);
     }
 
-    std::array<char, 64 * 1024> before;
-    std::array<char, 64 * 1024> after;
+    std::array<std::byte, 64 * 1024> before;
+    std::array<std::byte, 64 * 1024> after;
     const auto common = [&](std::uint64_t length, bool from_end) -> std::optional<std::uint64_t> {
         std::uint64_t matched = 0;
         while (matched < length) {
             const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(length - matched, before.size()));
             const auto left_pos = from_end ? sizes[0] - matched - count : matched;
             const auto right_pos = from_end ? sizes[1] - matched - count : matched;
-            if (!left.seekg(static_cast<std::streamoff>(left_pos)) ||
-                !right.seekg(static_cast<std::streamoff>(right_pos)) ||
-                !left.read(before.data(), static_cast<std::streamsize>(count)) ||
-                !right.read(after.data(), static_cast<std::streamsize>(count))) {
-                return std::nullopt;
-            }
             const auto a = std::span{before}.first(count);
             const auto b = std::span{after}.first(count);
+            if (detail::read_exact_at(left, left_pos, a) || detail::read_exact_at(right, right_pos, b)) {
+                return std::nullopt;
+            }
             const auto overlap = from_end
                 ? static_cast<std::size_t>(std::mismatch(a.rbegin(), a.rend(), b.rbegin()).first - a.rbegin())
                 : static_cast<std::size_t>(std::mismatch(a.begin(), a.end(), b.begin()).first - a.begin());
@@ -467,9 +465,13 @@ std::optional<DocumentError> create_delta_file_streaming(
         return error;
     }
     std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+    std::uint64_t output_offset = 0;
     const auto write = [&](std::span<const std::byte> bytes) {
-        return static_cast<bool>(output.write(reinterpret_cast<const char*>(bytes.data()),
-                                              static_cast<std::streamsize>(bytes.size())));
+        if (detail::write_exact(output, output_offset, bytes)) {
+            return false;
+        }
+        output_offset += bytes.size();
+        return true;
     };
     std::array<std::byte, header_size> header{};
     constexpr std::array<unsigned char, 16> prefix_bytes{
@@ -498,8 +500,9 @@ std::optional<DocumentError> create_delta_file_streaming(
             fields.write_uint_le(8, count) != BinaryError::none || !write(entry)) {
             return io_error();
         }
-        if (count != 0 && (!right.read(after.data(), static_cast<std::streamsize>(count)) ||
-                          !write(std::as_bytes(std::span{after}.first(count))))) {
+        const auto bytes = std::span{after}.first(count);
+        if (count != 0 && (detail::read_exact(right, sizes[1] - *suffix - inserted, bytes) ||
+                          !write(bytes))) {
             return io_error();
         }
         inserted -= count;

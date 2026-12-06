@@ -2,6 +2,7 @@
 
 #include "ddm/blob_stream.hpp"
 #include "blob_codec.hpp"
+#include "stream_io.hpp"
 
 #include "ddm/binary.hpp"
 
@@ -18,41 +19,18 @@ namespace {
 
 using Code = DocumentErrorCode;
 
-constexpr auto max_offset = std::numeric_limits<std::uint64_t>::max();
-constexpr auto max_stream_chunk = static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max());
+using detail::max_stream_offset;
+using detail::max_stream_transfer;
 
 [[noreturn]] void fail(Code code, std::uint64_t offset) {
     throw DocumentError{code, offset, std::nullopt};
 }
 
 void append(std::ostream& output, std::uint64_t& offset, std::span<const std::byte> bytes) {
-    if (bytes.size() > max_offset - offset || bytes.size() > max_stream_chunk) {
-        fail(Code::resource_limit, offset);
-    }
-    try {
-        output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    } catch (...) {
-        fail(Code::io_error, offset);
-    }
-    if (!output) {
-        fail(Code::io_error, offset);
+    if (const auto error = detail::write_exact(output, offset, bytes)) {
+        throw *error;
     }
     offset += bytes.size();
-}
-
-void read_chunk(std::istream& input, std::uint64_t offset, std::span<std::byte> bytes) {
-    try {
-        input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    } catch (...) {
-        // EOF can throw when the caller enables stream exceptions.
-        if (input.bad() || !input.eof()) {
-            fail(Code::io_error, offset);
-        }
-    }
-    if (!input) {
-        const auto code = input.eof() && !input.bad() ? Code::truncated_input : Code::io_error;
-        fail(code, offset + static_cast<std::uint64_t>(input.gcount()));
-    }
 }
 
 void require_eof(std::istream& input, std::uint64_t offset) {
@@ -109,13 +87,13 @@ std::optional<DocumentError> write_blob_stream_with_codec(
         const auto prefix_size = 17 + 2 * length_width;
         const auto chunk_header_size = 5 + 2 * length_width;
         const auto minimum_payload = compressed ? chunk_count : logical_size;
-        if (minimum_payload > max_offset - prefix_size ||
-            chunk_count > (max_offset - prefix_size - minimum_payload) / chunk_header_size) {
+        if (minimum_payload > max_stream_offset - prefix_size ||
+            chunk_count > (max_stream_offset - prefix_size - minimum_payload) / chunk_header_size) {
             fail(Code::resource_limit, 0);
         }
 
         std::vector<std::byte> chunk;
-        if (max_chunk > max_stream_chunk || max_chunk > chunk.max_size()) {
+        if (max_chunk > max_stream_transfer || max_chunk > chunk.max_size()) {
             fail(Code::resource_limit, 0);
         }
         chunk.resize(static_cast<std::size_t>(max_chunk));
@@ -139,20 +117,22 @@ std::optional<DocumentError> write_blob_stream_with_codec(
         for (std::uint64_t logical_offset = 0; logical_offset < logical_size;) {
             const auto size = std::min(max_chunk, logical_size - logical_offset);
             const auto bytes = std::span{chunk}.first(static_cast<std::size_t>(size));
-            read_chunk(input, logical_offset, bytes);
+            if (const auto error = detail::read_exact(input, logical_offset, bytes)) {
+                throw *error;
+            }
             logical_offset += size;
             if (logical_offset == logical_size) {
                 require_eof(input, logical_offset);
             }
 
-            if (max_offset - output_offset < chunk_header_size) {
+            if (max_stream_offset - output_offset < chunk_header_size) {
                 fail(Code::resource_limit, output_offset);
             }
-            const auto remaining = max_offset - output_offset - chunk_header_size;
+            const auto remaining = max_stream_offset - output_offset - chunk_header_size;
             std::vector<std::byte> frame;
             std::span<const std::byte> stored = bytes;
             if (compressed) {
-                const auto budget = std::min<std::uintmax_t>({remaining, max_stream_chunk, frame.max_size()});
+                const auto budget = std::min<std::uintmax_t>({remaining, max_stream_transfer, frame.max_size()});
                 auto transformed = compress(codec, bytes, static_cast<std::size_t>(budget));
                 if (const auto* error = std::get_if<TransformError>(&transformed)) {
                     fail(*error == TransformError::provider_unavailable ? Code::provider_unavailable

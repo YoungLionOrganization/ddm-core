@@ -6,6 +6,7 @@
 #include "section_transform.hpp"
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
+#include "stream_io.hpp"
 
 #include <algorithm>
 #include <array>
@@ -311,14 +312,9 @@ struct DocumentReader::State {
             std::ranges::copy(memory.subspan(static_cast<std::size_t>(offset), out.size()), out.begin());
             return;
         }
-        if (out.size() > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
-            fail(Code::resource_limit, offset);
-        }
         const std::lock_guard guard(file_mutex);
-        file.clear();
-        file.seekg(static_cast<std::streamoff>(offset));
-        if (!file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) {
-            fail(Code::io_error, offset);
+        if (const auto error = detail::read_exact_at(file, offset, out)) {
+            fail(error->code == Code::truncated_input ? Code::io_error : error->code, offset);
         }
     }
 
@@ -2656,19 +2652,8 @@ std::optional<DocumentError> DocumentReader::stream_blob_range(
         }
         state_->check_blob_range(offset, length);
         state_->visit_blob_range(offset, length, [&](std::span<const Byte> bytes, std::uint64_t logical_offset) {
-            while (!bytes.empty()) {
-                const auto count = static_cast<std::size_t>(std::min<std::uintmax_t>(
-                    bytes.size(), std::numeric_limits<std::streamsize>::max()));
-                try {
-                    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(count));
-                } catch (const std::ios_base::failure&) {
-                    fail(Code::io_error, logical_offset);
-                }
-                if (!output) {
-                    fail(Code::io_error, logical_offset);
-                }
-                bytes = bytes.subspan(count);
-                logical_offset += count;
+            if (const auto error = detail::write_exact(output, logical_offset, bytes)) {
+                throw *error;
             }
         });
         return std::nullopt;
