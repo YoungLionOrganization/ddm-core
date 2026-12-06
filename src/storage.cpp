@@ -776,6 +776,41 @@ DocumentResult<Sha256Digest> store_block(const std::filesystem::path& directory,
     return digest;
 }
 
+namespace {
+
+template<class ReadBlock>
+DocumentResult<BlockSnapshot> collect_snapshot(const std::filesystem::path& directory,
+                                               std::uint64_t size, std::size_t block_bytes,
+                                               const ReadLimits& limits, ReadBlock read) {
+    const auto count = size / block_bytes + (size % block_bytes != 0);
+    BlockSnapshot snapshot{size, block_bytes, {}, {}};
+    if (count > limits.max_fields || count > snapshot.blocks.max_size()) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    snapshot.blocks.reserve(static_cast<std::size_t>(count));
+    for (std::uint64_t offset = 0; offset < size;) {
+        const auto length = static_cast<std::size_t>(std::min<std::uint64_t>(block_bytes, size - offset));
+        const auto input = read(offset, length);
+        if (const auto* error = std::get_if<DocumentError>(&input)) {
+            return *error;
+        }
+        const auto stored = store_block(directory, std::get<std::span<const std::byte>>(input), block_bytes);
+        if (const auto* error = std::get_if<DocumentError>(&stored)) {
+            return *error;
+        }
+        snapshot.blocks.push_back(std::get<Sha256Digest>(stored));
+        offset += length;
+    }
+    const auto root = merkle_root(snapshot.blocks);
+    if (const auto* error = std::get_if<TransformError>(&root)) {
+        return block_error(*error);
+    }
+    snapshot.merkle = std::get<Sha256Digest>(root);
+    return snapshot;
+}
+
+}  // namespace
+
 DocumentResult<BlockSnapshot> store_block_snapshot(
     const std::filesystem::path& directory, std::span<const std::byte> document,
     std::size_t block_bytes, ReadLimits limits) {
@@ -793,23 +828,52 @@ DocumentResult<BlockSnapshot> store_block_snapshot(
     if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
         return *error;
     }
-    BlockSnapshot snapshot{document.size(), block_bytes, {}, {}};
-    snapshot.blocks.reserve(count);
-    while (!document.empty()) {
-        const auto length = std::min(block_bytes, document.size());
-        const auto stored = store_block(directory, document.first(length), block_bytes);
-        if (const auto* error = std::get_if<DocumentError>(&stored)) {
-            return *error;
-        }
-        snapshot.blocks.push_back(std::get<Sha256Digest>(stored));
-        document = document.subspan(length);
+    return collect_snapshot(directory, document.size(), block_bytes, limits,
+        [document](std::uint64_t offset, std::size_t length) -> DocumentResult<std::span<const std::byte>> {
+            return document.subspan(static_cast<std::size_t>(offset), length);
+        });
+}
+
+DocumentResult<BlockSnapshot> store_block_snapshot_file(
+    const std::filesystem::path& directory, const std::filesystem::path& source,
+    std::size_t block_bytes, ReadLimits limits) {
+    if (block_bytes == 0) {
+        return DocumentError{DocumentErrorCode::invalid_width, 0, std::nullopt};
     }
-    const auto root = merkle_root(snapshot.blocks);
-    if (const auto* error = std::get_if<TransformError>(&root)) {
-        return block_error(*error);
+    std::error_code status;
+    if (!std::filesystem::is_regular_file(source, status)) {
+        return io_error();
     }
-    snapshot.merkle = std::get<Sha256Digest>(root);
-    return snapshot;
+    const auto opened = DocumentReader::open_file(source, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& document = std::get<DocumentReader>(opened);
+    const auto size = document.info().file_bytes;
+    if (size / block_bytes + (size % block_bytes != 0) > limits.max_fields) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    if (const auto error = document.validate_all()) {
+        return *error;
+    }
+    std::ifstream input(source, std::ios::binary | std::ios::ate);
+    const auto end = input.tellg();
+    if (end < 0 || static_cast<std::uint64_t>(end) != size || !input.seekg(0)) {
+        return io_error();
+    }
+    Bytes buffer;
+    const auto capacity = std::min<std::uint64_t>(block_bytes, size);
+    if (capacity > buffer.max_size() || capacity > detail::max_stream_transfer) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    return collect_snapshot(directory, size, block_bytes, limits,
+        [&](std::uint64_t offset, std::size_t length) -> DocumentResult<std::span<const std::byte>> {
+            buffer.resize(length);
+            if (const auto error = detail::read_exact(input, offset, buffer)) {
+                return *error;
+            }
+            return std::span<const std::byte>{buffer};
+        });
 }
 
 std::optional<DocumentError> restore_block_snapshot(
@@ -820,9 +884,8 @@ std::optional<DocumentError> restore_block_snapshot(
                                   (snapshot.logical_bytes % snapshot.block_bytes != 0)) {
         return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
     }
-    Bytes restored;
     if (snapshot.logical_bytes > max_output_bytes || snapshot.logical_bytes > limits.max_file_bytes ||
-        snapshot.logical_bytes > restored.max_size() || snapshot.blocks.size() > limits.max_fields) {
+        snapshot.blocks.size() > limits.max_fields) {
         return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
     }
     const auto root = merkle_root(snapshot.blocks);
@@ -832,21 +895,49 @@ std::optional<DocumentError> restore_block_snapshot(
     if (std::get<Sha256Digest>(root) != snapshot.merkle) {
         return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
     }
-    const auto total = static_cast<std::size_t>(snapshot.logical_bytes);
-    restored.reserve(total);
+    if (target.filename().empty()) {
+        return io_error();
+    }
+    const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+    TemporaryFile staged;
+    if (const auto error = write_temp(parent, {}, staged)) {
+        return error;
+    }
+    std::ofstream output(staged.path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        return io_error();
+    }
+    std::uint64_t offset = 0;
     for (const auto& digest : snapshot.blocks) {
-        const auto length = std::min(snapshot.block_bytes, total - restored.size());
+        const auto length = static_cast<std::size_t>(
+            std::min<std::uint64_t>(snapshot.block_bytes, snapshot.logical_bytes - offset));
         const auto block = load_block(directory, digest, length);
         if (const auto* error = std::get_if<DocumentError>(&block)) {
             return *error;
         }
         const auto& bytes = std::get<Bytes>(block);
         if (bytes.size() != length) {
-            return DocumentError{DocumentErrorCode::integrity_failure, restored.size(), std::nullopt};
+            return DocumentError{DocumentErrorCode::integrity_failure, offset, std::nullopt};
         }
-        restored.insert(restored.end(), bytes.begin(), bytes.end());
+        if (const auto error = detail::write_exact(output, offset, bytes)) {
+            return error;
+        }
+        offset += length;
     }
-    return publish_snapshot(target, restored, limits);
+    output.close();
+    if (!output || !flush_staged(staged.path)) {
+        return io_error(offset);
+    }
+    {
+        const auto opened = DocumentReader::open_file(staged.path, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+            return error;
+        }
+    }
+    return move_staged(staged, target, false);
 }
 
 }  // namespace ddm

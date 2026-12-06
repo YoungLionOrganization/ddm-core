@@ -103,10 +103,14 @@ void exercise_blocks(const std::filesystem::path& directory) {
     const auto data = document(std::string(96, 'x'));
     constexpr std::size_t block_bytes = 8;
     const auto first = std::span<const B>(data).first(block_bytes);
+    const auto source = directory / "blocks-source.ddm";
+    write_bytes(source, data);
     const auto initial = store_block(block_dir, first, block_bytes);
     if (!aes_gcm_available()) {
         check(std::get<DocumentError>(initial).code == Code::provider_unavailable,
               "block store reports a missing digest provider");
+        check(std::get<DocumentError>(store_block_snapshot_file(block_dir, source, block_bytes)).code ==
+              Code::provider_unavailable, "stream creation reports a missing digest provider");
         check(std::filesystem::is_empty(block_dir), "unavailable provider leaves no blocks");
         return;
     }
@@ -124,6 +128,19 @@ void exercise_blocks(const std::filesystem::path& directory) {
           "reuse identical blocks across and within snapshots");
     const auto repeated = std::get<BlockSnapshot>(store_block_snapshot(block_dir, data, block_bytes));
     check(repeated.blocks == manifest.blocks && repeated.merkle == manifest.merkle, "snapshot replay is stable");
+    const auto streamed = std::get<BlockSnapshot>(store_block_snapshot_file(block_dir, source, block_bytes));
+    check(streamed.blocks == manifest.blocks && streamed.merkle == manifest.merkle &&
+          streamed.logical_bytes == data.size(), "stream file blocks with unchanged identities");
+    auto broken = data;
+    broken.back() = B{0xff};
+    const auto broken_source = directory / "blocks-invalid.ddm";
+    write_bytes(broken_source, broken);
+    check(std::get<DocumentError>(store_block_snapshot_file(block_dir, broken_source, block_bytes)).code ==
+          Code::invalid_utf8, "validate input before storing its blocks");
+    ReadLimits short_index;
+    short_index.max_fields = 3;
+    check(std::get<DocumentError>(store_block_snapshot_file(block_dir, source, block_bytes, short_index)).code ==
+          Code::resource_limit, "bound the streaming manifest index");
     auto encoded = std::get<std::vector<B>>(encode_block_manifest(manifest));
     check(encoded.size() == 64 + manifest.blocks.size() * 32 &&
           std::to_integer<unsigned>(encoded[8]) == block_bytes, "write exact manifest framing");
@@ -142,7 +159,9 @@ void exercise_blocks(const std::filesystem::path& directory) {
     incorrect.merkle[0] ^= B{1};
     check_error(restore_block_snapshot(block_dir, incorrect, restored), Code::integrity_failure, "reject incorrect Merkle root");
     check(!std::filesystem::exists(restored), "do not publish an invalid manifest");
-    check(!restore_block_snapshot(block_dir, decoded, restored) && read_bytes(restored) == data,
+    check_error(restore_block_snapshot(block_dir, decoded, restored, data.size() - 1), Code::resource_limit,
+                "reject a restore above the output budget before publication");
+    check(!restore_block_snapshot(block_dir, decoded, restored, data.size()) && read_bytes(restored) == data,
           "restore a verified snapshot at a fresh path");
     check_error(restore_block_snapshot(block_dir, manifest, restored), Code::destination_exists,
                 "never overwrite a previous immutable restore");
@@ -155,6 +174,14 @@ void exercise_blocks(const std::filesystem::path& directory) {
     check_error(restore_block_snapshot(block_dir, manifest, absent), Code::integrity_failure,
                 "reject corrupted content during reconstruction");
     check(!std::filesystem::exists(absent), "do not publish corrupted bytes");
+
+    // Valid block hashes alone do not imply a valid DDM document.
+    const auto invalid_digest = std::get<Sha256Digest>(store_block(block_dir, broken));
+    BlockSnapshot invalid{broken.size(), broken.size(), {invalid_digest},
+                          std::get<Sha256Digest>(merkle_root(std::span{&invalid_digest, 1}))};
+    check_error(restore_block_snapshot(block_dir, invalid, absent), Code::invalid_utf8,
+                "validate reconstructed framing and payloads before publication");
+    check(!std::filesystem::exists(absent), "do not publish a malformed document");
 }
 
 void exercise_revisions(const std::filesystem::path& directory) {
