@@ -1149,6 +1149,13 @@ void test_persistent_type_registry() {
     };
     check(canonical(reader) == canonical(other) && canonical(reader) != canonical(foreign) &&
           canonical(reader) != canonical(revision), "use stable type identity instead of local ID or display name");
+    const auto widened = std::get<std::vector<B>>(ddm::reencode_standard_fields(first, {2, 3, 3, 2, 2}));
+    const auto widened_reader = std::get<DocumentReader>(DocumentReader::open_memory(widened));
+    check(canonical(widened_reader) == canonical(reader) &&
+          widened_reader.features()[0].payload == reader.features()[0].payload,
+          "preserve fixed-framing type descriptors during width changes");
+    check(std::get<DocumentError>(ddm::reencode_standard_fields(first, {1, 1, 1, 1, 1})).code ==
+          DocumentErrorCode::invalid_width, "reject narrowing that cannot represent a registered type ID");
     check(std::get<DocumentError>(make(300, "example.telemetry", "Count", 1, {})).code ==
           DocumentErrorCode::invalid_structure, "validate a custom value using its base type");
     const std::array duplicate{

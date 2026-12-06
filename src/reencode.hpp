@@ -140,13 +140,16 @@ private:
     }
 
     ValueType as_type(std::uint64_t number) const {
-        if (number > 0xff) {
+        if (number > 0xff && !source_.type_definition(number)) {
             fail(Code::unsupported_feature);
         }
         return static_cast<ValueType>(number);
     }
 
     void value(ValueType type, std::span<const std::byte> input, std::size_t depth) {
+        if (const auto* custom = source_.type_definition(static_cast<unsigned>(type))) {
+            type = custom->base;
+        }
         if (type == ValueType::dynamic) {
             BinaryReader reader(input);
             const auto actual = get(reader, info_.type_width);

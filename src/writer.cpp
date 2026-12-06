@@ -3,6 +3,7 @@
 #include "ddm/writer.hpp"
 #include "ddm/binary.hpp"
 #include "reencode.hpp"
+#include "list_registry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -232,10 +233,15 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields(
         }
         return std::vector<std::byte>(source.begin(), source.end());
     }
-    if (!reader.features().empty()) {
+    if (std::ranges::any_of(reader.features(), [](const auto& feature) {
+        return !feature.required || feature.id != detail::type_registry_feature;
+    })) {
         return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
     }
 
+    if (reader.type_registry() && widths.type < 2) {
+        return DocumentError{Code::invalid_width, 9, std::nullopt};
+    }
     const auto definitions = reader.field_registry();
     const auto charge = sizeof(FieldInput) + sizeof(std::vector<std::byte>);
     if (definitions.size() > max_output_bytes / sizeof(FieldDefinition) ||
@@ -279,7 +285,7 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields(
         fields.push_back({id, saved});
     }
     return encode_fields(std::span<const FieldDefinition>(registry), std::span<const FieldInput>(fields),
-                         {}, reader.version().minor, max_output_bytes, widths);
+                         reader.features(), reader.version().minor, max_output_bytes, widths);
 }
 
 DocumentResult<std::vector<std::byte>> mutate_standard_fields(

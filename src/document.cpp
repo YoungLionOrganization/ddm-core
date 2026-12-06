@@ -85,7 +85,7 @@ void validate_utf8(std::span<const Byte> bytes, std::uint64_t offset) {
     }
 }
 
-constexpr std::uint16_t type_registry_feature = 2;
+using detail::type_registry_feature;
 
 bool custom_type_id(std::uint64_t id) noexcept {
     return id >= 0x100 && id <= 0xffff;
