@@ -22,3 +22,5 @@ For unresolved wire contracts, consult [docs/WIRE-DECISIONS-OPEN.md](docs/WIRE-D
 Expanded COLOR engineering requirements are in COLOR-DESIGN.md §7. Candidate format families are not assigned wire IDs. The adaptive planner must account for retained and peak memory, enforce bit-exact identity and use ordinary generic APIs; no new physical fields or persisted RAM metadata. Use independent conformance and reproducible performance evidence before checking tasks.
 
 UUID design: [docs/UUID-DESIGN.md](docs/UUID-DESIGN.md) is a proposal with owner-approved direction, not an activated wire type. Preserve existing outer framing, actual LEN, exact typed identity, ordinary API, private lossless RAM optimizations and independent evidence. Candidate IDs and grammar require ddm-spec review before activation.
+
+GRADIENT design: [docs/GRADIENT-DESIGN.md](docs/GRADIENT-DESIGN.md) is a proposal with owner-approved direction, not an activated wire type. Preserve existing outer framing, actual LEN, exact typed identity, ordinary API, private lossless RAM optimizations and independent evidence. Candidate IDs and grammar require ddm-spec review before activation.

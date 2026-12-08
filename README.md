@@ -44,6 +44,7 @@ The [implementation status](docs/IMPLEMENTATION-STATUS.md) tracks limits and evi
 - [Granular numbered roadmap](ROADMAP.md) — matching requirement IDs, independently checkable subtasks, and conservative completion evidence.
 - [Open wire decisions](docs/WIRE-DECISIONS-OPEN.md) and [COLOR design proposal](docs/COLOR-DESIGN.md)
 - [UUID design proposal](docs/UUID-DESIGN.md)
+- [GRADIENT design proposal](docs/GRADIENT-DESIGN.md)
 - [Format and engineering notes](DESIGN.md) and [release process](docs/RELEASING.md)
 - [Contributor workflow](AGENTS.md) and [licensing and distribution](COPYING.md)
 - [Format specification](https://github.com/YoungLionOrganization/ddm-spec) and [independent test fixtures](https://github.com/YoungLionOrganization/ddm-conformance)

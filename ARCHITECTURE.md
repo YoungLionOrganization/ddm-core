@@ -1008,6 +1008,143 @@ Exact oracle, high cardinality, collision, prefix/bit restoration, lifetime.
 Raw versus text/prefix/palette, peak and retained memory, load/save and random access.
 
 
+### 3.5. GRADIENT (candidate 0x0C) — exact ordered color ramps
+
+Owner-approved logical type direction; exact allocation/grammar pending. [GRADIENT-DESIGN.md](docs/GRADIENT-DESIGN.md), WD-040–043. Actual LEN, candidate existing typed tuple/list payload, exact COLOR and numeric stop identities, private RAM arenas.
+
+#### 3.5.1. Approve one GRADIENT logical type and unchanged wire framing
+
+WD-040: candidate 0x0C; real LEN bounds variable payload. Reuse typed tuple/list grammar, no new outer fields.
+
+##### 3.5.1.1. Review candidate Type ID and feature/version negotiation
+
+Check reserved basic type code, COLOR dependency, legacy reject, opaque bounded preservation.
+
+##### 3.5.1.2. Review exact versioned eight-item GRADIENT tuple-body grammar
+
+Revision, kind, spread, coordinate mode, interpolation tuple, geometry tuple, stops list and hints list.
+
+##### 3.5.1.3. Define nested COLOR and numeric extent resolution
+
+Only COLOR child LEN is format selector; all enclosing and other lengths actual. Preserve raw typed positions and bytes.
+
+##### 3.5.1.4. Review existing dynamic, fixed/variable schema, packed and offset contexts
+
+No extra per-value fields or new physical profile; fixed extent only when provable.
+
+##### 3.5.1.5. Integrate writer, reader, skip, validation and recursive width migration
+
+Bound exact payload and reencode all width-dependent lengths/selectors; no speculative v1.1 behavior.
+
+#### 3.5.2. Define gradient geometry, modes and exact ordered stops
+
+WD-041: separate geometry from ramp, explicit coordinate/spread and stable stop order.
+
+##### 3.5.2.1. Define RAMP, LINEAR, RADIAL and CONIC candidate geometry
+
+Exact counts and types, coordinate/angle convention, context, finite radius and degeneracies.
+
+##### 3.5.2.2. Define PAD, REPEAT and REFLECT domain semantics
+
+First/last stop range, negative parameters, wrap, reflection and zero-span policy.
+
+##### 3.5.2.3. Define exact position and hard-edge semantics
+
+Finite INT/UINT/DECIMAL/FLOAT, exact numeric comparison, ordered duplicates, right-continuous boundary.
+
+##### 3.5.2.4. Define explicit interpolation and midpoint hints
+
+Space, alpha, hue, curve, ordered one-per-positive-segment hints; unsupported evaluation fails.
+
+##### 3.5.2.5. Review further geometry/curve revisions without inventing logical types
+
+Elliptical/affine, mesh/procedural out of baseline, explicit context and no auto execution.
+
+#### 3.5.3. Provide explicit gradient evaluation and generic value API
+
+WD-042: derived output only; no automatic conversion or rendering, no mandatory special retrieval.
+
+##### 3.5.3.1. Implement GradientView and generic stop/ramp/geometry access
+
+Ordinary field/element, typed convenience, retained backing and error contracts.
+
+##### 3.5.3.2. Implement ordered interval lookup and analytical ramp sampling
+
+O(log S) segment search, exact endpoint and duplicate handling; sequential and proven uniform fast paths.
+
+##### 3.5.3.3. Implement color-space, hue and alpha interpolation via COLOR engine
+
+Explicit output format/context and rounding/gamut/alpha policy; original stops unchanged.
+
+##### 3.5.3.4. Implement spatial sampling with explicit transform/context
+
+Linear projection, reviewed radial root choice, conic seam; unsupported/degenerate behavior explicit.
+
+##### 3.5.3.5. Define typed equality/hash and canonical identity boundary
+
+Ordered raw identity vs logical/perceptual comparison, key support gated; no approximate dedup.
+
+##### 3.5.3.6. Provide optional Qt/CSS/GPU adapters and diagnostics
+
+No mandatory GUI dependencies, no silent unsupported conversion; report precision/context limitations.
+
+#### 3.5.4. Implement compact gradient and shared ramp memory engine
+
+WD-043: flat packed stop and hint arenas, general numeric positions and COLOR engine, RAM only.
+
+##### 3.5.4.1. Implement fixed-stop-count direct indexing and variable stop range directory
+
+CSR-like checked offsets or derived stride, O(1)-in-N/S indexed stop access, preserve presence.
+
+##### 3.5.4.2. Integrate shared COLOR arena across mixed gradient stops
+
+Original format/context/all bytes; all format cardinalities; no per-stop heap.
+
+##### 3.5.4.3. Integrate exact typed packed position and geometry arenas
+
+Preserve numeric raw encoding/precision; no Float64/DECIMAL demotion.
+
+##### 3.5.4.4. Implement exact ramp, full-gradient and position-pattern interning
+
+Verify full equality on collisions; shared immutable entries, no visual equality.
+
+##### 3.5.4.5. Implement compact mode/descriptor dictionaries and adaptive planner
+
+Shared geometry/context, local exceptions, capacity and scratch budget, deterministic raw fallback.
+
+##### 3.5.4.6. Implement bounded lazy/mapped access and derived sample cache
+
+Explicit approximate cache only, no authoritative resampling or persisted cache; eviction budget.
+
+##### 3.5.4.7. Implement block-level mutation and snapshot-safe copy-on-write
+
+Edits to shared ramp isolate other gradients; exact logical order, rollback, no full collection copy where avoidable.
+
+#### 3.5.5. Verify independent gradient wire and evaluation conformance
+
+Distinct structural and rendering/evaluation evidence; no performance claims until measured.
+
+##### 3.5.5.1. Publish independent positive and malformed wire vectors
+
+All initial kinds, mixed COLOR selectors, numeric precision, widths, counts, malformed nesting and legacy activation.
+
+##### 3.5.5.2. Test evaluation endpoints, hard stops, spread, hints and geometry
+
+Analytical independent samples, alpha/hue/space, degenerate and unsupported cases, explicit tolerances.
+
+##### 3.5.5.3. Fuzz exact packed arenas, ranges, palettes, hints and lifetime
+
+Independent raw identity oracle, budget, mixed cardinality, concurrent views and mutations.
+
+##### 3.5.5.4. Test generic API, reencoder, canonicalization and save/reopen
+
+Exact source values across all memory modes, no private RAM metadata on wire.
+
+##### 3.5.5.5. Benchmark 1M/10M gradients and millions of mixed stops
+
+Fixed/variable counts, repeated/random ramps, peak/retained memory, p50/p95/p99 indexed and sample access, load/save and edits.
+
+
 ## 4. Registries, schemas and object identity
 
 ### 4.1. Field and type registries

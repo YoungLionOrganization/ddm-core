@@ -50,6 +50,11 @@ Each decision has a permanent WD identifier; keep resolved entries and link the 
 | WD-038 | UUID generation and optional providers | 3.4.3 | Explicit secure entropy/clock, v4/v7 policy, legacy/name-based compatibility, privacy and failure semantics; storage independent. |
 | WD-039 | UUID packed RAM and exact compression modes | 3.4.4–3.4.5 | Fixed stride, optional exact dictionary/prefix/constant bits, no extra version tags or wire metadata; verify memory and public API latency. |
 
+| WD-040 | GRADIENT allocation and existing-framing payload grammar | 3.5.1 | Candidate 0x0C, actual LEN, existing typed tuple/list body, resolved COLOR slot semantics, context/profile compatibility and version gate. |
+| WD-041 | GRADIENT geometry, stops, spread, interpolation and hints | 3.5.2 | Review candidate mode IDs and exact numeric positions, duplicate edges, coordinate domains, hints, profile context and extension scope. |
+| WD-042 | GRADIENT evaluation, generic API and identity | 3.5.3 | Explicit sampling, output precision and loss policy, alpha/hue/color-space, spatial degeneracies and typed canonical/key contract. No implicit evaluation. |
+| WD-043 | GRADIENT packed RAM, shared ramps and conformance | 3.5.4–3.5.5 | Flat exact stops, general numeric/COLOR arenas, compact range indexes, shared immutable ramps, cache/lifecycle and reproducible performance; no RAM metadata on wire. |
+
 Status: every row above is OPEN. Earlier reviewed subfeatures may exist; the broader contract remains unresolved. For COLOR see [COLOR-DESIGN.md](COLOR-DESIGN.md). The owner requested this new logical type and fixed-format storage direction; numeric allocation and final framing are still proposed pending review.
 
 ## Decision record template

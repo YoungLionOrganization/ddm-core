@@ -228,6 +228,41 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.4.5.3 Fuzz packed modes, views, budget and mutation
     - [ ] 3.4.5.4 Benchmark 1M/10M/100M mixed UUIDs through public API
 
+- [ ] 3.5 GRADIENT (candidate 0x0C) — exact ordered color ramps
+  - [ ] 3.5.1 Approve one GRADIENT logical type and unchanged wire framing
+    - [ ] 3.5.1.1 Review candidate Type ID and feature/version negotiation
+    - [ ] 3.5.1.2 Review exact versioned eight-item GRADIENT tuple-body grammar
+    - [ ] 3.5.1.3 Define nested COLOR and numeric extent resolution
+    - [ ] 3.5.1.4 Review existing dynamic, fixed/variable schema, packed and offset contexts
+    - [ ] 3.5.1.5 Integrate writer, reader, skip, validation and recursive width migration
+  - [ ] 3.5.2 Define gradient geometry, modes and exact ordered stops
+    - [ ] 3.5.2.1 Define RAMP, LINEAR, RADIAL and CONIC candidate geometry
+    - [ ] 3.5.2.2 Define PAD, REPEAT and REFLECT domain semantics
+    - [ ] 3.5.2.3 Define exact position and hard-edge semantics
+    - [ ] 3.5.2.4 Define explicit interpolation and midpoint hints
+    - [ ] 3.5.2.5 Review further geometry/curve revisions without inventing logical types
+  - [ ] 3.5.3 Provide explicit gradient evaluation and generic value API
+    - [ ] 3.5.3.1 Implement GradientView and generic stop/ramp/geometry access
+    - [ ] 3.5.3.2 Implement ordered interval lookup and analytical ramp sampling
+    - [ ] 3.5.3.3 Implement color-space, hue and alpha interpolation via COLOR engine
+    - [ ] 3.5.3.4 Implement spatial sampling with explicit transform/context
+    - [ ] 3.5.3.5 Define typed equality/hash and canonical identity boundary
+    - [ ] 3.5.3.6 Provide optional Qt/CSS/GPU adapters and diagnostics
+  - [ ] 3.5.4 Implement compact gradient and shared ramp memory engine
+    - [ ] 3.5.4.1 Implement fixed-stop-count direct indexing and variable stop range directory
+    - [ ] 3.5.4.2 Integrate shared COLOR arena across mixed gradient stops
+    - [ ] 3.5.4.3 Integrate exact typed packed position and geometry arenas
+    - [ ] 3.5.4.4 Implement exact ramp, full-gradient and position-pattern interning
+    - [ ] 3.5.4.5 Implement compact mode/descriptor dictionaries and adaptive planner
+    - [ ] 3.5.4.6 Implement bounded lazy/mapped access and derived sample cache
+    - [ ] 3.5.4.7 Implement block-level mutation and snapshot-safe copy-on-write
+  - [ ] 3.5.5 Verify independent gradient wire and evaluation conformance
+    - [ ] 3.5.5.1 Publish independent positive and malformed wire vectors
+    - [ ] 3.5.5.2 Test evaluation endpoints, hard stops, spread, hints and geometry
+    - [ ] 3.5.5.3 Fuzz exact packed arenas, ranges, palettes, hints and lifetime
+    - [ ] 3.5.5.4 Test generic API, reencoder, canonicalization and save/reopen
+    - [ ] 3.5.5.5 Benchmark 1M/10M gradients and millions of mixed stops
+
 ## 4. Registries, schemas and object identity
 
 - [ ] 4.1 Field and type registries
