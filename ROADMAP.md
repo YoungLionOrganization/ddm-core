@@ -177,6 +177,29 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.3.8.4 Provide ownership-safe lazy views and no allocation per stored color
     - [ ] 3.3.8.5 Integrate transparent lossless memory planner and generic operations
 
+  - [ ] 3.3.9 Expand COLOR format registry and bit-exact semantic contracts
+    - [ ] 3.3.9.1 Review gray-alpha, channel permutations and packed/high-precision formats
+    - [ ] 3.3.9.2 Review print, perceptual, cylindrical, tristimulus and video formats
+    - [ ] 3.3.9.3 Define one immutable descriptor table and generated dispatch metadata
+    - [ ] 3.3.9.4 Verify context representation through approved existing metadata
+    - [ ] 3.3.9.5 Separate structural, descriptor-semantic and application validation
+    - [ ] 3.3.9.6 Implement exact identity and explicit typed channel access contract
+  - [ ] 3.3.10 Implement private adaptive memory planner and optimized block access
+    - [ ] 3.3.10.1 Implement homogeneous blocks and shared fixed-width descriptor fast paths
+    - [ ] 3.3.10.2 Implement dominant-descriptor exceptions and bounded rank access
+    - [ ] 3.3.10.3 Evaluate global/local tag dictionaries and width-class rank indexes
+    - [ ] 3.3.10.4 Evaluate compact direct-offset and bounded prefix/LUT acceleration
+    - [ ] 3.3.10.5 Implement memory accounting and deterministic planner policy
+    - [ ] 3.3.10.6 Implement exact palette/constant/run access policy and bounded cache
+    - [ ] 3.3.10.7 Measure block/microblock and storage-mode crossover points
+  - [ ] 3.3.11 Integrate transparent loading, lifecycle and reproducible performance gates
+    - [ ] 3.3.11.1 Implement streamed bounded block builder and zero-copy eligibility
+    - [ ] 3.3.11.2 Integrate ordinary field/element API, visitor and serializer across all RAM modes
+    - [ ] 3.3.11.3 Implement bounded copy-on-write mutation and compaction
+    - [ ] 3.3.11.4 Test exact selector/extent dispatch across parser, skip, writer and reencoder
+    - [ ] 3.3.11.5 Fuzz exact identity, mixed format indexes, budget and ownership boundaries
+    - [ ] 3.3.11.6 Record reproducible memory and latency benchmarks through public API
+
 ## 4. Registries, schemas and object identity
 
 - [ ] 4.1 Field and type registries

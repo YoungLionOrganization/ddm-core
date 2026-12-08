@@ -43,6 +43,9 @@ Each decision has a permanent WD identifier; keep resolved entries and link the 
 | WD-033 | COLOR format, color-space and alpha semantics | 3.3.3, 3.3.6 | Versioned component order, packed bits, sample kind, transfer function, primaries, reference white, profile, alpha, rounding/gamut policy; independent vectors. |
 | WD-034 | COLOR packed RAM representation independent of wire profile | 3.3.4–3.3.8 | All formats mixed, bit-exact lossless storage, blocked packed arena with O(1)-in-N indexed access, shared descriptors, tag/checkpoint alternatives, ordinary generic value API, mutation and measured cost; no mandatory object/offset per element or memory layout persisted to wire. |
 
+| WD-035 | Expanded COLOR descriptor semantics and registry evolution | 3.3.9 | Review candidate formats, fixed width, stable allocation, accepted raw bit patterns, profile/context representation and unsupported combinations. No new physical field. |
+| WD-036 | COLOR RAM planner policy and lookup/lifecycle evidence | 3.3.10–3.3.11 | Review private block modes, global/local tag costs, memory ceilings, generic API, copy-on-write and reproducible benchmarks. Do not persist RAM metadata. |
+
 Status: every row above is OPEN. Earlier reviewed subfeatures may exist; the broader contract remains unresolved. For COLOR see [COLOR-DESIGN.md](COLOR-DESIGN.md). The owner requested this new logical type and fixed-format storage direction; numeric allocation and final framing are still proposed pending review.
 
 ## Decision record template

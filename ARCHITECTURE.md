@@ -810,6 +810,95 @@ Borrow validated spans and hold shared backing at collection level; temporary vi
 
 Choose fixed stride, blocked arena, optional palette or pool without caller involvement; enforce retained and scratch budget and benchmark actual public access.
 
+#### 3.3.9. Expand COLOR format registry and bit-exact semantic contracts
+
+See COLOR-DESIGN.md §7.1–7.2; additional format families are candidates, not assigned IDs.
+
+##### 3.3.9.1. Review gray-alpha, channel permutations and packed/high-precision formats
+
+Explicit fixed extent, component order, padding/bit rules; HDR RGB9E5/R11G11B10 and Float64 candidates.
+
+##### 3.3.9.2. Review print, perceptual, cylindrical, tristimulus and video formats
+
+Define model/range/reference context; no subsampled image block as scalar COLOR.
+
+##### 3.3.9.3. Define one immutable descriptor table and generated dispatch metadata
+
+Stable ID/version, width, components, sample kind, byte/bit ordering, alpha and color context; no numeric collisions or reused IDs.
+
+##### 3.3.9.4. Verify context representation through approved existing metadata
+
+Reject unsupported custom/ICC/context combinations rather than adding physical fields or losing identity.
+
+##### 3.3.9.5. Separate structural, descriptor-semantic and application validation
+
+Accepted padding, signed zero, nonfinite/NaN bits, out-of-gamut and transparent hidden color are never silently normalized.
+
+##### 3.3.9.6. Implement exact identity and explicit typed channel access contract
+
+Raw bits, typed sample and normalized access distinct; exact equality not perceptual equality; conversion report and explicit loss policy.
+
+#### 3.3.10. Implement private adaptive memory planner and optimized block access
+
+See COLOR-DESIGN.md §7.3–7.4. Wire storage unaffected. Candidate modes require independent correctness and cost evidence.
+
+##### 3.3.10.1. Implement homogeneous blocks and shared fixed-width descriptor fast paths
+
+Zero per-value tags when one descriptor; same-width mixed tags preserve original formats.
+
+##### 3.3.10.2. Implement dominant-descriptor exceptions and bounded rank access
+
+Default descriptor, exception bitmap/dense tags; use only when exact and beneficial.
+
+##### 3.3.10.3. Evaluate global/local tag dictionaries and width-class rank indexes
+
+Count directory/mapping/descriptor overhead; retain exact semantic identity and support high K.
+
+##### 3.3.10.4. Evaluate compact direct-offset and bounded prefix/LUT acceleration
+
+Safe tail extraction, checked bit widths, bounded table sizes, optional SIMD and scalar equivalence.
+
+##### 3.3.10.5. Implement memory accounting and deterministic planner policy
+
+Include capacity, scratch, directory, tags, ownership, descriptor/profile and nullable planes; checked budgets and safe fallback.
+
+##### 3.3.10.6. Implement exact palette/constant/run access policy and bounded cache
+
+No approximate dedup; bounded random lookup or explicit complexity; no permanent duplicate arrays.
+
+##### 3.3.10.7. Measure block/microblock and storage-mode crossover points
+
+Benchmark latency/bytes under high cardinality, locally homogeneous, skewed and alternating input; no fixed universal performance claim.
+
+#### 3.3.11. Integrate transparent loading, lifecycle and reproducible performance gates
+
+See COLOR-DESIGN.md §7.5–7.6; unchanged generic DDM API and wire grammar.
+
+##### 3.3.11.1. Implement streamed bounded block builder and zero-copy eligibility
+
+No temporary heap object per color; preserve source lifetimes and account peak source/decoded memory.
+
+##### 3.3.11.2. Integrate ordinary field/element API, visitor and serializer across all RAM modes
+
+Return exact format/context/bytes and normal optional/error behavior; no mandatory special caller API.
+
+##### 3.3.11.3. Implement bounded copy-on-write mutation and compaction
+
+Same-width descriptor changes and width-changing block replacement; rollback and snapshot lifetime.
+
+##### 3.3.11.4. Test exact selector/extent dispatch across parser, skip, writer and reencoder
+
+LENGTH_WIDTH 1/2/3/5/8, selector different from byte count, exact zeros, legacy and unsupported negotiation.
+
+##### 3.3.11.5. Fuzz exact identity, mixed format indexes, budget and ownership boundaries
+
+Independent reference sequence; high K, custom widths, bit patterns, missing/null, hash collisions, cancellation and retained views.
+
+##### 3.3.11.6. Record reproducible memory and latency benchmarks through public API
+
+1M/10M/100M and millions per format; retained/peak/scratch/RSS, p50/p95/p99, load/save, edits, x86-64/AArch64 and scalar/SIMD where available.
+
+
 ## 4. Registries, schemas and object identity
 
 ### 4.1. Field and type registries
