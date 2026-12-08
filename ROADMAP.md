@@ -120,12 +120,14 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.3.1.1 Review Type ID allocation in ddm-spec
     - [ ] 3.3.1.2 Define ColorFormatId registry and descriptor lifecycle
     - [ ] 3.3.1.3 Add COLOR capability dispatch for approved version
-  - [ ] 3.3.2 Define versioned COLOR wire framing and fixed-extent rules
-    - [ ] 3.3.2.1 Review generic LEN envelope versus specialized FMT slot
-    - [ ] 3.3.2.2 Define selector width and unknown-format policy
+  - [ ] 3.3.2 Define COLOR semantics within the existing wire layout and fixed-extent rules
+    - [ ] 3.3.2.1 Reuse existing per-value LEN slot as COLOR Format ID without new field
+    - [ ] 3.3.2.2 Preserve LENGTH_WIDTH and define unknown-format negotiation policy
     - [ ] 3.3.2.3 Define fixed channel order, byte order and padding rules
     - [ ] 3.3.2.4 Implement reader and writer with exact byte-boundary checks
-    - [ ] 3.3.2.5 Implement nested and schema context dispatch
+    - [ ] 3.3.2.5 Resolve nested, dynamic, schema and existing fixed-layout contexts without adding per-value fields
+    - [ ] 3.3.2.6 Centralize type-aware extent resolution for parsing and skipping
+    - [ ] 3.3.2.7 Test unchanged slot width and unsupported-reader rejection
   - [ ] 3.3.3 Define COLOR format and color-space semantics
     - [ ] 3.3.3.1 Specify integer gray, RGB332/565/555, RGB/BGR and alpha-packed formats
     - [ ] 3.3.3.2 Specify CMYK, HSV/HSL and high-precision formats
@@ -140,11 +142,17 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.3.4.5 Implement staged mutation, slicing and bounded growth
   - [ ] 3.3.5 Implement adaptive mixed-format storage and exact palettes
     - [ ] 3.3.5.1 Implement local format/context dictionary and bit-packed tag plane
-    - [ ] 3.3.5.2 Implement interleaved mixed payload with bounded block checkpoints
-    - [ ] 3.3.5.3 Implement per-format dense pools with rank/checkpoint access
+    - [ ] 3.3.5.2 Implement RAM-only blocked packed arena with bounded O(1)-in-N lookup
+    - [ ] 3.3.5.3 Evaluate optional dense pools and rank-based indexing against packed arena
     - [ ] 3.3.5.4 Implement homogeneous format runs and adaptive blocks
     - [ ] 3.3.5.5 Implement exact palette/dictionary and constant/RLE encodings
     - [ ] 3.3.5.6 Integrate memory/storage cost planner and bounded fallback
+    - [ ] 3.3.5.7 Implement same-width mixed-format direct indexing
+    - [ ] 3.3.5.8 Implement general mixed-width block and microblock checkpoint lookup
+    - [ ] 3.3.5.9 Implement arbitrary format cardinality and local dictionary selection
+    - [ ] 3.3.5.10 Evaluate weighted width rank, compact local offsets and vectorized prefix sums
+    - [ ] 3.3.5.11 Implement bounded block-level mutation and compact arena lifecycle
+    - [ ] 3.3.5.12 Verify all memory transforms preserve exact original bytes and descriptor identity
   - [ ] 3.3.6 Provide explicit loss-aware conversion and typed equality
     - [ ] 3.3.6.1 Implement safe integer channel extraction, packing and exact expansion
     - [ ] 3.3.6.2 Implement explicit rounding and gamut/alpha policy
@@ -158,7 +166,16 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.3.7.4 Test lifecycle, concurrent reads and mutation failures
     - [ ] 3.3.7.5 Benchmark 1M/10M/100M colors under representative distributions
     - [ ] 3.3.7.6 Record reviewed conformance and update supported capability matrix
+    - [ ] 3.3.7.7 Benchmark millions per format and arbitrary mixed format cardinality
+    - [ ] 3.3.7.8 Test ordinary API and wire serialization independent of memory mode
 
+
+  - [ ] 3.3.8 Transparent generic value access and RAM-only optimization
+    - [ ] 3.3.8.1 Integrate COLOR descriptor and exact byte view with generic FieldValue/value access
+    - [ ] 3.3.8.2 Integrate common field lookup and indexed collection access
+    - [ ] 3.3.8.3 Keep RAM metadata private and preserve selected existing wire profile
+    - [ ] 3.3.8.4 Provide ownership-safe lazy views and no allocation per stored color
+    - [ ] 3.3.8.5 Integrate transparent lossless memory planner and generic operations
 
 ## 4. Registries, schemas and object identity
 

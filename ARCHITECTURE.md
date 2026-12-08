@@ -565,7 +565,7 @@ Include reorderings, distinct identities, ambiguous values, invalid duplicate ke
 
 ### 3.3. COLOR (candidate 0x0A) — format-aware fixed-size values
 
-**Design status:** proposed; no implementation claimed. See [COLOR-DESIGN.md](docs/COLOR-DESIGN.md) and [open wire decisions](docs/WIRE-DECISIONS-OPEN.md). Owner direction: one logical COLOR type; format selector determines fixed payload width, preserving every sample byte including zeros; store format information once per homogeneous memory collection where possible. The LEN-as-format design requires explicit versioned grammar; do not reinterpret existing LEN.
+**Design status:** proposed; no implementation claimed. See [COLOR-DESIGN.md](docs/COLOR-DESIGN.md) and [open wire decisions](docs/WIRE-DECISIONS-OPEN.md). Owner direction: one logical COLOR type; format selector determines fixed payload width, preserving every sample byte including zeros; store format information once per homogeneous memory collection where possible. Owner clarification: reuse the existing per-value LEN slot at its full LENGTH_WIDTH, preserving physical field order and adding no format field or new physical layout. Resolve COLOR type then interpret that slot as format ID; derive actual extent. Existing structural lengths remain byte counts. Negotiate support before enabling the new semantic rule. Memory layouts are private, independent of wire profiles, bit-exact and transparent to ordinary generic access.
 
 #### 3.3.1. Allocate one logical COLOR type and separate format namespace
 
@@ -583,17 +583,17 @@ Stable format IDs separate from TYPE/FIELD IDs; version extension and immutable 
 
 Unsupported version or required format fails before parsing; no silent alias to UINT.
 
-#### 3.3.2. Define versioned COLOR wire framing and fixed-extent rules
+#### 3.3.2. Define COLOR semantics within the existing wire layout and fixed-extent rules
 
-Review WD-032. FMT may replace LEN only in negotiated specialized layout; generic actual LEN remains actual bytes. Read [COLOR-DESIGN.md](docs/COLOR-DESIGN.md).
+Review WD-032. The owner clarified that the physical wire layout stays unchanged: use the full existing LENGTH_WIDTH slot as format selector when resolved type is COLOR. Other types and structural lengths retain their meanings. Existing version/required-feature negotiation is necessary for semantic compatibility. Read [COLOR-DESIGN.md](docs/COLOR-DESIGN.md).
 
-##### 3.3.2.1. Review generic LEN envelope versus specialized FMT slot
+##### 3.3.2.1. Reuse existing per-value LEN slot as COLOR Format ID without new field
 
-Compare exact bytes for registered field, dynamic value, fixed schema and collection; preserve unknown optional skipping.
+Preserve ID|LEN|VALUE and TYPE|LEN|VALUE slot order and widths. No new FMT field, specialized wire layout or selector width. Review dynamic and fixed contexts separately; unsupported combinations reject.
 
-##### 3.3.2.2. Define selector width and unknown-format policy
+##### 3.3.2.2. Preserve LENGTH_WIDTH and define unknown-format negotiation policy
 
-Prefer one octet for built-in formats; explicit versioned extensions; unknown required rejects and opaque optional needs independent extent.
+Use full LENGTH_WIDTH in little-endian even when ID fits one byte. Checked format-ID fit; unknown format rejects unless an existing independent opaque envelope permits safe preservation. Old reader must reject before mis-skipping.
 
 ##### 3.3.2.3. Define fixed channel order, byte order and padding rules
 
@@ -603,9 +603,19 @@ RGB888 FF 00 0A exactly three bytes; black 00 00 00 exactly three; packed RGB565
 
 Do not change 1.0/1.1 LEN meaning; check count*stride, child extent and all descriptor constraints.
 
-##### 3.3.2.5. Implement nested and schema context dispatch
+##### 3.3.2.5. Resolve nested, dynamic, schema and existing fixed-layout contexts without adding per-value fields
 
-Registered/dynamic field, LIST, MAP, SET, TUPLE, UNION, schema and packed contexts share type/format resolution.
+Registered/dynamic field, LIST, MAP, SET, TUPLE, UNION, schema and packed contexts share type/format resolution. Existing DYNAMIC tag is inside its length-delimited payload: review bounded tag-first interpretation without adding fields, and preserve structural extents. Fixed layouts lacking per-value LEN need reviewed existing descriptor context, not a new slot.
+
+##### 3.3.2.6. Centralize type-aware extent resolution for parsing and skipping
+
+Resolve type before slot interpretation; keep stored selector and derived byte count separate. Apply to all skip, read, reencode, validation and writer paths.
+
+
+##### 3.3.2.7. Test unchanged slot width and unsupported-reader rejection
+
+Use LENGTH_WIDTH 1/2/3/5/8, same selector bytes padded little-endian, exact all-zero samples, COLOR preceding ordinary fields, unknown format and required-feature rejection.
+
 
 #### 3.3.3. Define COLOR format and color-space semantics
 
@@ -663,11 +673,11 @@ Review WD-034; retain format/context and original ordering, choose measured memo
 
 ceil(log2 K) bits per element, zero for homogeneous, exact padding and bounds.
 
-##### 3.3.5.2. Implement interleaved mixed payload with bounded block checkpoints
+##### 3.3.5.2. Implement RAM-only blocked packed arena with bounded O(1)-in-N lookup
 
-Sequential cursor and indexed lookup; no mandatory offset/pointer per item.
+Private RAM arena in original logical order; shared descriptor tags, block base every B=256 and 16-bit microcheckpoint every M=32 for bounded widths. At most 31 tag widths to sum; O(1) in N, no mandatory per-item offset. Tunable constants, actual latency benchmarked.
 
-##### 3.3.5.3. Implement per-format dense pools with rank/checkpoint access
+##### 3.3.5.3. Evaluate optional dense pools and rank-based indexing against packed arena
 
 Reconstruct original order; validate pool counts; optional dense index only when justified.
 
@@ -682,6 +692,36 @@ Deduplicate typed identity including context; no implicit quantization; account 
 ##### 3.3.5.6. Integrate memory/storage cost planner and bounded fallback
 
 Compare raw, tag, palette, RLE, compression and access workload.
+
+##### 3.3.5.7. Implement same-width mixed-format direct indexing
+
+Shared stride, packed local descriptor tags only; RGB/BGR and RGBA/CMYK maintain distinct contexts; no per-element offset.
+
+
+##### 3.3.5.8. Implement general mixed-width block and microblock checkpoint lookup
+
+B=256/M=32 candidate; bound at most 31 width lookups, use checked wider checkpoint for custom widths, explicit fast-path/scalar equivalence.
+
+
+##### 3.3.5.9. Implement arbitrary format cardinality and local dictionary selection
+
+Support all formats and >256 distinct contexts using checked tag width or per-block dictionary; never truncate global IDs; count overhead.
+
+
+##### 3.3.5.10. Evaluate weighted width rank, compact local offsets and vectorized prefix sums
+
+Compare popcount/rank and bounded LUT alternatives; no unbounded lookup tables, no unsupported O(1) claim for arbitrary K; retain fallback.
+
+
+##### 3.3.5.11. Implement bounded block-level mutation and compact arena lifecycle
+
+Width changes rebuild affected block; preserve retained views and exact order. Distinguish amortized append, positional edits and lookup complexity.
+
+
+##### 3.3.5.12. Verify all memory transforms preserve exact original bytes and descriptor identity
+
+No quantization, normalization, hidden channel loss, approximate dedup or wire layout change. Verify full equality on palette hash collisions.
+
 
 #### 3.3.6. Provide explicit loss-aware conversion and typed equality
 
@@ -735,6 +775,40 @@ Raw payload vs total allocation/RSS; sequential/random/convert/mutate, AoS/SoA/t
 
 Pin core/spec/corpus, document no assumptions about public v0.1.0 gate; feature remains open until evidence.
 
+
+##### 3.3.7.7. Benchmark millions per format and arbitrary mixed format cardinality
+
+23M example: 108 MB samples, 14.375 MB 5-bit tags, ~2.156 MB checkpoints; report actual memory including capacity, descriptors, scratch and p50/p95/p99 public access.
+
+
+##### 3.3.7.8. Test ordinary API and wire serialization independent of memory mode
+
+Compare exact format and raw bytes under AoS/SoA/packed mixed/pool/palette and mapping; same existing DDM framing; no private RAM metadata persisted.
+
+
+#### 3.3.8. Transparent generic value access and RAM-only optimization
+
+COLOR uses the ordinary DDM field, element, nested_field, record_field, traversal and write/mutation API; no mandatory getColor, caller format argument or memory layout choice. See COLOR-DESIGN.md section 4.6.
+
+##### 3.3.8.1. Integrate COLOR descriptor and exact byte view with generic FieldValue/value access
+
+Add typed convenience as_color only after generic type resolution; preserve existing missing/null/result and ownership contracts.
+
+##### 3.3.8.2. Integrate common field lookup and indexed collection access
+
+Reuse shared field ID/name indexing when available; O(1)-in-N target for array/handle lookup, expected hash lookup not worst-case constant; path depth and IO separate.
+
+##### 3.3.8.3. Keep RAM metadata private and preserve selected existing wire profile
+
+Writer reconstructs original format and samples using unchanged LEN slot convention; never persist local tags, arena checkpoints or RAM palette as accidental wire layout.
+
+##### 3.3.8.4. Provide ownership-safe lazy views and no allocation per stored color
+
+Borrow validated spans and hold shared backing at collection level; temporary view only on access; exact lifetime and copy-on-write contracts.
+
+##### 3.3.8.5. Integrate transparent lossless memory planner and generic operations
+
+Choose fixed stride, blocked arena, optional palette or pool without caller involvement; enforce retained and scratch budget and benchmark actual public access.
 
 ## 4. Registries, schemas and object identity
 
