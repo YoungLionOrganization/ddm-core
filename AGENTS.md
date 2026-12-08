@@ -5,3 +5,14 @@ Before editing, read the affected source section, its decision record and its mi
 Use a branch for substantial development. Record relevant build and test results before opening a pull request. Preserve incremental history and respect branch protection. Rewrite history only at the owner's request or where repository policy requires it.
 
 For a change in observable format behavior, link the specification decision and the conformance case. Identify the affected goals, versions and evidence in the pull request. Record unresolved questions with their consequences for readers of existing files.
+
+## Mandatory architecture and roadmap context
+
+For every development task, read [ARCHITECTURE.md](ARCHITECTURE.md) (its authority order, invariants, workflow and the numbered requirements relevant to the task) and the matching entries in [ROADMAP.md](ROADMAP.md). Read the latest section of [implementation status](docs/IMPLEMENTATION-STATUS.md), applicable wire specification in [ddm-spec](https://github.com/YoungLionOrganization/ddm-spec), and independent [ddm-conformance](https://github.com/YoungLionOrganization/ddm-conformance) fixtures. The historical master brief appendix is for design context, not a new wire specification; read relevant sections rather than injecting the entire appendix into every task.
+
+- Use stable numeric requirement IDs in change descriptions and test evidence. For partially implemented tasks, work on the smallest open leaf; add new child IDs rather than renumbering existing entries.
+- Before changing a checkbox to checked, verify that exact capability against current source and appropriate tests. Document the implementation/test paths, revision and observed result. Parent checkboxes may be checked only when every descendant is checked. A successful build, stub, draft or same-core round trip does not prove independent conformance.
+- Preserve one INT and one UINT logical type; physical widths are separate. Do not repeat TYPE when a registry or descriptor resolves it. Recover every value extent from explicit LEN or validated context. Preserve NULL, missing, empty, references, identities and opaque optional bytes.
+- Prioritize common safety/registry/schema dependencies and the remaining nine-profile completion work before claiming new profiles or database/runtime features. Never execute stored code or resolve external resources implicitly.
+- Run the relevant local tests, provider builds and independent fixtures as appropriate; do not invent test results. Never bypass release readiness or publish without authorization.
+- Use separate English Conventional Commits for meaningful changes. Direct main updates are allowed only when explicitly requested and permitted by repository policy; never use force push or destructive reset to accomplish them.
