@@ -40,8 +40,14 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 2.1.3 Represent arbitrary-width logical magnitude and checked native narrowing — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp
   - [ ] 2.1.4 Add negotiated metadata widths beyond eight bytes
   - [ ] 2.1.5 Unify checked read/write, seek and subspan arithmetic
+    - [ ] 2.1.5.1 Checked add/subtract/multiply and ceiling division for host offsets
+    - [ ] 2.1.5.2 Checked magnitude-to-native narrowing
+    - [ ] 2.1.5.3 Unify memory and stream cursor contracts
   - [ ] 2.1.6 Implement bounded sub-cursors with absolute diagnostic origin
   - [ ] 2.1.7 Centralize width planning and capacity prediction
+    - [ ] 2.1.7.1 Calculate independent metadata maxima
+    - [ ] 2.1.7.2 Plan recursive framing and size to a fixed point
+    - [ ] 2.1.7.3 Expose reject versus re-encode outcome
   - [ ] 2.1.8 Test metadata widening at each 255/256, 65535/65536 and larger boundary
 
 - [ ] 2.2 Universal bootstrap and feature negotiation
@@ -58,6 +64,14 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 2.3.1 Charge reader metadata, indexes and buffers to cumulative allocation budget — baseline evidence: include/ddm/document.hpp; src/document.cpp; src/stream_io.hpp
   - [x] 2.3.2 Expose bounded reader limits and typed diagnostics — baseline evidence: include/ddm/document.hpp; src/document.cpp; src/stream_io.hpp
   - [ ] 2.3.3 Define one explicit operation context propagated through every child, provider and transform
+    - [ ] 2.3.3.1 Account aggregate input, logical output and decoded node count
+    - [ ] 2.3.3.2 Account allocated, materialized and retained bytes
+      - [ ] 2.3.3.2.1 Charge metadata/container allocations
+      - [ ] 2.3.3.2.2 Charge transform and canonical intermediates
+      - [ ] 2.3.3.2.3 Charge retained cache/view ownership
+    - [ ] 2.3.3.3 Account arithmetic, canonicalization and reference work
+    - [ ] 2.3.3.4 Account decompression and temporary disk storage
+    - [ ] 2.3.3.5 Integrate shared budget with writer, migration, optimizer and conversion
   - [ ] 2.3.4 Add cancellation and deadline checkpoints without corrupting state
   - [ ] 2.3.5 Translate allocation/IO/provider failure at public boundaries
   - [ ] 2.3.6 Guarantee deterministic diagnostic paths
@@ -74,6 +88,10 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 3.1.5 Validate UTF-8 byte lengths and embedded zero — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
   - [x] 3.1.6 Preserve NULL, MISSING, empty values, zero and false — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
   - [ ] 3.1.7 Complete FLOAT precision and arithmetic policies
+    - [ ] 3.1.7.1 Expose FLOAT binary32/binary64 value API
+    - [ ] 3.1.7.2 Implement arithmetic and checked precision conversion
+    - [ ] 3.1.7.3 Define FLOAT equality, ordering and hashing
+    - [ ] 3.1.7.4 Review alternate/arbitrary precision encodings
   - [ ] 3.1.8 Complete temporal and extended scalar contracts
   - [ ] 3.1.9 Define checked casts and operation-specific coercion
   - [ ] 3.1.10 Complete type support matrix by context and wire version
@@ -83,7 +101,13 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 3.2.2 Canonicalize built-in scalar and compound values with context — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp
   - [x] 3.2.3 Use namespaced scalar custom canonical identity — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp
   - [ ] 3.2.4 Specify stable canonical compound identity across registry contexts
+    - [ ] 3.2.4.1 Distinguish physical, canonical, typed logical and numeric equality
+    - [ ] 3.2.4.2 Resolve cross-document field identity via schema/registry context
+    - [ ] 3.2.4.3 Define reference identity and canonical form
   - [ ] 3.2.5 Define duplicate policy and equality for all key-capable types
+    - [ ] 3.2.5.1 Review TUPLE and RECORD as composite MAP keys
+    - [ ] 3.2.5.2 Review LIST, MAP and custom composite keys
+    - [ ] 3.2.5.3 Support composite SET uniqueness
   - [ ] 3.2.6 Support lazy borrowed composite traversal and streaming canonical hashes
   - [ ] 3.2.7 Implement recursive lossless width re-encoding for every supported context
   - [ ] 3.2.8 Add independent canonical fixtures for scalar, composite, custom and reference cases
@@ -97,8 +121,20 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 4.1.3 Carry required registry for list-root nested records — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp
   - [x] 4.1.4 Persist namespaced scalar and compound custom type definitions — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp
   - [ ] 4.1.5 Implement hierarchical file/section/schema/nested registry lookup
+    - [ ] 4.1.5.1 Persist document and section scope linkage
+    - [ ] 4.1.5.2 Persist schema and nested-record scope linkage
+    - [ ] 4.1.5.3 Implement explicit overrides and inheritance cycle rejection
+      - [ ] 4.1.5.3.1 Validate override precedence
+      - [ ] 4.1.5.3.2 Detect inheritance cycles
+    - [ ] 4.1.5.4 Expose context-sensitive registry lookup API
   - [ ] 4.1.6 Persist registry identity and revision plus aliases and retired IDs
+    - [ ] 4.1.6.1 Persist stable field and type identities across local ID assignments
+    - [ ] 4.1.6.2 Persist retired identities and reject reuse
+    - [ ] 4.1.6.3 Define alias and rename migration
   - [ ] 4.1.7 Expose validated registry enumeration and editing for all registry kinds
+    - [ ] 4.1.7.1 Add controlled scope creation, retirement and removal APIs
+    - [ ] 4.1.7.2 Add type/schema declaration and registry merge APIs
+    - [ ] 4.1.7.3 Preserve opaque optional metadata and validate required declarations
   - [ ] 4.1.8 Add registry-level negative and versioned compatibility fixtures
 
 - [ ] 4.2 Schema catalog and constraints
@@ -106,9 +142,17 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 4.2.2 Enforce required, nullable, type, length, item-count and exact numeric constraints in selected records — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
   - [x] 4.2.3 Migrate compatible records and compound framing by field ID — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
   - [ ] 4.2.4 Persist full constraint and width-policy metadata
+    - [ ] 4.2.4.1 Persist logical constraints and default values
+    - [ ] 4.2.4.2 Persist width and encoding policies
+    - [ ] 4.2.4.3 Support deterministic bounded cross-field constraints
+    - [ ] 4.2.4.4 Version and validate migration metadata
   - [ ] 4.2.5 Support stable field identity across schema and registry evolution
   - [ ] 4.2.6 Support multiple physical layouts per logical schema in one document
   - [ ] 4.2.7 Implement transactional schema migration with dry-run report
+    - [ ] 4.2.7.1 Plan source/target schema and identity mapping
+    - [ ] 4.2.7.2 Plan logical and physical conversions independently
+    - [ ] 4.2.7.3 Report rewrite scope, cost and data-loss risk
+    - [ ] 4.2.7.4 Stage, verify and publish migration
   - [ ] 4.2.8 Add independent migration and catalog vectors for incompatible and compatible revisions
 
 - [ ] 4.3 Objects, references and portable identity
@@ -116,8 +160,16 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 4.3.2 Stage parent-scoped children and validate finished container — baseline evidence: src/document.cpp; src/profile_writer.cpp; include/ddm/document.hpp
   - [ ] 4.3.3 Define stable object identity separate from location
   - [ ] 4.3.4 Implement document, section, page/slot and nested object resolution
+    - [ ] 4.3.4.1 Define and resolve SECTION_ROOT/OBJECT targets
+    - [ ] 4.3.4.2 Define FIELD/RECORD/COLLECTION_ITEM target paths
+    - [ ] 4.3.4.3 Define cross-container reference framing
+    - [ ] 4.3.4.4 Define external resource targets and trust boundaries
   - [ ] 4.3.5 Define dangling, invalid, duplicate and cyclic references independently
   - [ ] 4.3.6 Support reference graph enumeration, remapping and relocation tables
+    - [ ] 4.3.6.1 Create relocation plan with old/new extents and identity
+    - [ ] 4.3.6.2 Implement collision-safe container merging
+    - [ ] 4.3.6.3 Implement dependency-aware extraction
+    - [ ] 4.3.6.4 Handle authenticated relocation
   - [ ] 4.3.7 Define explicit external resource resolver contract
   - [ ] 4.3.8 Test movement, reference cycles, dangling targets, generation reuse and cross-container conversion
 
@@ -130,17 +182,44 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 5.1.3 Define shared encoding registry and capability descriptors
   - [ ] 5.1.4 Implement width tables and prefix checkpoints
   - [ ] 5.1.5 Implement signed and arbitrary-precision bit packing
+    - [ ] 5.1.5.1 Implement explicit unsigned arbitrary-width bitpack writer and reader
+      - [ ] 5.1.5.1.1 Implement arbitrary-width extraction
+      - [ ] 5.1.5.1.2 Implement arbitrary-width emission
+      - [ ] 5.1.5.1.3 Test non-native widths independently
+    - [ ] 5.1.5.2 Specify and implement signed packing transform
+    - [ ] 5.1.5.3 Implement optional presence/validity for packed values
+    - [ ] 5.1.5.4 Test zero-width, padding, final partial byte and overflow
   - [ ] 5.1.6 Implement frame-of-reference and delta encodings
+    - [ ] 5.1.6.1 Implement FOR base and residual encoding
+    - [ ] 5.1.6.2 Implement signed first-order delta with restart points
+    - [ ] 5.1.6.3 Implement delta-of-delta encoding
+    - [ ] 5.1.6.4 Implement random lookup checkpoints and bound reconstruction work
   - [ ] 5.1.7 Support dictionary, RLE, bitpack, delta and compression composition
+    - [ ] 5.1.7.1 Define reusable encoding descriptor and supported-operation matrix
+    - [ ] 5.1.7.2 Specify and implement ZigZag and VARINT where applicable
+    - [ ] 5.1.7.3 Specify and implement prefix and front coding where applicable
+    - [ ] 5.1.7.4 Specify SMALL_INLINE, sparse and tiled encoding descriptors
+    - [ ] 5.1.7.5 Implement ordered composition
   - [ ] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies
   - [ ] 5.1.9 Benchmark all encodings on representative distributions
 
 - [ ] 5.2 Storage abstraction and mutation planning
   - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp
   - [ ] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces
+    - [ ] 5.2.2.1 Implement common memory and bounded section source contracts
+    - [ ] 5.2.2.2 Implement file and mapped random-access sources
+    - [ ] 5.2.2.3 Implement seekable and nonseekable stream source and sink
+    - [ ] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally
   - [ ] 5.2.3 Implement plan-stage-validate-publish mutation transaction
   - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW
+    - [ ] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy
+    - [ ] 5.2.4.2 Define BLOCK_GROW and SCHEMA_GROW policy
+    - [ ] 5.2.4.3 Define OVERFLOW_REF and RELOCATE policy
+    - [ ] 5.2.4.4 Define NEW_SEGMENT and transactional publication policy
   - [ ] 5.2.5 Add stable allocation/relocation and free-space management interfaces
+    - [ ] 5.2.5.1 Implement common overflow allocation/read/replace
+    - [ ] 5.2.5.2 Implement relocation/release and reference validation
+    - [ ] 5.2.5.3 Implement compaction and fragmentation reporting
   - [ ] 5.2.6 Implement bounded nonseekable reading and writing where layout permits
   - [ ] 5.2.7 Ensure atomicity under concurrent readers and writers
   - [ ] 5.2.8 Test disk full, interrupted IO, permission failure and concurrent mutation
@@ -155,8 +234,22 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 6.1.4 Replace nested registered RECORD members atomically — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
   - [x] 6.1.5 Perform explicit metadata-width conversion with nested re-encoding — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
   - [ ] 6.1.6 Automate width growth when values or metadata exceed current width
+    - [ ] 6.1.6.1 Plan LEN width transition from 255 to 256 bytes
+    - [ ] 6.1.6.2 Plan independent ID/TYPE/REF/OFFSET growth
+    - [ ] 6.1.6.3 Validate nested RECORD/LIST/MAP/SET/TUPLE/UNION/DECIMAL/REFERENCE migration
+      - [ ] 6.1.6.3.1 Re-encode composite lengths and counts
+      - [ ] 6.1.6.3.2 Re-encode DECIMAL metadata and REFERENCE IDs
+      - [ ] 6.1.6.3.3 Reject unknown context-dependent framing
+    - [ ] 6.1.6.4 Add atomic auto-width mutation and failure tests
   - [ ] 6.1.7 Add insert/delete/replace for nested lists, maps, sets, tuples and mixed paths
+    - [ ] 6.1.7.1 Implement list append and insert
+    - [ ] 6.1.7.2 Implement list replace, erase, move and clear
+    - [ ] 6.1.7.3 Implement map insert/replace/erase and set membership mutation
+    - [ ] 6.1.7.4 Implement tuple replacement and nested path resolution
   - [ ] 6.1.8 Add streaming field reader and writer with nested cursor
+    - [ ] 6.1.8.1 Define begin document/registry/field and finish lifecycle
+    - [ ] 6.1.8.2 Implement chunked field payload write and bounded read
+    - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging
   - [ ] 6.1.9 Add optional field indexes and deterministic lookup behavior
 
 - [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts
@@ -179,6 +272,9 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 7.1.5 Read/write hybrid presence/capacity mode 12 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
   - [ ] 7.1.6 Complete independently verified exact writer vectors for every physical layout
   - [ ] 7.1.7 Implement record-level insert/update/delete and overflow relocation
+    - [ ] 7.1.7.1 Implement record append/insert and delete
+    - [ ] 7.1.7.2 Implement fixed/variable field replacement
+    - [ ] 7.1.7.3 Implement overflow target relocation and compaction
   - [ ] 7.1.8 Implement automatic transactional width growth and block-local migration
   - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog
 
@@ -193,7 +289,13 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 8.1.5 Implement arbitrary-precision signed and unsigned encoding and width planning
   - [ ] 8.1.6 Implement per-block width tables, frame-of-reference, delta and composable encodings
   - [ ] 8.1.7 Implement block-local mutation, append, split and merge
+    - [ ] 8.1.7.1 Implement block append/insert/erase and replace
+    - [ ] 8.1.7.2 Implement split/merge/widen/repack block
+    - [ ] 8.1.7.3 Implement per-block encoding changes with stable logical type
   - [ ] 8.1.8 Implement workload-aware cost planner with memory/latency constraints
+    - [ ] 8.1.8.1 Support explicit fixed/inline/offset/bitpack layout request
+    - [ ] 8.1.8.2 Measure encoded bytes and all metadata overhead
+    - [ ] 8.1.8.3 Measure random/sequential decode, encode and mutation cost
   - [ ] 8.1.9 Add vectorized paths with scalar equivalence and portable fallback
 
 
@@ -217,8 +319,18 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 10.1.2 Persist block manifest and verify Merkle root — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp
   - [x] 10.1.3 Stream capture and restore one block at a time — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp
   - [ ] 10.1.4 Implement durable snapshot catalog, naming, parent roots and retention
+    - [ ] 10.1.4.1 Persist snapshot ID, optional name, parent, root manifest and Merkle root
+    - [ ] 10.1.4.2 Implement create/open/list/find/rename snapshot operations
+    - [ ] 10.1.4.3 Implement compare/verify/restore/delete/retain/release operations
+    - [ ] 10.1.4.4 Validate version graph and retention metadata
   - [ ] 10.1.5 Implement copy-on-write updates and content-defined chunking policy
   - [ ] 10.1.6 Implement safe reachability-based garbage collection
+    - [ ] 10.1.6.1 Mark roots, active readers and pending publication manifests
+      - [ ] 10.1.6.1.1 Mark published retained roots
+      - [ ] 10.1.6.1.2 Mark active readers and pending publications
+    - [ ] 10.1.6.2 Plan and report dry-run garbage collection
+    - [ ] 10.1.6.3 Implement crash-safe quarantine or two-phase sweep
+    - [ ] 10.1.6.4 Test GC with concurrent readers/publication and symlink traversal attempts
   - [ ] 10.1.7 Support signatures, manifest verification policy and independent catalogs
 
 - [ ] 10.2 DeltaDDM (0x0D) — physical and semantic revisions
@@ -227,15 +339,36 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 10.2.3 Stream file delta generation/application — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp
   - [x] 10.2.4 Support guarded root-field SET, REMOVE, ADD and SUBTRACT — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp
   - [ ] 10.2.5 Define persistent semantic patch grammar and operation IDs
+    - [ ] 10.2.5.1 Define semantic patch header and base/optional target identity
+    - [ ] 10.2.5.2 Define operation envelope, typed path and expected condition grammar
+    - [ ] 10.2.5.3 Persist and validate patch reader/writer
   - [ ] 10.2.6 Implement nested record/list/map/set paths and collection operations
+    - [ ] 10.2.6.1 Implement root/nested field and collection item path
+    - [ ] 10.2.6.2 Implement map key, object, section and schema-record paths
+    - [ ] 10.2.6.3 Implement INSERT/REPLACE/MOVE/COPY/APPEND/MERGE/CLEAR operations
+    - [ ] 10.2.6.4 Implement EXPECTED_TYPE/EXPECTED_VERSION/EXPECTED_HASH guards
+    - [ ] 10.2.6.5 Implement exact nested numeric ADD/SUBTRACT with growth
   - [ ] 10.2.7 Implement persistent chain catalogs, checkpoints and bounded replay
+    - [ ] 10.2.7.1 Persist chain ID, base, delta sequence and intermediate target identities
+    - [ ] 10.2.7.2 Implement list/validate/append/open-version operations
+    - [ ] 10.2.7.3 Implement compact and recommend snapshot operations
   - [ ] 10.2.8 Add transactional conflict detection and independent semantic vectors
+    - [ ] 10.2.8.1 Implement atomic multi-operation batch and explicit ordering
+    - [ ] 10.2.8.2 Implement advanced streaming multi-range diff
+    - [ ] 10.2.8.3 Verify conflict and rollback against independent vectors
 
 - [ ] 10.3 LazyDDM (0x0E) — bounded access policy
   - [x] 10.3.1 Use bounded shared cache with LRU/CLOCK and prefetch — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp
   - [x] 10.3.2 Exercise concurrent reader access in existing tests — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp
   - [ ] 10.3.3 Unify lazy source and section caching with per-operation budgets
+    - [ ] 10.3.3.1 Add lazy section and reference resolution
+    - [ ] 10.3.3.2 Add lazy nested record, record sequence, collection and blob views
+    - [ ] 10.3.3.3 Cache registry/schema metadata, section descriptors and resolved values
+    - [ ] 10.3.3.4 Cache decompressed chunks safely
   - [ ] 10.3.4 Implement general streaming iterators and random access checkpoints
+    - [ ] 10.3.4.1 Implement field/sequence/record iterators
+    - [ ] 10.3.4.2 Implement map/section/chunk iterators
+    - [ ] 10.3.4.3 Implement optional checkpoints for variable-width random access
   - [ ] 10.3.5 Implement cancellation, negative cache and invalidation policy
   - [ ] 10.3.6 Measure cold/warm cache, eviction, memory and prefetch benefit
 
@@ -245,6 +378,10 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 10.4.3 Define zero-copy eligibility per layout and transform
   - [ ] 10.4.4 Implement safe page/window mapping and bounded fallback
   - [ ] 10.4.5 Implement transactional edit lifecycle, concurrency and durability contracts
+    - [ ] 10.4.5.1 Define CREATE_ONLY, REPLACE_IF_UNCHANGED and EXPLICIT_REPLACE policies
+    - [ ] 10.4.5.2 Implement optimistic conflict detection
+    - [ ] 10.4.5.3 Validate private edit, resize and commit state lifecycle
+    - [ ] 10.4.5.4 Implement arbitrary-width typed views
   - [ ] 10.4.6 Test map failure, external truncation policy, retained views and large offsets
 
 - [ ] 10.5 BlobDDM (0x10) — streaming, chunks and ranges
@@ -252,10 +389,25 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 10.5.2 Stream logical ranges with per-chunk integrity — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp
   - [x] 10.5.3 Read/write mode 13 authenticated chunks using AES-256-GCM — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp
   - [ ] 10.5.4 Implement partial range mutation and append/truncate
+    - [ ] 10.5.4.1 Implement append/replace/remove chunk
+    - [ ] 10.5.4.2 Implement replace/insert/erase logical range
+      - [ ] 10.5.4.2.1 Map logical range to affected chunks
+      - [ ] 10.5.4.2.2 Stage affected chunks and directory
+      - [ ] 10.5.4.2.3 Validate and publish range mutation
+    - [ ] 10.5.4.3 Implement truncate and validate reconstructed range
   - [ ] 10.5.5 Define encrypted chunk reuse, nonce uniqueness and key rotation
+    - [ ] 10.5.5.1 Define chunk identity, AAD and reuse eligibility
+    - [ ] 10.5.5.2 Implement mutation with fresh nonce and authentication tag
+    - [ ] 10.5.5.3 Implement caller-owned key rotation policy
   - [ ] 10.5.6 Implement alternative fixed/adaptive/content-defined chunking and sparse ranges
+    - [ ] 10.5.6.1 Implement variable and content-defined chunk descriptors
+    - [ ] 10.5.6.2 Implement sparse regions and deduplicated chunks
+    - [ ] 10.5.6.3 Implement external blob resolver contract
   - [ ] 10.5.7 Implement bounded parallel processing and incremental range indexing
   - [ ] 10.5.8 Measure multi-gigabyte streaming, random range latency and fault recovery
+    - [ ] 10.5.8.1 Exercise generated or sparse-file logical blobs above 4 GiB
+    - [ ] 10.5.8.2 Exercise large authenticated and compressed streams
+    - [ ] 10.5.8.3 Record peak working memory and throughput
 
 
 ## 11. Advanced physical profiles
@@ -386,10 +538,19 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 12.1.1 Support optional Zstd, LZ4, DEFLATE and OpenSSL AES-256-GCM — baseline evidence: include/ddm/compression.hpp; transform.hpp; src/compression.cpp; src/transform.cpp; tests/transform.cpp
   - [x] 12.1.2 Check blob CRC, snapshot SHA-256 and authenticated section/chunk framing — baseline evidence: include/ddm/compression.hpp; transform.hpp; src/compression.cpp; src/transform.cpp; tests/transform.cpp
   - [ ] 12.1.3 Define codec, encryption, hash and signature registry descriptors
+    - [ ] 12.1.3.1 Separate wire algorithm identifiers from provider identifiers
+    - [ ] 12.1.3.2 Expose common availability/validate/encode/decode/authenticate interface
+    - [ ] 12.1.3.3 Define descriptor and authenticated metadata scope
   - [ ] 12.1.4 Implement generic bounded transform pipeline for eligible layouts
   - [ ] 12.1.5 Define key ownership, AAD, nonce and key-rotation contracts
   - [ ] 12.1.6 Implement generic integrity and Merkle verification for sections and blocks
+    - [ ] 12.1.6.1 Implement reusable block and section checksum descriptors
+    - [ ] 12.1.6.2 Implement reusable block and section hashes
+    - [ ] 12.1.6.3 Implement partial Merkle proofs and root verification
   - [ ] 12.1.7 Implement digital signature envelope and explicit trust policy
+    - [ ] 12.1.7.1 Select vetted signature provider and review format allocation
+    - [ ] 12.1.7.2 Define physical versus canonical logical signature coverage
+    - [ ] 12.1.7.3 Implement verify/sign with caller trust policy
   - [ ] 12.1.8 Test corrupted tags, wrong keys, swapped chunks, compression bombs and provider matrix
 
 - [ ] 12.2 Safe publication and recovery
@@ -397,6 +558,9 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 12.2.2 Exercise staged-write fault preserving prior file and cleaning temporary output — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp
   - [ ] 12.2.3 Specify platform durability and atomic replacement guarantees
   - [ ] 12.2.4 Implement injected failure at every commit phase
+    - [ ] 12.2.4.1 Inject disk-full, short read/write, allocation and mapping failure
+    - [ ] 12.2.4.2 Inject interrupted flush, rename and directory sync
+    - [ ] 12.2.4.3 Inject temporary path collision and existing-target conflict
   - [ ] 12.2.5 Implement safe temporary file ownership and path handling
   - [ ] 12.2.6 Test multi-process writers, concurrent readers, disk full and power-loss simulation
 
@@ -409,6 +573,10 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 13.1.3 Expose reusable library analysis/validation reports
   - [ ] 13.1.4 Account for every occupied byte
   - [ ] 13.1.5 Report distributions and access costs per profile/layout
+    - [ ] 13.1.5.1 Report logical type, width, null/missing and registry distributions
+    - [ ] 13.1.5.2 Report schema layouts, packed blocks and overflow
+    - [ ] 13.1.5.3 Report snapshot/delta/cache/blob metrics
+    - [ ] 13.1.5.4 Expose human-readable, JSON and CSV where appropriate
   - [ ] 13.1.6 Implement validation limits and safe partial diagnostics
   - [ ] 13.1.7 Add exact report fixtures and schema-version compatibility tests
 
@@ -419,6 +587,9 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 13.2.4 Implement a dry-run conversion/optimization plan
   - [ ] 13.2.5 Implement profile-independent logical cursor and streaming conversion
   - [ ] 13.2.6 Implement workload-aware optimizer with Pareto objectives
+    - [ ] 13.2.6.1 Expose optimization objectives
+    - [ ] 13.2.6.2 Estimate metadata, payload, CPU, IO and mutation amplification
+    - [ ] 13.2.6.3 Evaluate valid candidate Pareto frontier and honor explicit layout pin
   - [ ] 13.2.7 Verify semantic equivalence before atomic publication
   - [ ] 13.2.8 Add independent cross-profile conversion and optimizer oracle tests
 
@@ -447,6 +618,9 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [x] 14.2.1 Pin and execute independent corpus with provider configurations — baseline evidence: ddm-conformance; .github/workflows/ci.yml; docs/IMPLEMENTATION-STATUS.md
   - [x] 14.2.2 Use independent CLI and installed C++ adapter — baseline evidence: ddm-conformance; .github/workflows/ci.yml; docs/IMPLEMENTATION-STATUS.md
   - [ ] 14.2.3 Provide positive and negative vectors for each supported mode and type
+    - [ ] 14.2.3.1 Add positive exact byte vectors for every reader layout
+    - [ ] 14.2.3.2 Add malformed/truncated vectors for every structural boundary
+    - [ ] 14.2.3.3 Add writer exact-byte fixtures independently of writer code
   - [ ] 14.2.4 Provide independent writer byte comparisons and cross-reader interoperability
   - [ ] 14.2.5 Test wire 1.0/1.1 version skew and unknown features
   - [ ] 14.2.6 Publish per-profile read/write/validation evidence with explicit NOT_TESTED cells
@@ -467,6 +641,9 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 14.4.4 Add AArch64, broader provider combinations and ThreadSanitizer coverage
   - [ ] 14.4.5 Add reproducible source ZIP/TAR.GZ checksums and install verification on supported platforms
   - [ ] 14.4.6 Run release.py check, readiness and gate on final candidate
+    - [ ] 14.4.6.1 Run existing Make and CMake tests before and after change
+    - [ ] 14.4.6.2 Run enabled/disabled provider matrices and installed consumer
+    - [ ] 14.4.6.3 Run manifest check, readiness and gate
   - [ ] 14.4.7 Review tested commit, spec/corpus pin, ancestry and release-only tree differences
   - [ ] 14.4.8 Publish v0.1.0 only after authorized release and reviewed evidence
 

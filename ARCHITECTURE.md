@@ -181,6 +181,25 @@ Use one audited implementation across memory, file, mmap, blob, delta and profil
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 2.1.5.1. Checked add/subtract/multiply and ceiling division for host offsets
+
+Cover OFFSET+LEN, COUNT*WIDTH, INDEX*STRIDE, HEADER+BODY, block count*size and count+1; verify no intermediate wrap.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.1.5.2. Checked magnitude-to-native narrowing
+
+Reject unaddressable metadata before size_t conversion; no truncating casts.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.1.5.3. Unify memory and stream cursor contracts
+
+On failure leave cursor and destination unchanged where promised; separately report partial external I/O.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 2.1.6. Implement bounded sub-cursors with absolute diagnostic origin
 
 Child lengths cannot consume neighboring sections; document exact end rules and distinguish truncated and malformed input.
@@ -192,6 +211,25 @@ Child lengths cannot consume neighboring sections; document exact end rules and 
 Calculate actual maximum ID, type, length, offset, reference, count and header sizes independently; iterate until layout stabilizes.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 2.1.7.1. Calculate independent metadata maxima
+
+Track largest field ID, type ID, LEN, REF, OFFSET and count; header length has a separate current fixed limit.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.1.7.2. Plan recursive framing and size to a fixed point
+
+Wider LEN changes nested extents and therefore parent offsets; rerun bounded plan until stable.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.1.7.3. Expose reject versus re-encode outcome
+
+No mutation of original on plan failure; report changed widths and affected sections.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 2.1.8. Test metadata widening at each 255/256, 65535/65536 and larger boundary
 
@@ -273,6 +311,49 @@ Track aggregate allocation, retained memory, decoded bytes, element count, work,
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 2.3.3.1. Account aggregate input, logical output and decoded node count
+
+Charge each nested child to the same shared context; do not reset budget at section boundaries.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.3.3.2. Account allocated, materialized and retained bytes
+
+Include vector capacity, offset and registry arrays, temp buffers, decompression, canonical buffers and cache entries; conservative estimates, not a process RSS claim.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+###### 2.3.3.2.1. Charge metadata/container allocations
+
+Check vector capacity, indexes, registry and schema allocation before construction.
+
+###### 2.3.3.2.2. Charge transform and canonical intermediates
+
+Reserve decoded, decrypted and canonical buffer budget before work.
+
+###### 2.3.3.2.3. Charge retained cache/view ownership
+
+Release only when last retained owner is gone; no double count of same shared backing.
+
+##### 2.3.3.3. Account arithmetic, canonicalization and reference work
+
+Bound large-integer operations and duplicate detection before repeated passes; cycles use explicit traversal budget.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.3.3.4. Account decompression and temporary disk storage
+
+Track stored/decoded/ratio ceilings and staging space; budget the whole pipeline not just one chunk.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 2.3.3.5. Integrate shared budget with writer, migration, optimizer and conversion
+
+Pass context across phases and providers; report remaining budget deterministically.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 2.3.4. Add cancellation and deadline checkpoints without corrupting state
 
 Long scans, hashing, decoding, conversion, publication and optimizer must stop predictably; return a distinct error.
@@ -346,6 +427,31 @@ Specify supported IEEE layouts, NaN payloads, infinity, signed zero, subnormals,
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 3.1.7.1. Expose FLOAT binary32/binary64 value API
+
+Decode, encode and classify NaN, infinity, signed zero and subnormal values; retain single logical FLOAT ID.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.1.7.2. Implement arithmetic and checked precision conversion
+
+Addition, subtraction, multiplication, division, rounding and error policy; distinguish exact vs approximate cross-type comparison.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.1.7.3. Define FLOAT equality, ordering and hashing
+
+Specify NaN and signed-zero policy per API; independent vectors for noncanonical forms.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.1.7.4. Review alternate/arbitrary precision encodings
+
+Version any alternative; never silently reinterpret binary32/64 payloads.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 3.1.8. Complete temporal and extended scalar contracts
 
 Timestamp/duration units, epoch, timezone interpretation, precision and range must be explicit; do not confuse physical width with meaning.
@@ -392,11 +498,49 @@ Sort record fields by stable identity; maps and sets use declared equality and o
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 3.2.4.1. Distinguish physical, canonical, typed logical and numeric equality
+
+UINT(1) at widths 1 and 3 is same logical typed value; INT(1) and UINT(1) may be numerically equal without identical type identity.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.2.4.2. Resolve cross-document field identity via schema/registry context
+
+Local field IDs 01/02 and 08/03 may map to same stable identities; equal names alone are insufficient.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.2.4.3. Define reference identity and canonical form
+
+Do not hash a mutable byte offset as durable identity; reject unresolved external identity unless supported.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 3.2.5. Define duplicate policy and equality for all key-capable types
 
 Handle numerics, strings, nullability, custom values and NaN under explicit versioned rules; reject unsupported key domains.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 3.2.5.1. Review TUPLE and RECORD as composite MAP keys
+
+Define deterministic equality/ordering/hash, bounds and duplicate policy; no reference-bearing keys until identity is proven.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.2.5.2. Review LIST, MAP and custom composite keys
+
+Specify order significance, nested identity and canonical framing; reject cycles or unsupported keys.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 3.2.5.3. Support composite SET uniqueness
+
+Equivalent logical values in different physical forms must not be treated as distinct; test duplicate nested values.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 3.2.6. Support lazy borrowed composite traversal and streaming canonical hashes
 
@@ -453,17 +597,88 @@ Define deterministic precedence, shadowing, collision and import rules; never in
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 4.1.5.1. Persist document and section scope linkage
+
+Resolve parent identity and lifetime explicitly; prevent unknown scope fallback.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.1.5.2. Persist schema and nested-record scope linkage
+
+Scope resolution follows declared context; repeated numeric field IDs may represent different fields.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.1.5.3. Implement explicit overrides and inheritance cycle rejection
+
+Define precedence, local declarations, shadowing and collision checks; test ambiguous imports.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+###### 4.1.5.3.1. Validate override precedence
+
+Explicit local override only when allowed; reject incompatible type.
+
+###### 4.1.5.3.2. Detect inheritance cycles
+
+Bound graph walk; report scope and offending edge.
+
+##### 4.1.5.4. Expose context-sensitive registry lookup API
+
+Return stable identity and resolved type, not guessed type.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 4.1.6. Persist registry identity and revision plus aliases and retired IDs
 
 Prevent identity reuse from silently changing old records; support explicit mapping and stable names.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 4.1.6.1. Persist stable field and type identities across local ID assignments
+
+Namespace, stable ID, revision, name and base representation are distinct from local allocation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.1.6.2. Persist retired identities and reject reuse
+
+Retired field/type IDs cannot acquire new meaning; support remove-unused only when safe.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.1.6.3. Define alias and rename migration
+
+Aliases map to existing stable identity; validate duplicate names and cycles.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 4.1.7. Expose validated registry enumeration and editing for all registry kinds
 
 Distinguish unknown optional definitions from required ones; preserve opaque data during mutation.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 4.1.7.1. Add controlled scope creation, retirement and removal APIs
+
+Evaluate create_scope, retire_field and remove_unused_field; check live references.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.1.7.2. Add type/schema declaration and registry merge APIs
+
+Check identities and remap collisions explicitly; declaration plus value must commit atomically.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.1.7.3. Preserve opaque optional metadata and validate required declarations
+
+Reject a rewrite that cannot preserve unknown semantics.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 4.1.8. Add registry-level negative and versioned compatibility fixtures
 
@@ -499,6 +714,31 @@ Required/optional, nullable, defaults, allowed types, ranges, lengths, item coun
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 4.2.4.1. Persist logical constraints and default values
+
+Nested schema, element constraints, uniqueness, string code-point length and default compatibility; define byte vs logical length.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.2.4.2. Persist width and encoding policies
+
+Separate physical layout policy from logical field type; record policy version.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.2.4.3. Support deterministic bounded cross-field constraints
+
+No arbitrary executable/runtime constraints in Core; define supported rule syntax and failure path.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.2.4.4. Version and validate migration metadata
+
+Reject unknown required constraint rather than silently relaxing validation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 4.2.5. Support stable field identity across schema and registry evolution
 
 Define add/remove/rename, retirement, widening, default changes and incompatible type changes without silently rewriting historical semantics.
@@ -516,6 +756,31 @@ Reader selects by layout ID/revision; validate references and mixed record batch
 Plan mapping, widths, references, defaults, loss/unsupported cases; validate new output and preserve source on failure.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 4.2.7.1. Plan source/target schema and identity mapping
+
+Report added/removed/renamed fields, defaults, required constraints and raw-vs-resolved semantics.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.2.7.2. Plan logical and physical conversions independently
+
+Decode old nested context then encode new context for RECORD/LIST/MAP/SET/DECIMAL/REFERENCE; never copy context-dependent raw bytes blindly.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.2.7.3. Report rewrite scope, cost and data-loss risk
+
+Dry-run must not modify file; lossless is default; unsupported conversions fail.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.2.7.4. Stage, verify and publish migration
+
+Revalidate constraints, stable identity and semantic equality; preserve old document on failure.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 4.2.8. Add independent migration and catalog vectors for incompatible and compatible revisions
 
@@ -551,6 +816,31 @@ Reference resolution must survive relocation, width upgrade and conversion; dist
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 4.3.4.1. Define and resolve SECTION_ROOT/OBJECT targets
+
+Stable namespace and object generation; immediate container references remain compatible.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.3.4.2. Define FIELD/RECORD/COLLECTION_ITEM target paths
+
+Resolve through registry/schema and stable identity where possible; reject stale indexes.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.3.4.3. Define cross-container reference framing
+
+Container identity, object identity, required version and optional digest; explicit resolver policy.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.3.4.4. Define external resource targets and trust boundaries
+
+No automatic filesystem/network resolution; validate length and content identity if caller opts in.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 4.3.5. Define dangling, invalid, duplicate and cyclic references independently
 
 Validation checks identity without traversal; traversal uses visited set and explicit budget.
@@ -562,6 +852,31 @@ Validation checks identity without traversal; traversal uses visited set and exp
 Reject deletes of live required targets unless explicit consistent rewrite; no hidden offset-based fallback.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 4.3.6.1. Create relocation plan with old/new extents and identity
+
+Record affected references, widths and authenticated metadata updates before writes.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.3.6.2. Implement collision-safe container merging
+
+Remap section and object ID conflicts and all affected references; reject opaque data that cannot safely be remapped.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.3.6.3. Implement dependency-aware extraction
+
+Carry required registries, schemas and referenced objects; reject unresolved dependencies.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 4.3.6.4. Handle authenticated relocation
+
+AAD-bound placement changes require verification and possibly fresh encryption; never just copy invalid ciphertext tags.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 4.3.7. Define explicit external resource resolver contract
 
@@ -612,17 +927,110 @@ Specify signed mapping, bit order, zero width, padding and non-native widths; ch
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 5.1.5.1. Implement explicit unsigned arbitrary-width bitpack writer and reader
+
+Handle 1/3/5/9/17/33-byte magnitudes and 129-bit elements with byte/limb operations, not native shifts.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+###### 5.1.5.1.1. Implement arbitrary-width extraction
+
+Byte or limb bit cursor reads 129-bit values with checked bit offsets.
+
+###### 5.1.5.1.2. Implement arbitrary-width emission
+
+Compute output bits/bytes with checked multiplication and padding.
+
+###### 5.1.5.1.3. Test non-native widths independently
+
+Use 9-, 17- and 33-byte magnitude examples and exact expected bytes.
+
+##### 5.1.5.2. Specify and implement signed packing transform
+
+Evaluate two's complement fixed bits, ZigZag and FOR for [-129,-1,0,1,128]; agree on signed bit grammar first.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.5.3. Implement optional presence/validity for packed values
+
+[0,NULL,0,1] must not become four numbers; define filler and valid bit checks.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.5.4. Test zero-width, padding, final partial byte and overflow
+
+Compare arbitrary-width scalar oracle and independent exact bytes.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 5.1.6. Implement frame-of-reference and delta encodings
 
 Exact base + residual arithmetic, overflow safety, restart blocks and signed/unsigned policy.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 5.1.6.1. Implement FOR base and residual encoding
+
+Example base 1000000, residuals 0,1,5,9; both may exceed native width.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.6.2. Implement signed first-order delta with restart points
+
+[100,102,105,109] -> base 100, deltas 2,3,4; support negative differences without loss.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.6.3. Implement delta-of-delta encoding
+
+Base 100, first delta 2, second differences 1,1; version parameters and validate reconstruction.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.6.4. Implement random lookup checkpoints and bound reconstruction work
+
+Compare each index against sequential logical oracle.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 5.1.7. Support dictionary, RLE, bitpack, delta and compression composition
 
 Explicit ordered pipeline, compatibility matrix, bounded intermediate output and deterministic decoding; unknown required stage rejects.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 5.1.7.1. Define reusable encoding descriptor and supported-operation matrix
+
+ID, version, parameters, element count, stored/logical length, required context; encode/decode/validate/estimate/get/iterate.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.7.2. Specify and implement ZigZag and VARINT where applicable
+
+Numeric/metadata transformation not a profile; version rules, bounds and canonicality.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.7.3. Specify and implement prefix and front coding where applicable
+
+Restart points, prefix length and dictionary/context validation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.7.4. Specify SMALL_INLINE, sparse and tiled encoding descriptors
+
+Separate physical layout from logical meaning; share algorithms across profiles where justified.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.1.7.5. Implement ordered composition
+
+Example UINT -> FOR -> bitpack -> Zstd -> AES-GCM; inverse authenticates before decompression and exact reconstruction.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 5.1.8. Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies
 
@@ -652,6 +1060,31 @@ Expose length/seek capabilities and ownership; no assumption that all streams ar
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 5.2.2.1. Implement common memory and bounded section source contracts
+
+Fast paths retain spans and lifetime; subsource extent is absolute/bounded.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.2.2. Implement file and mapped random-access sources
+
+Checked read_at, length and platform fallback; no mandatory whole-file allocation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.2.3. Implement seekable and nonseekable stream source and sink
+
+Expose capabilities, exact transfer and short I/O; avoid needless virtual dispatch/heap allocation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.2.4. Integrate reader/writer, lazy, blob, delta and transforms incrementally
+
+Keep public behavior and benchmark fast paths before/after migration.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 5.2.3. Implement plan-stage-validate-publish mutation transaction
 
 Preflight logical constraints, metadata widths and budget; stage replacement, validate, commit atomically, or leave source intact.
@@ -664,11 +1097,55 @@ Names are design labels until spec defines values; select per schema/layout and 
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 5.2.4.1. Define STRICT/REJECT and VALUE_GROW policy
+
+Strict rejects without changing prior bytes; dynamic values may grow with exact updated framing.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.4.2. Define BLOCK_GROW and SCHEMA_GROW policy
+
+Widen only affected block or create new physical layout revision; old records remain readable.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.4.3. Define OVERFLOW_REF and RELOCATE policy
+
+Validate marker, stable reference and extent; no native pointer.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.4.4. Define NEW_SEGMENT and transactional publication policy
+
+Versioned segment and registry context; preserve unaffected bytes and reference semantics.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 5.2.5. Add stable allocation/relocation and free-space management interfaces
 
 Detect overlaps, stale handles, fragmentation and generation reuse; preserve logical identity.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 5.2.5.1. Implement common overflow allocation/read/replace
+
+Bounded extents and stable IDs; reject stale handles.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.5.2. Implement relocation/release and reference validation
+
+Do not release live targets; enforce generation and owner context.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 5.2.5.3. Implement compaction and fragmentation reporting
+
+Used, allocated, free, fragmented bytes and relocation cost; protect active readers.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 5.2.6. Implement bounded nonseekable reading and writing where layout permits
 
@@ -731,17 +1208,98 @@ Predict all dependent fields/offsets; support reject, rewrite or relocate explic
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 6.1.6.1. Plan LEN width transition from 255 to 256 bytes
+
+Header and all body/nested framing must be re-encoded under new context, not just header marker.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.6.2. Plan independent ID/TYPE/REF/OFFSET growth
+
+Verify scope-specific max and dependent references; preserve local identity.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.6.3. Validate nested RECORD/LIST/MAP/SET/TUPLE/UNION/DECIMAL/REFERENCE migration
+
+Use old context for decode and new context for encode; preserve unknown optional bytes or reject.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+###### 6.1.6.3.1. Re-encode composite lengths and counts
+
+RECORD/LIST/MAP/SET/TUPLE/UNION use target width context; compare logical output.
+
+###### 6.1.6.3.2. Re-encode DECIMAL metadata and REFERENCE IDs
+
+Respect exact coefficient/exponent and reference identity, not raw byte copy.
+
+###### 6.1.6.3.3. Reject unknown context-dependent framing
+
+Opaque optional bytes may be preserved only if safe; no silent reinterpretation.
+
+##### 6.1.6.4. Add atomic auto-width mutation and failure tests
+
+Source survives rejected width, budget, transform and IO errors.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 6.1.7. Add insert/delete/replace for nested lists, maps, sets, tuples and mixed paths
 
 Check schema, type, uniqueness, bounds and expected value guards; no mutation via raw unchecked spans.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 6.1.7.1. Implement list append and insert
+
+Bound ordinal/count and enforce homogeneous type; reject incompatible item or require explicit heterogeneity conversion.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.7.2. Implement list replace, erase, move and clear
+
+Preserve order, nullability, offsets and adaptive blocks; no stale positional reference semantics.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.7.3. Implement map insert/replace/erase and set membership mutation
+
+Use canonical key/element equality, enforce uniqueness and constraints.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.7.4. Implement tuple replacement and nested path resolution
+
+Resolve field IDs, stable path and names unambiguously; reject invalid index or ambiguity.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 6.1.8. Add streaming field reader and writer with nested cursor
 
 Skip untouched payload, support nonseekable sources where framing permits, no full-file materialization for large fields.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 6.1.8.1. Define begin document/registry/field and finish lifecycle
+
+Declare count and byte length before emission or plan compatible staging; incomplete state is not publishable.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.8.2. Implement chunked field payload write and bounded read
+
+Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
+
+Nonseekable writer must not invent a trailer; verify output and clean temporary data.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 
@@ -844,6 +1402,25 @@ Preserve schema and stable IDs, old reader snapshots and neighboring extents.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 7.1.7.1. Implement record append/insert and delete
+
+Select logical schema and physical layout, enforce constraints and retain stable identity.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 7.1.7.2. Implement fixed/variable field replacement
+
+Check capacity, widths, offsets and nullable/presence bits before modification.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 7.1.7.3. Implement overflow target relocation and compaction
+
+Resolve stable reference, preserve unrelated records and verify after publish.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 7.1.8. Implement automatic transactional width growth and block-local migration
 
 Do not widen unrelated fields/records without policy; publish only after full validation.
@@ -905,11 +1482,49 @@ Preserve adjacent block bytes and element order when possible; validate new dire
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 8.1.7.1. Implement block append/insert/erase and replace
+
+Locate affected block via checked prefix/index; maintain collection count.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 8.1.7.2. Implement split/merge/widen/repack block
+
+Preserve logical order and NULL; avoid rewriting unrelated blocks where possible.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 8.1.7.3. Implement per-block encoding changes with stable logical type
+
+Local descriptor changes only; validate resulting directory and retained source.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 8.1.8. Implement workload-aware cost planner with memory/latency constraints
 
 Compare fixed, inline, offsets, adaptive, dictionary, RLE, bitpack and valid compositions including metadata overhead.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 8.1.8.1. Support explicit fixed/inline/offset/bitpack layout request
+
+Writer choice is not synonymous with optimizer choice; reject unsupported requested layout.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 8.1.8.2. Measure encoded bytes and all metadata overhead
+
+Compare actual emitted byte count to estimate for each candidate.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 8.1.8.3. Measure random/sequential decode, encode and mutation cost
+
+Rank valid candidates by selected workload and peak memory, report tradeoffs.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 8.1.9. Add vectorized paths with scalar equivalence and portable fallback
 
@@ -1003,6 +1618,31 @@ Define atomic root publication, generation and metadata schema; catalog updates 
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.1.4.1. Persist snapshot ID, optional name, parent, root manifest and Merkle root
+
+Names can change; immutable content identity cannot.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.1.4.2. Implement create/open/list/find/rename snapshot operations
+
+Use bounded catalog and atomic durable mutation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.1.4.3. Implement compare/verify/restore/delete/retain/release operations
+
+Deleting snapshot name/root is separate from physical block deletion; enforce reader pins.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.1.4.4. Validate version graph and retention metadata
+
+Reject dangling roots, cycles and missing manifests.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.1.5. Implement copy-on-write updates and content-defined chunking policy
 
 Reuse unchanged blocks, verify identity after dedup; define chunking parameters and version.
@@ -1014,6 +1654,39 @@ Reuse unchanged blocks, verify identity after dedup; define chunking parameters 
 Mark retained roots and active readers; protect concurrent publication; dry-run and crash-safe sweep; never delete reachable block.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 10.1.6.1. Mark roots, active readers and pending publication manifests
+
+Only unreferenced blocks are candidates; snapshot A [1,2,3], B [1,4,3] retain blocks 1 and 3.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+###### 10.1.6.1.1. Mark published retained roots
+
+Enumerate catalog roots and verify manifests.
+
+###### 10.1.6.1.2. Mark active readers and pending publications
+
+Pin roots under synchronization; recheck before sweep.
+
+##### 10.1.6.2. Plan and report dry-run garbage collection
+
+List candidate identities and total bytes; enforce ownership and path containment.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.1.6.3. Implement crash-safe quarantine or two-phase sweep
+
+Recheck reachability before deleting; crash cannot invalidate retained snapshots.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.1.6.4. Test GC with concurrent readers/publication and symlink traversal attempts
+
+Never delete reachable or outside-store blocks.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 10.1.7. Support signatures, manifest verification policy and independent catalogs
 
@@ -1055,11 +1728,61 @@ Version paths, preconditions, target schema/type and expected digests; no alloca
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.2.5.1. Define semantic patch header and base/optional target identity
+
+Version, schema/context, operation count, target digest and exact extent.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.5.2. Define operation envelope, typed path and expected condition grammar
+
+Operation kind, target path, guard, value metadata and payload; infer TYPE only when safe.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.5.3. Persist and validate patch reader/writer
+
+Reject unknown required operation/guard, malformed paths and incompatible schema; exact independent byte fixtures.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.2.6. Implement nested record/list/map/set paths and collection operations
 
 Define insert, delete, move, replace, increment, merge and conflict behavior; guard missing/null distinctly.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 10.2.6.1. Implement root/nested field and collection item path
+
+Use stable identity where available; distinguish missing, NULL and wrong kind.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.6.2. Implement map key, object, section and schema-record paths
+
+Context-aware lookup; reject ambiguous string path and stale reference.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.6.3. Implement INSERT/REPLACE/MOVE/COPY/APPEND/MERGE/CLEAR operations
+
+Each defines allowed types, arguments, result, order, uniqueness and failure behavior.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.6.4. Implement EXPECTED_TYPE/EXPECTED_VERSION/EXPECTED_HASH guards
+
+Retain ANY/MISSING/EQUAL semantics; unknown guards reject.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.6.5. Implement exact nested numeric ADD/SUBTRACT with growth
+
+UINT(255)+1 must become UINT(256) using allowed width policy, not overflow.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 10.2.7. Implement persistent chain catalogs, checkpoints and bounded replay
 
@@ -1067,11 +1790,49 @@ Detect cycles, duplicate generation and broken lineage; measure chain depth and 
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.2.7.1. Persist chain ID, base, delta sequence and intermediate target identities
+
+Validate chain order, parent linkage and cycle limits.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.7.2. Implement list/validate/append/open-version operations
+
+Verify each digest and bounded replay; retain original until validated.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.7.3. Implement compact and recommend snapshot operations
+
+Measure replay cost and stage new snapshot without losing retained lineage.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.2.8. Add transactional conflict detection and independent semantic vectors
 
 All operations either commit as valid target or leave original; test wrong base, stale guard and partial failure.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 10.2.8.1. Implement atomic multi-operation batch and explicit ordering
+
+If any operation fails, no partially modified document visible.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.8.2. Implement advanced streaming multi-range diff
+
+Bound block comparison, resynchronization and edit coalescing; choose cost-based patch, preserve simple fallback.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.2.8.3. Verify conflict and rollback against independent vectors
+
+Stale digest, guard, malformed path, nested width overflow and injected IO failure.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 ### 10.3. LazyDDM (0x0E) — bounded access policy
 
@@ -1095,11 +1856,55 @@ Key by immutable identity, section, generation, codec and key context; no stale 
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.3.3.1. Add lazy section and reference resolution
+
+Require explicit context/resolver and no eager nested tree materialization.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.3.3.2. Add lazy nested record, record sequence, collection and blob views
+
+Only touched bounded extents are decoded.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.3.3.3. Cache registry/schema metadata, section descriptors and resolved values
+
+Account retained bytes, generation and key context; cached views remain valid through eviction.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.3.3.4. Cache decompressed chunks safely
+
+Authentication before cache insert; failed decode never becomes valid cached data.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.3.4. Implement general streaming iterators and random access checkpoints
 
 Read only needed bytes and disclose when full decode is necessary; no hidden O(n²) scans.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 10.3.4.1. Implement field/sequence/record iterators
+
+O(N) sequential traversal where possible; no repeated scans from beginning.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.3.4.2. Implement map/section/chunk iterators
+
+Borrowed/owned lifetime and deferred error behavior explicit.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.3.4.3. Implement optional checkpoints for variable-width random access
+
+Budget index construction; compare against sequential oracle.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 10.3.5. Implement cancellation, negative cache and invalidation policy
 
@@ -1147,6 +1952,31 @@ No public mutable pointer into published storage; stale version conflict and abo
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.4.5.1. Define CREATE_ONLY, REPLACE_IF_UNCHANGED and EXPLICIT_REPLACE policies
+
+Preserve existing fresh-path default; no silent overwrite.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.4.5.2. Implement optimistic conflict detection
+
+Use stable file identity, expected revision/size or digest; timestamp alone insufficient.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.4.5.3. Validate private edit, resize and commit state lifecycle
+
+Mutable borrowed spans invalidated on resize/move/destruction; retained immutable views distinct.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.4.5.4. Implement arbitrary-width typed views
+
+Decode INT, UINT, DECIMAL and FLOAT through checked APIs; no raw native pointer reinterpretation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.4.6. Test map failure, external truncation policy, retained views and large offsets
 
 Verify supported POSIX/Windows/macOS behavior; no dangling spans or unsafe unaligned dereference.
@@ -1181,17 +2011,86 @@ Plan affected chunks only, rebuild indexes and validate staged output; preserve 
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.5.4.1. Implement append/replace/remove chunk
+
+Check directory, ranges and chunk identity; reuse unchanged chunks only if legal.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.4.2. Implement replace/insert/erase logical range
+
+A 4 KiB edit in 10 GiB blob must not require 10 GiB allocation; bounded staging and offset plan.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+###### 10.5.4.2.1. Map logical range to affected chunks
+
+Check offset+length, first/last chunk and replacement size.
+
+###### 10.5.4.2.2. Stage affected chunks and directory
+
+Recompute extents; reuse verified unaffected bytes only when permitted.
+
+###### 10.5.4.2.3. Validate and publish range mutation
+
+Check reconstructed logical bytes and source retention on failure.
+
+##### 10.5.4.3. Implement truncate and validate reconstructed range
+
+Keep logical/stored lengths exact; atomic publication and old reader preservation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.5.5. Define encrypted chunk reuse, nonce uniqueness and key rotation
 
 Never reuse nonce/key pair for changed plaintext; authenticate directory and context; reject tampering.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 10.5.5.1. Define chunk identity, AAD and reuse eligibility
+
+Placement, logical/stored length, codec and framing may affect authentication.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.5.2. Implement mutation with fresh nonce and authentication tag
+
+Verify before decoding; changed AAD requires re-authentication under approved framing.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.5.3. Implement caller-owned key rotation policy
+
+No plaintext keys in metadata or logs; provider-disabled behavior explicit.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 10.5.6. Implement alternative fixed/adaptive/content-defined chunking and sparse ranges
 
 Version parameters and index; verify no gaps/overlaps unless explicit sparse semantics.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 10.5.6.1. Implement variable and content-defined chunk descriptors
+
+Bound min/max size and chunking work; negotiate version.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.6.2. Implement sparse regions and deduplicated chunks
+
+Define default bytes, identity, extent coverage and verified reuse.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.6.3. Implement external blob resolver contract
+
+Caller opt-in, expected length and hash; no automatic URI/path access.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 10.5.7. Implement bounded parallel processing and incremental range indexing
 
@@ -1204,6 +2103,25 @@ Respect total memory, work and I/O budgets; avoid unbounded queues.
 Test nonseekable short reads, corrupt middle chunk, cancellation and provider-disabled behavior.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+
+##### 10.5.8.1. Exercise generated or sparse-file logical blobs above 4 GiB
+
+Check offsets, lengths, range extraction and no whole-object allocation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.8.2. Exercise large authenticated and compressed streams
+
+Seekable/nonseekable, provider on/off, short read and wrong tag in middle chunk.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 10.5.8.3. Record peak working memory and throughput
+
+Bounded memory proof by configured budgets and measured process memory separately.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 
 ## 11. Advanced physical profiles
@@ -1815,6 +2733,25 @@ Version algorithm/parameters, order, required capabilities and expected decoded 
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 12.1.3.1. Separate wire algorithm identifiers from provider identifiers
+
+Version algorithm and parameters; provider availability must not alter wire meaning.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.1.3.2. Expose common availability/validate/encode/decode/authenticate interface
+
+Each algorithm declares supported operations and required capabilities.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.1.3.3. Define descriptor and authenticated metadata scope
+
+Key ID, nonce, tag, algorithm/version and AAD descriptor; no secret key material.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 12.1.4. Implement generic bounded transform pipeline for eligible layouts
 
 Enforce stored/decoded/ratio/aggregate budget at each step; validate final logical payload.
@@ -1833,11 +2770,49 @@ Specify hashed scope and domain separation, verify before trusting data; support
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 12.1.6.1. Implement reusable block and section checksum descriptors
+
+Distinguish checksum from cryptographic hash; exact covered bytes and error behavior.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.1.6.2. Implement reusable block and section hashes
+
+Domain separation and version; verify before trusting indexes or manifests.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.1.6.3. Implement partial Merkle proofs and root verification
+
+Check proof length, ordering and root identity; bounded traversal.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 12.1.7. Implement digital signature envelope and explicit trust policy
 
 Signature verification is not authorization; distinguish unknown signer, bad signature and unsupported algorithm.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 12.1.7.1. Select vetted signature provider and review format allocation
+
+Do not implement custom cryptography.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.1.7.2. Define physical versus canonical logical signature coverage
+
+Header, required metadata, registry, directory and payload coverage explicit.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.1.7.3. Implement verify/sign with caller trust policy
+
+Reject unknown or unsupported signer/algorithm as appropriate; do not equate signature with authorization.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 12.1.8. Test corrupted tags, wrong keys, swapped chunks, compression bombs and provider matrix
 
@@ -1872,6 +2847,25 @@ File/directory sync, rename/link semantics, permissions and existing destination
 Before and after stage, write, flush, validate, rename and parent sync; report whether new file visible.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 12.2.4.1. Inject disk-full, short read/write, allocation and mapping failure
+
+Verify old/new file state and cleanup at each stage.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.2.4.2. Inject interrupted flush, rename and directory sync
+
+Distinguish post-publication durability error from rollback.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 12.2.4.3. Inject temporary path collision and existing-target conflict
+
+No insecure overwrite or stale publication.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 12.2.5. Implement safe temporary file ownership and path handling
 
@@ -1921,6 +2915,31 @@ Header, registry, directory, payload, bitmap, offsets, padding, index, overflow,
 Widths, null/missing counts, cardinality, runs, compressibility, random lookup complexity and storage amplification.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 13.1.5.1. Report logical type, width, null/missing and registry distributions
+
+Count fields, objects, collections, references, schemas, sections and metadata reuse.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 13.1.5.2. Report schema layouts, packed blocks and overflow
+
+Fixed/variable fields, constraint coverage, dictionary/bit widths, outliers and storage fragmentation.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 13.1.5.3. Report snapshot/delta/cache/blob metrics
+
+Shared/unique/reachable blocks, patch depth/edit bytes, hit/miss/eviction/prefetch, chunks and authentication coverage.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 13.1.5.4. Expose human-readable, JSON and CSV where appropriate
+
+Version output schema and bound report size; no secret payload disclosure.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 13.1.6. Implement validation limits and safe partial diagnostics
 
@@ -1973,6 +2992,25 @@ Avoid full materialization when possible; bound staging and resolve registry/sch
 Size, sequential/random latency, update amplification, memory and provider cost; user can pin profile or encoding.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 13.2.6.1. Expose optimization objectives
+
+Minimum size, read speed, write speed, low memory, low latency, random access, sequential scan and balanced.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 13.2.6.2. Estimate metadata, payload, CPU, IO and mutation amplification
+
+Report assumptions and measured evidence separately; no unsupported target candidates.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 13.2.6.3. Evaluate valid candidate Pareto frontier and honor explicit layout pin
+
+Deterministic tie-break; allow dry run and explain why rejected.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 13.2.7. Verify semantic equivalence before atomic publication
 
@@ -2103,6 +3141,25 @@ Hand-derived or independently produced bytes, expected values/errors/offsets, pr
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 14.2.3.1. Add positive exact byte vectors for every reader layout
+
+Independent provenance, expected logical values and metadata.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 14.2.3.2. Add malformed/truncated vectors for every structural boundary
+
+Expected error category and offset; explicit provider-disabled outcomes.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 14.2.3.3. Add writer exact-byte fixtures independently of writer code
+
+Same-core round trip remains separate evidence.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+
 #### 14.2.4. Provide independent writer byte comparisons and cross-reader interoperability
 
 Separate implementation writer from reader; report versions and provider capabilities.
@@ -2206,6 +3263,25 @@ Preserve license headers and distribution policy; no untracked artifacts.
 Do not bypass gate, invent conformance report or publish without authorization.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+##### 14.4.6.1. Run existing Make and CMake tests before and after change
+
+make all test test-inspect; configure/build; ctest --output-on-failure; record real output.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 14.4.6.2. Run enabled/disabled provider matrices and installed consumer
+
+Do not disable failing job or remove test to obtain a green run.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
+##### 14.4.6.3. Run manifest check, readiness and gate
+
+python3 scripts/release.py check; readiness; gate; null report remains blocked.
+
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+
 
 #### 14.4.7. Review tested commit, spec/corpus pin, ancestry and release-only tree differences
 
