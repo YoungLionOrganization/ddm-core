@@ -4,6 +4,10 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
 
 ## Rules for agents and maintainers
 
+### Token-efficient architecture lookup
+
+Read [the shared architecture preamble](ARCHITECTURE.md#L1-L66) once per task/session, then only the linked requirement line ranges and relevant ancestor requirements, spec and tests. A parent link covers its own text, not every descendant; select leaves rather than loading a large subtree. The numbered headings are stable identifiers; line ranges are generated from the current architecture. After any architecture edit, run `python3 tools/sync_roadmap_refs.py` and commit the updated roadmap with it; `python3 tools/sync_roadmap_refs.py --check` detects stale links. Do not read the historical appendix unless needed. If an anchor is stale, resolve the stable requirement ID and regenerate, never guess. For GitHub API retrieval, request only the indicated start/end lines from the same revision.
+
 Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-OPEN.md); the COLOR design candidate is in [COLOR-DESIGN.md](docs/COLOR-DESIGN.md). Design approval and implementation evidence are separate.
 
 - Stable hierarchical requirement IDs match ARCHITECTURE.md. Add new IDs without renumbering existing ones. A checkbox is a narrow independently checkable deliverable, not a profile completion claim.
@@ -17,825 +21,825 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
 
 ## 1. Governance and delivery gates
 
-- [ ] 1.1 Governance and scope
-  - [x] 1.1.1 Maintain C++20 reference library and portable binary model — baseline evidence: AGENTS.md; DESIGN.md; ddm-spec/DECISIONS.md
-  - [x] 1.1.2 Keep format and library versions distinct — baseline evidence: AGENTS.md; DESIGN.md; ddm-spec/DECISIONS.md
-  - [ ] 1.1.3 Define approved capability matrix by version, profile, layout and read/write direction
-  - [ ] 1.1.4 Keep database/runtime integration contracts separate
-  - [ ] 1.1.5 Record wire decisions in ddm-spec before allocating identifiers
-  - [ ] 1.1.6 Enforce incremental engineering workflow
-  - [ ] 1.1.7 Maintain architecture and roadmap traceability
+- [ ] 1.1 Governance and scope — [Architecture L69–L71](ARCHITECTURE.md#L69-L71)
+  - [x] 1.1.1 Maintain C++20 reference library and portable binary model — baseline evidence: AGENTS.md; DESIGN.md; ddm-spec/DECISIONS.md — [Architecture L73–L77](ARCHITECTURE.md#L73-L77)
+  - [x] 1.1.2 Keep format and library versions distinct — baseline evidence: AGENTS.md; DESIGN.md; ddm-spec/DECISIONS.md — [Architecture L79–L83](ARCHITECTURE.md#L79-L83)
+  - [ ] 1.1.3 Define approved capability matrix by version, profile, layout and read/write direction — [Architecture L85–L89](ARCHITECTURE.md#L85-L89)
+  - [ ] 1.1.4 Keep database/runtime integration contracts separate — [Architecture L91–L95](ARCHITECTURE.md#L91-L95)
+  - [ ] 1.1.5 Record wire decisions in ddm-spec before allocating identifiers — [Architecture L97–L101](ARCHITECTURE.md#L97-L101)
+  - [ ] 1.1.6 Enforce incremental engineering workflow — [Architecture L103–L107](ARCHITECTURE.md#L103-L107)
+  - [ ] 1.1.7 Maintain architecture and roadmap traceability — [Architecture L109–L113](ARCHITECTURE.md#L109-L113)
 
-- [ ] 1.2 Release order and dependency gates
-  - [x] 1.2.1 Keep existing nine profiles as first completion scope — baseline evidence: release/release.json; docs/RELEASING.md; .github/workflows/ci.yml
-  - [ ] 1.2.2 Resolve P0 safety and registry/schema foundation before dependent work
-  - [ ] 1.2.3 Close existing nine profile gaps before claiming the next advanced profiles
-  - [ ] 1.2.4 Require reviewed nine-profile passing evidence for public v0.1.0
-  - [ ] 1.2.5 Gate DB and runtime expansion behind proven core semantics
+- [ ] 1.2 Release order and dependency gates — [Architecture L115–L117](ARCHITECTURE.md#L115-L117)
+  - [x] 1.2.1 Keep existing nine profiles as first completion scope — baseline evidence: release/release.json; docs/RELEASING.md; .github/workflows/ci.yml — [Architecture L119–L123](ARCHITECTURE.md#L119-L123)
+  - [ ] 1.2.2 Resolve P0 safety and registry/schema foundation before dependent work — [Architecture L125–L129](ARCHITECTURE.md#L125-L129)
+  - [ ] 1.2.3 Close existing nine profile gaps before claiming the next advanced profiles — [Architecture L131–L135](ARCHITECTURE.md#L131-L135)
+  - [ ] 1.2.4 Require reviewed nine-profile passing evidence for public v0.1.0 — [Architecture L137–L141](ARCHITECTURE.md#L137-L141)
+  - [ ] 1.2.5 Gate DB and runtime expansion behind proven core semantics — [Architecture L143–L147](ARCHITECTURE.md#L143-L147)
 
 
 ## 2. Binary core and operation context
 
-- [ ] 2.1 Binary primitives, bounds and metadata widths
-  - [x] 2.1.1 Read and write 1–8-byte little-endian metadata — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp
-  - [x] 2.1.2 Check cursor, byte extent and native-width overflow — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp
-  - [x] 2.1.3 Represent arbitrary-width logical magnitude and checked native narrowing — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp
-  - [ ] 2.1.4 Add negotiated metadata widths beyond eight bytes
-  - [ ] 2.1.5 Unify checked read/write, seek and subspan arithmetic
-    - [ ] 2.1.5.1 Checked add/subtract/multiply and ceiling division for host offsets
-    - [ ] 2.1.5.2 Checked magnitude-to-native narrowing
-    - [ ] 2.1.5.3 Unify memory and stream cursor contracts
-  - [ ] 2.1.6 Implement bounded sub-cursors with absolute diagnostic origin
-  - [ ] 2.1.7 Centralize width planning and capacity prediction
-    - [ ] 2.1.7.1 Calculate independent metadata maxima
-    - [ ] 2.1.7.2 Plan recursive framing and size to a fixed point
-    - [ ] 2.1.7.3 Expose reject versus re-encode outcome
-  - [ ] 2.1.8 Test metadata widening at each 255/256, 65535/65536 and larger boundary
+- [ ] 2.1 Binary primitives, bounds and metadata widths — [Architecture L152–L154](ARCHITECTURE.md#L152-L154)
+  - [x] 2.1.1 Read and write 1–8-byte little-endian metadata — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp — [Architecture L156–L160](ARCHITECTURE.md#L156-L160)
+  - [x] 2.1.2 Check cursor, byte extent and native-width overflow — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp — [Architecture L162–L166](ARCHITECTURE.md#L162-L166)
+  - [x] 2.1.3 Represent arbitrary-width logical magnitude and checked native narrowing — baseline evidence: include/ddm/binary.hpp; src/binary.cpp; tests/binary.cpp — [Architecture L168–L172](ARCHITECTURE.md#L168-L172)
+  - [ ] 2.1.4 Add negotiated metadata widths beyond eight bytes — [Architecture L174–L178](ARCHITECTURE.md#L174-L178)
+  - [ ] 2.1.5 Unify checked read/write, seek and subspan arithmetic — [Architecture L180–L184](ARCHITECTURE.md#L180-L184)
+    - [ ] 2.1.5.1 Checked add/subtract/multiply and ceiling division for host offsets — [Architecture L186–L190](ARCHITECTURE.md#L186-L190)
+    - [ ] 2.1.5.2 Checked magnitude-to-native narrowing — [Architecture L192–L196](ARCHITECTURE.md#L192-L196)
+    - [ ] 2.1.5.3 Unify memory and stream cursor contracts — [Architecture L198–L202](ARCHITECTURE.md#L198-L202)
+  - [ ] 2.1.6 Implement bounded sub-cursors with absolute diagnostic origin — [Architecture L205–L209](ARCHITECTURE.md#L205-L209)
+  - [ ] 2.1.7 Centralize width planning and capacity prediction — [Architecture L211–L215](ARCHITECTURE.md#L211-L215)
+    - [ ] 2.1.7.1 Calculate independent metadata maxima — [Architecture L217–L221](ARCHITECTURE.md#L217-L221)
+    - [ ] 2.1.7.2 Plan recursive framing and size to a fixed point — [Architecture L223–L227](ARCHITECTURE.md#L223-L227)
+    - [ ] 2.1.7.3 Expose reject versus re-encode outcome — [Architecture L229–L233](ARCHITECTURE.md#L229-L233)
+  - [ ] 2.1.8 Test metadata widening at each 255/256, 65535/65536 and larger boundary — [Architecture L236–L240](ARCHITECTURE.md#L236-L240)
 
-- [ ] 2.2 Universal bootstrap and feature negotiation
-  - [x] 2.2.1 Recognize 16-byte 1.0/1.1 bootstrap and magic 44 44 4D 00 — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp
-  - [x] 2.2.2 Decode independent width bytes and bounded header registry — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp
-  - [x] 2.2.3 Preserve 1.1 optional envelopes in field-root rebuilds — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp
-  - [ ] 2.2.4 Support safe feature-envelope preservation in every eligible writer and conversion
-  - [ ] 2.2.5 Design negotiated extended header size, profile/version identifiers and directory discovery
-  - [ ] 2.2.6 Define required versus optional capabilities at every scope
-  - [ ] 2.2.7 Implement shared header builder and parser across profile dispatch
-  - [ ] 2.2.8 Add independent version-skew, unknown-bit and header-limit vectors
+- [ ] 2.2 Universal bootstrap and feature negotiation — [Architecture L242–L244](ARCHITECTURE.md#L242-L244)
+  - [x] 2.2.1 Recognize 16-byte 1.0/1.1 bootstrap and magic 44 44 4D 00 — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp — [Architecture L246–L250](ARCHITECTURE.md#L246-L250)
+  - [x] 2.2.2 Decode independent width bytes and bounded header registry — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp — [Architecture L252–L256](ARCHITECTURE.md#L252-L256)
+  - [x] 2.2.3 Preserve 1.1 optional envelopes in field-root rebuilds — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp — [Architecture L258–L262](ARCHITECTURE.md#L258-L262)
+  - [ ] 2.2.4 Support safe feature-envelope preservation in every eligible writer and conversion — [Architecture L264–L268](ARCHITECTURE.md#L264-L268)
+  - [ ] 2.2.5 Design negotiated extended header size, profile/version identifiers and directory discovery — [Architecture L270–L274](ARCHITECTURE.md#L270-L274)
+  - [ ] 2.2.6 Define required versus optional capabilities at every scope — [Architecture L276–L280](ARCHITECTURE.md#L276-L280)
+  - [ ] 2.2.7 Implement shared header builder and parser across profile dispatch — [Architecture L282–L286](ARCHITECTURE.md#L282-L286)
+  - [ ] 2.2.8 Add independent version-skew, unknown-bit and header-limit vectors — [Architecture L288–L292](ARCHITECTURE.md#L288-L292)
 
-- [ ] 2.3 Operation context, resource management and errors
-  - [x] 2.3.1 Charge reader metadata, indexes and buffers to cumulative allocation budget — baseline evidence: include/ddm/document.hpp; src/document.cpp; src/stream_io.hpp
-  - [x] 2.3.2 Expose bounded reader limits and typed diagnostics — baseline evidence: include/ddm/document.hpp; src/document.cpp; src/stream_io.hpp
-  - [ ] 2.3.3 Define one explicit operation context propagated through every child, provider and transform
-    - [ ] 2.3.3.1 Account aggregate input, logical output and decoded node count
-    - [ ] 2.3.3.2 Account allocated, materialized and retained bytes
-      - [ ] 2.3.3.2.1 Charge metadata/container allocations
-      - [ ] 2.3.3.2.2 Charge transform and canonical intermediates
-      - [ ] 2.3.3.2.3 Charge retained cache/view ownership
-    - [ ] 2.3.3.3 Account arithmetic, canonicalization and reference work
-    - [ ] 2.3.3.4 Account decompression and temporary disk storage
-    - [ ] 2.3.3.5 Integrate shared budget with writer, migration, optimizer and conversion
-  - [ ] 2.3.4 Add cancellation and deadline checkpoints without corrupting state
-  - [ ] 2.3.5 Translate allocation/IO/provider failure at public boundaries
-  - [ ] 2.3.6 Guarantee deterministic diagnostic paths
-  - [ ] 2.3.7 Test budget exhaustion across nested valid values and all transform stages
+- [ ] 2.3 Operation context, resource management and errors — [Architecture L294–L296](ARCHITECTURE.md#L294-L296)
+  - [x] 2.3.1 Charge reader metadata, indexes and buffers to cumulative allocation budget — baseline evidence: include/ddm/document.hpp; src/document.cpp; src/stream_io.hpp — [Architecture L298–L302](ARCHITECTURE.md#L298-L302)
+  - [x] 2.3.2 Expose bounded reader limits and typed diagnostics — baseline evidence: include/ddm/document.hpp; src/document.cpp; src/stream_io.hpp — [Architecture L304–L308](ARCHITECTURE.md#L304-L308)
+  - [ ] 2.3.3 Define one explicit operation context propagated through every child, provider and transform — [Architecture L310–L314](ARCHITECTURE.md#L310-L314)
+    - [ ] 2.3.3.1 Account aggregate input, logical output and decoded node count — [Architecture L316–L320](ARCHITECTURE.md#L316-L320)
+    - [ ] 2.3.3.2 Account allocated, materialized and retained bytes — [Architecture L322–L326](ARCHITECTURE.md#L322-L326)
+      - [ ] 2.3.3.2.1 Charge metadata/container allocations — [Architecture L328–L330](ARCHITECTURE.md#L328-L330)
+      - [ ] 2.3.3.2.2 Charge transform and canonical intermediates — [Architecture L332–L334](ARCHITECTURE.md#L332-L334)
+      - [ ] 2.3.3.2.3 Charge retained cache/view ownership — [Architecture L336–L338](ARCHITECTURE.md#L336-L338)
+    - [ ] 2.3.3.3 Account arithmetic, canonicalization and reference work — [Architecture L340–L344](ARCHITECTURE.md#L340-L344)
+    - [ ] 2.3.3.4 Account decompression and temporary disk storage — [Architecture L346–L350](ARCHITECTURE.md#L346-L350)
+    - [ ] 2.3.3.5 Integrate shared budget with writer, migration, optimizer and conversion — [Architecture L352–L356](ARCHITECTURE.md#L352-L356)
+  - [ ] 2.3.4 Add cancellation and deadline checkpoints without corrupting state — [Architecture L359–L363](ARCHITECTURE.md#L359-L363)
+  - [ ] 2.3.5 Translate allocation/IO/provider failure at public boundaries — [Architecture L365–L369](ARCHITECTURE.md#L365-L369)
+  - [ ] 2.3.6 Guarantee deterministic diagnostic paths — [Architecture L371–L375](ARCHITECTURE.md#L371-L375)
+  - [ ] 2.3.7 Test budget exhaustion across nested valid values and all transform stages — [Architecture L377–L381](ARCHITECTURE.md#L377-L381)
 
 
 ## 3. Logical type system
 
-- [ ] 3.1 Logical types and exact numeric semantics
-  - [x] 3.1.1 Keep exactly one INT and one UINT logical Type ID — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
-  - [x] 3.1.2 Decode arbitrary-width INT two's complement and UINT magnitude — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
-  - [x] 3.1.3 Provide bounded arbitrary-precision integer arithmetic — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
-  - [x] 3.1.4 Provide exact decimal arithmetic and typed numeric comparison — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
-  - [x] 3.1.5 Validate UTF-8 byte lengths and embedded zero — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
-  - [x] 3.1.6 Preserve NULL, MISSING, empty values, zero and false — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp
-  - [ ] 3.1.7 Complete FLOAT precision and arithmetic policies
-    - [ ] 3.1.7.1 Expose FLOAT binary32/binary64 value API
-    - [ ] 3.1.7.2 Implement arithmetic and checked precision conversion
-    - [ ] 3.1.7.3 Define FLOAT equality, ordering and hashing
-    - [ ] 3.1.7.4 Review alternate/arbitrary precision encodings
-  - [ ] 3.1.8 Complete temporal and extended scalar contracts
-  - [ ] 3.1.9 Define checked casts and operation-specific coercion
-  - [ ] 3.1.10 Complete type support matrix by context and wire version
+- [ ] 3.1 Logical types and exact numeric semantics — [Architecture L386–L388](ARCHITECTURE.md#L386-L388)
+  - [x] 3.1.1 Keep exactly one INT and one UINT logical Type ID — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp — [Architecture L390–L394](ARCHITECTURE.md#L390-L394)
+  - [x] 3.1.2 Decode arbitrary-width INT two's complement and UINT magnitude — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp — [Architecture L396–L400](ARCHITECTURE.md#L396-L400)
+  - [x] 3.1.3 Provide bounded arbitrary-precision integer arithmetic — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp — [Architecture L402–L406](ARCHITECTURE.md#L402-L406)
+  - [x] 3.1.4 Provide exact decimal arithmetic and typed numeric comparison — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp — [Architecture L408–L412](ARCHITECTURE.md#L408-L412)
+  - [x] 3.1.5 Validate UTF-8 byte lengths and embedded zero — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp — [Architecture L414–L418](ARCHITECTURE.md#L414-L418)
+  - [x] 3.1.6 Preserve NULL, MISSING, empty values, zero and false — baseline evidence: include/ddm/integer.hpp; decimal.hpp; numeric.hpp; tests/integer.cpp; tests/decimal.cpp; tests/numeric.cpp — [Architecture L420–L424](ARCHITECTURE.md#L420-L424)
+  - [ ] 3.1.7 Complete FLOAT precision and arithmetic policies — [Architecture L426–L430](ARCHITECTURE.md#L426-L430)
+    - [ ] 3.1.7.1 Expose FLOAT binary32/binary64 value API — [Architecture L432–L436](ARCHITECTURE.md#L432-L436)
+    - [ ] 3.1.7.2 Implement arithmetic and checked precision conversion — [Architecture L438–L442](ARCHITECTURE.md#L438-L442)
+    - [ ] 3.1.7.3 Define FLOAT equality, ordering and hashing — [Architecture L444–L448](ARCHITECTURE.md#L444-L448)
+    - [ ] 3.1.7.4 Review alternate/arbitrary precision encodings — [Architecture L450–L454](ARCHITECTURE.md#L450-L454)
+  - [ ] 3.1.8 Complete temporal and extended scalar contracts — [Architecture L457–L461](ARCHITECTURE.md#L457-L461)
+  - [ ] 3.1.9 Define checked casts and operation-specific coercion — [Architecture L463–L467](ARCHITECTURE.md#L463-L467)
+  - [ ] 3.1.10 Complete type support matrix by context and wire version — [Architecture L469–L473](ARCHITECTURE.md#L469-L473)
 
-- [ ] 3.2 Composite types, canonicalization and semantic identity
-  - [x] 3.2.1 Read and validate nested RECORD/LIST/TUPLE/MAP/SET and typed payloads — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp
-  - [x] 3.2.2 Canonicalize built-in scalar and compound values with context — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp
-  - [x] 3.2.3 Use namespaced scalar custom canonical identity — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp
-  - [ ] 3.2.4 Specify stable canonical compound identity across registry contexts
-    - [ ] 3.2.4.1 Distinguish physical, canonical, typed logical and numeric equality
-    - [ ] 3.2.4.2 Resolve cross-document field identity via schema/registry context
-    - [ ] 3.2.4.3 Define reference identity and canonical form
-  - [ ] 3.2.5 Define duplicate policy and equality for all key-capable types
-    - [ ] 3.2.5.1 Review TUPLE and RECORD as composite MAP keys
-    - [ ] 3.2.5.2 Review LIST, MAP and custom composite keys
-    - [ ] 3.2.5.3 Support composite SET uniqueness
-  - [ ] 3.2.6 Support lazy borrowed composite traversal and streaming canonical hashes
-  - [ ] 3.2.7 Implement recursive lossless width re-encoding for every supported context
-  - [ ] 3.2.8 Add independent canonical fixtures for scalar, composite, custom and reference cases
-
-
-- [ ] 3.3 COLOR (candidate 0x0A) — format-aware fixed-size values (design pending)
-  - [ ] 3.3.1 Allocate one logical COLOR type and separate format namespace
-    - [ ] 3.3.1.1 Review Type ID allocation in ddm-spec
-    - [ ] 3.3.1.2 Define ColorFormatId registry and descriptor lifecycle
-    - [ ] 3.3.1.3 Add COLOR capability dispatch for approved version
-  - [ ] 3.3.2 Define COLOR semantics within the existing wire layout and fixed-extent rules
-    - [ ] 3.3.2.1 Reuse existing per-value LEN slot as COLOR Format ID without new field
-    - [ ] 3.3.2.2 Preserve LENGTH_WIDTH and define unknown-format negotiation policy
-    - [ ] 3.3.2.3 Define fixed channel order, byte order and padding rules
-    - [ ] 3.3.2.4 Implement reader and writer with exact byte-boundary checks
-    - [ ] 3.3.2.5 Resolve nested, dynamic, schema and existing fixed-layout contexts without adding per-value fields
-    - [ ] 3.3.2.6 Centralize type-aware extent resolution for parsing and skipping
-    - [ ] 3.3.2.7 Test unchanged slot width and unsupported-reader rejection
-  - [ ] 3.3.3 Define COLOR format and color-space semantics
-    - [ ] 3.3.3.1 Specify integer gray, RGB332/565/555, RGB/BGR and alpha-packed formats
-    - [ ] 3.3.3.2 Specify CMYK, HSV/HSL and high-precision formats
-    - [ ] 3.3.3.3 Define shared color-space/profile identity and alpha mode
-    - [ ] 3.3.3.4 Define raw bytes, channel and packed unsigned accessor semantics
-    - [ ] 3.3.3.5 Review custom formats, palette references and HDR extensions
-  - [ ] 3.3.4 Implement packed homogeneous COLOR arrays and zero-copy access
-    - [ ] 3.3.4.1 Implement immutable ColorFormatDescriptor and borrowed ColorView
-    - [ ] 3.3.4.2 Implement owning fixed-format ColorArray and retained ColorArrayView
-    - [ ] 3.3.4.3 Implement zero-copy/mapped and lazy fixed-format access
-    - [ ] 3.3.4.4 Implement SoA channel buffers and bulk iteration
-    - [ ] 3.3.4.5 Implement staged mutation, slicing and bounded growth
-  - [ ] 3.3.5 Implement adaptive mixed-format storage and exact palettes
-    - [ ] 3.3.5.1 Implement local format/context dictionary and bit-packed tag plane
-    - [ ] 3.3.5.2 Implement RAM-only blocked packed arena with bounded O(1)-in-N lookup
-    - [ ] 3.3.5.3 Evaluate optional dense pools and rank-based indexing against packed arena
-    - [ ] 3.3.5.4 Implement homogeneous format runs and adaptive blocks
-    - [ ] 3.3.5.5 Implement exact palette/dictionary and constant/RLE encodings
-    - [ ] 3.3.5.6 Integrate memory/storage cost planner and bounded fallback
-    - [ ] 3.3.5.7 Implement same-width mixed-format direct indexing
-    - [ ] 3.3.5.8 Implement general mixed-width block and microblock checkpoint lookup
-    - [ ] 3.3.5.9 Implement arbitrary format cardinality and local dictionary selection
-    - [ ] 3.3.5.10 Evaluate weighted width rank, compact local offsets and vectorized prefix sums
-    - [ ] 3.3.5.11 Implement bounded block-level mutation and compact arena lifecycle
-    - [ ] 3.3.5.12 Verify all memory transforms preserve exact original bytes and descriptor identity
-  - [ ] 3.3.6 Provide explicit loss-aware conversion and typed equality
-    - [ ] 3.3.6.1 Implement safe integer channel extraction, packing and exact expansion
-    - [ ] 3.3.6.2 Implement explicit rounding and gamut/alpha policy
-    - [ ] 3.3.6.3 Implement color-space transforms and optional ICC provider interface
-    - [ ] 3.3.6.4 Define and implement typed canonical equality/hash and comparison
-    - [ ] 3.3.6.5 Expose typed constructors, conversion reports and optional application adapters
-  - [ ] 3.3.7 Validate COLOR independently and measure memory/performance
-    - [ ] 3.3.7.1 Create independent exact wire fixtures for all approved formats
-    - [ ] 3.3.7.2 Verify existing and new reader/writer compatibility
-    - [ ] 3.3.7.3 Test malformed packed, mixed, palette and nullable collections
-    - [ ] 3.3.7.4 Test lifecycle, concurrent reads and mutation failures
-    - [ ] 3.3.7.5 Benchmark 1M/10M/100M colors under representative distributions
-    - [ ] 3.3.7.6 Record reviewed conformance and update supported capability matrix
-    - [ ] 3.3.7.7 Benchmark millions per format and arbitrary mixed format cardinality
-    - [ ] 3.3.7.8 Test ordinary API and wire serialization independent of memory mode
+- [ ] 3.2 Composite types, canonicalization and semantic identity — [Architecture L475–L477](ARCHITECTURE.md#L475-L477)
+  - [x] 3.2.1 Read and validate nested RECORD/LIST/TUPLE/MAP/SET and typed payloads — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp — [Architecture L479–L483](ARCHITECTURE.md#L479-L483)
+  - [x] 3.2.2 Canonicalize built-in scalar and compound values with context — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp — [Architecture L485–L489](ARCHITECTURE.md#L485-L489)
+  - [x] 3.2.3 Use namespaced scalar custom canonical identity — baseline evidence: src/document.cpp; src/reencode.hpp; include/ddm/numeric.hpp; tests/document.cpp — [Architecture L491–L495](ARCHITECTURE.md#L491-L495)
+  - [ ] 3.2.4 Specify stable canonical compound identity across registry contexts — [Architecture L497–L501](ARCHITECTURE.md#L497-L501)
+    - [ ] 3.2.4.1 Distinguish physical, canonical, typed logical and numeric equality — [Architecture L503–L507](ARCHITECTURE.md#L503-L507)
+    - [ ] 3.2.4.2 Resolve cross-document field identity via schema/registry context — [Architecture L509–L513](ARCHITECTURE.md#L509-L513)
+    - [ ] 3.2.4.3 Define reference identity and canonical form — [Architecture L515–L519](ARCHITECTURE.md#L515-L519)
+  - [ ] 3.2.5 Define duplicate policy and equality for all key-capable types — [Architecture L522–L526](ARCHITECTURE.md#L522-L526)
+    - [ ] 3.2.5.1 Review TUPLE and RECORD as composite MAP keys — [Architecture L528–L532](ARCHITECTURE.md#L528-L532)
+    - [ ] 3.2.5.2 Review LIST, MAP and custom composite keys — [Architecture L534–L538](ARCHITECTURE.md#L534-L538)
+    - [ ] 3.2.5.3 Support composite SET uniqueness — [Architecture L540–L544](ARCHITECTURE.md#L540-L544)
+  - [ ] 3.2.6 Support lazy borrowed composite traversal and streaming canonical hashes — [Architecture L547–L551](ARCHITECTURE.md#L547-L551)
+  - [ ] 3.2.7 Implement recursive lossless width re-encoding for every supported context — [Architecture L553–L557](ARCHITECTURE.md#L553-L557)
+  - [ ] 3.2.8 Add independent canonical fixtures for scalar, composite, custom and reference cases — [Architecture L559–L563](ARCHITECTURE.md#L559-L563)
 
 
-  - [ ] 3.3.8 Transparent generic value access and RAM-only optimization
-    - [ ] 3.3.8.1 Integrate COLOR descriptor and exact byte view with generic FieldValue/value access
-    - [ ] 3.3.8.2 Integrate common field lookup and indexed collection access
-    - [ ] 3.3.8.3 Keep RAM metadata private and preserve selected existing wire profile
-    - [ ] 3.3.8.4 Provide ownership-safe lazy views and no allocation per stored color
-    - [ ] 3.3.8.5 Integrate transparent lossless memory planner and generic operations
+- [ ] 3.3 COLOR (candidate 0x0A) — format-aware fixed-size values (design pending) — [Architecture L566–L568](ARCHITECTURE.md#L566-L568)
+  - [ ] 3.3.1 Allocate one logical COLOR type and separate format namespace — [Architecture L570–L572](ARCHITECTURE.md#L570-L572)
+    - [ ] 3.3.1.1 Review Type ID allocation in ddm-spec — [Architecture L574–L576](ARCHITECTURE.md#L574-L576)
+    - [ ] 3.3.1.2 Define ColorFormatId registry and descriptor lifecycle — [Architecture L578–L580](ARCHITECTURE.md#L578-L580)
+    - [ ] 3.3.1.3 Add COLOR capability dispatch for approved version — [Architecture L582–L584](ARCHITECTURE.md#L582-L584)
+  - [ ] 3.3.2 Define COLOR semantics within the existing wire layout and fixed-extent rules — [Architecture L586–L588](ARCHITECTURE.md#L586-L588)
+    - [ ] 3.3.2.1 Reuse existing per-value LEN slot as COLOR Format ID without new field — [Architecture L590–L592](ARCHITECTURE.md#L590-L592)
+    - [ ] 3.3.2.2 Preserve LENGTH_WIDTH and define unknown-format negotiation policy — [Architecture L594–L596](ARCHITECTURE.md#L594-L596)
+    - [ ] 3.3.2.3 Define fixed channel order, byte order and padding rules — [Architecture L598–L600](ARCHITECTURE.md#L598-L600)
+    - [ ] 3.3.2.4 Implement reader and writer with exact byte-boundary checks — [Architecture L602–L604](ARCHITECTURE.md#L602-L604)
+    - [ ] 3.3.2.5 Resolve nested, dynamic, schema and existing fixed-layout contexts without adding per-value fields — [Architecture L606–L608](ARCHITECTURE.md#L606-L608)
+    - [ ] 3.3.2.6 Centralize type-aware extent resolution for parsing and skipping — [Architecture L610–L612](ARCHITECTURE.md#L610-L612)
+    - [ ] 3.3.2.7 Test unchanged slot width and unsupported-reader rejection — [Architecture L615–L617](ARCHITECTURE.md#L615-L617)
+  - [ ] 3.3.3 Define COLOR format and color-space semantics — [Architecture L620–L622](ARCHITECTURE.md#L620-L622)
+    - [ ] 3.3.3.1 Specify integer gray, RGB332/565/555, RGB/BGR and alpha-packed formats — [Architecture L624–L626](ARCHITECTURE.md#L624-L626)
+    - [ ] 3.3.3.2 Specify CMYK, HSV/HSL and high-precision formats — [Architecture L628–L630](ARCHITECTURE.md#L628-L630)
+    - [ ] 3.3.3.3 Define shared color-space/profile identity and alpha mode — [Architecture L632–L634](ARCHITECTURE.md#L632-L634)
+    - [ ] 3.3.3.4 Define raw bytes, channel and packed unsigned accessor semantics — [Architecture L636–L638](ARCHITECTURE.md#L636-L638)
+    - [ ] 3.3.3.5 Review custom formats, palette references and HDR extensions — [Architecture L640–L642](ARCHITECTURE.md#L640-L642)
+  - [ ] 3.3.4 Implement packed homogeneous COLOR arrays and zero-copy access — [Architecture L644–L646](ARCHITECTURE.md#L644-L646)
+    - [ ] 3.3.4.1 Implement immutable ColorFormatDescriptor and borrowed ColorView — [Architecture L648–L650](ARCHITECTURE.md#L648-L650)
+    - [ ] 3.3.4.2 Implement owning fixed-format ColorArray and retained ColorArrayView — [Architecture L652–L654](ARCHITECTURE.md#L652-L654)
+    - [ ] 3.3.4.3 Implement zero-copy/mapped and lazy fixed-format access — [Architecture L656–L658](ARCHITECTURE.md#L656-L658)
+    - [ ] 3.3.4.4 Implement SoA channel buffers and bulk iteration — [Architecture L660–L662](ARCHITECTURE.md#L660-L662)
+    - [ ] 3.3.4.5 Implement staged mutation, slicing and bounded growth — [Architecture L664–L666](ARCHITECTURE.md#L664-L666)
+  - [ ] 3.3.5 Implement adaptive mixed-format storage and exact palettes — [Architecture L668–L670](ARCHITECTURE.md#L668-L670)
+    - [ ] 3.3.5.1 Implement local format/context dictionary and bit-packed tag plane — [Architecture L672–L674](ARCHITECTURE.md#L672-L674)
+    - [ ] 3.3.5.2 Implement RAM-only blocked packed arena with bounded O(1)-in-N lookup — [Architecture L676–L678](ARCHITECTURE.md#L676-L678)
+    - [ ] 3.3.5.3 Evaluate optional dense pools and rank-based indexing against packed arena — [Architecture L680–L682](ARCHITECTURE.md#L680-L682)
+    - [ ] 3.3.5.4 Implement homogeneous format runs and adaptive blocks — [Architecture L684–L686](ARCHITECTURE.md#L684-L686)
+    - [ ] 3.3.5.5 Implement exact palette/dictionary and constant/RLE encodings — [Architecture L688–L690](ARCHITECTURE.md#L688-L690)
+    - [ ] 3.3.5.6 Integrate memory/storage cost planner and bounded fallback — [Architecture L692–L694](ARCHITECTURE.md#L692-L694)
+    - [ ] 3.3.5.7 Implement same-width mixed-format direct indexing — [Architecture L696–L698](ARCHITECTURE.md#L696-L698)
+    - [ ] 3.3.5.8 Implement general mixed-width block and microblock checkpoint lookup — [Architecture L701–L703](ARCHITECTURE.md#L701-L703)
+    - [ ] 3.3.5.9 Implement arbitrary format cardinality and local dictionary selection — [Architecture L706–L708](ARCHITECTURE.md#L706-L708)
+    - [ ] 3.3.5.10 Evaluate weighted width rank, compact local offsets and vectorized prefix sums — [Architecture L711–L713](ARCHITECTURE.md#L711-L713)
+    - [ ] 3.3.5.11 Implement bounded block-level mutation and compact arena lifecycle — [Architecture L716–L718](ARCHITECTURE.md#L716-L718)
+    - [ ] 3.3.5.12 Verify all memory transforms preserve exact original bytes and descriptor identity — [Architecture L721–L723](ARCHITECTURE.md#L721-L723)
+  - [ ] 3.3.6 Provide explicit loss-aware conversion and typed equality — [Architecture L726–L728](ARCHITECTURE.md#L726-L728)
+    - [ ] 3.3.6.1 Implement safe integer channel extraction, packing and exact expansion — [Architecture L730–L732](ARCHITECTURE.md#L730-L732)
+    - [ ] 3.3.6.2 Implement explicit rounding and gamut/alpha policy — [Architecture L734–L736](ARCHITECTURE.md#L734-L736)
+    - [ ] 3.3.6.3 Implement color-space transforms and optional ICC provider interface — [Architecture L738–L740](ARCHITECTURE.md#L738-L740)
+    - [ ] 3.3.6.4 Define and implement typed canonical equality/hash and comparison — [Architecture L742–L744](ARCHITECTURE.md#L742-L744)
+    - [ ] 3.3.6.5 Expose typed constructors, conversion reports and optional application adapters — [Architecture L746–L748](ARCHITECTURE.md#L746-L748)
+  - [ ] 3.3.7 Validate COLOR independently and measure memory/performance — [Architecture L750–L752](ARCHITECTURE.md#L750-L752)
+    - [ ] 3.3.7.1 Create independent exact wire fixtures for all approved formats — [Architecture L754–L756](ARCHITECTURE.md#L754-L756)
+    - [ ] 3.3.7.2 Verify existing and new reader/writer compatibility — [Architecture L758–L760](ARCHITECTURE.md#L758-L760)
+    - [ ] 3.3.7.3 Test malformed packed, mixed, palette and nullable collections — [Architecture L762–L764](ARCHITECTURE.md#L762-L764)
+    - [ ] 3.3.7.4 Test lifecycle, concurrent reads and mutation failures — [Architecture L766–L768](ARCHITECTURE.md#L766-L768)
+    - [ ] 3.3.7.5 Benchmark 1M/10M/100M colors under representative distributions — [Architecture L770–L772](ARCHITECTURE.md#L770-L772)
+    - [ ] 3.3.7.6 Record reviewed conformance and update supported capability matrix — [Architecture L774–L776](ARCHITECTURE.md#L774-L776)
+    - [ ] 3.3.7.7 Benchmark millions per format and arbitrary mixed format cardinality — [Architecture L779–L781](ARCHITECTURE.md#L779-L781)
+    - [ ] 3.3.7.8 Test ordinary API and wire serialization independent of memory mode — [Architecture L784–L786](ARCHITECTURE.md#L784-L786)
 
-  - [ ] 3.3.9 Expand COLOR format registry and bit-exact semantic contracts
-    - [ ] 3.3.9.1 Review gray-alpha, channel permutations and packed/high-precision formats
-    - [ ] 3.3.9.2 Review print, perceptual, cylindrical, tristimulus and video formats
-    - [ ] 3.3.9.3 Define one immutable descriptor table and generated dispatch metadata
-    - [ ] 3.3.9.4 Verify context representation through approved existing metadata
-    - [ ] 3.3.9.5 Separate structural, descriptor-semantic and application validation
-    - [ ] 3.3.9.6 Implement exact identity and explicit typed channel access contract
-  - [ ] 3.3.10 Implement private adaptive memory planner and optimized block access
-    - [ ] 3.3.10.1 Implement homogeneous blocks and shared fixed-width descriptor fast paths
-    - [ ] 3.3.10.2 Implement dominant-descriptor exceptions and bounded rank access
-    - [ ] 3.3.10.3 Evaluate global/local tag dictionaries and width-class rank indexes
-    - [ ] 3.3.10.4 Evaluate compact direct-offset and bounded prefix/LUT acceleration
-    - [ ] 3.3.10.5 Implement memory accounting and deterministic planner policy
-    - [ ] 3.3.10.6 Implement exact palette/constant/run access policy and bounded cache
-    - [ ] 3.3.10.7 Measure block/microblock and storage-mode crossover points
-  - [ ] 3.3.11 Integrate transparent loading, lifecycle and reproducible performance gates
-    - [ ] 3.3.11.1 Implement streamed bounded block builder and zero-copy eligibility
-    - [ ] 3.3.11.2 Integrate ordinary field/element API, visitor and serializer across all RAM modes
-    - [ ] 3.3.11.3 Implement bounded copy-on-write mutation and compaction
-    - [ ] 3.3.11.4 Test exact selector/extent dispatch across parser, skip, writer and reencoder
-    - [ ] 3.3.11.5 Fuzz exact identity, mixed format indexes, budget and ownership boundaries
-    - [ ] 3.3.11.6 Record reproducible memory and latency benchmarks through public API
 
-- [ ] 3.4 UUID (candidate 0x0B) — fixed-width identity
-  - [ ] 3.4.1 Approve UUID logical identity and interoperable wire contract
-    - [ ] 3.4.1.1 Review candidate Type ID and feature/version activation
-    - [ ] 3.4.1.2 Define exact 16-byte scalar and context dispatch
-    - [ ] 3.4.1.3 Define RFC octet order and explicit GUID adapter
-    - [ ] 3.4.1.4 Define variant/version, Nil/Max and unknown layout policy
-  - [ ] 3.4.2 Implement generic UUID API and exact identity operations
-    - [ ] 3.4.2.1 Implement UuidView and fixed owning UUID value
-    - [ ] 3.4.2.2 Implement strict canonical text and explicit representation adapters
-    - [ ] 3.4.2.3 Implement exact equality, lexicographic ordering and hashing
-    - [ ] 3.4.2.4 Integrate UUID schema, registry identity, index and delta adapters
-    - [ ] 3.4.2.5 Implement checked version-specific inspection
-  - [ ] 3.4.3 Implement optional safe UUID generation
-    - [ ] 3.4.3.1 Implement v4 generation with secure entropy provider
-    - [ ] 3.4.3.2 Implement v7 generation with clock and monotonicity policy
-    - [ ] 3.4.3.3 Review interoperable legacy and name-based generation
-    - [ ] 3.4.3.4 Test injectable clock/entropy, concurrent generation and failure
-  - [ ] 3.4.4 Implement lossless packed UUID memory independent of wire
-    - [ ] 3.4.4.1 Implement fixed-stride UUID array and retained/mapped view
-    - [ ] 3.4.4.2 Implement optional exact dictionary, constant and run modes
-    - [ ] 3.4.4.3 Evaluate common-prefix and constant-bit block elision
-    - [ ] 3.4.4.4 Implement bounded mutation and planner integration
-  - [ ] 3.4.5 Verify UUID conformance and performance
-    - [ ] 3.4.5.1 Publish independent RFC sample and malformed wire fixtures
-    - [ ] 3.4.5.2 Test text/GUID, identity/hash and generic serialization integration
-    - [ ] 3.4.5.3 Fuzz packed modes, views, budget and mutation
-    - [ ] 3.4.5.4 Benchmark 1M/10M/100M mixed UUIDs through public API
+  - [ ] 3.3.8 Transparent generic value access and RAM-only optimization — [Architecture L789–L791](ARCHITECTURE.md#L789-L791)
+    - [ ] 3.3.8.1 Integrate COLOR descriptor and exact byte view with generic FieldValue/value access — [Architecture L793–L795](ARCHITECTURE.md#L793-L795)
+    - [ ] 3.3.8.2 Integrate common field lookup and indexed collection access — [Architecture L797–L799](ARCHITECTURE.md#L797-L799)
+    - [ ] 3.3.8.3 Keep RAM metadata private and preserve selected existing wire profile — [Architecture L801–L803](ARCHITECTURE.md#L801-L803)
+    - [ ] 3.3.8.4 Provide ownership-safe lazy views and no allocation per stored color — [Architecture L805–L807](ARCHITECTURE.md#L805-L807)
+    - [ ] 3.3.8.5 Integrate transparent lossless memory planner and generic operations — [Architecture L809–L811](ARCHITECTURE.md#L809-L811)
 
-- [ ] 3.5 GRADIENT (candidate 0x0C) — exact ordered color ramps
-  - [ ] 3.5.1 Approve one GRADIENT logical type and unchanged wire framing
-    - [ ] 3.5.1.1 Review candidate Type ID and feature/version negotiation
-    - [ ] 3.5.1.2 Review exact versioned eight-item GRADIENT tuple-body grammar
-    - [ ] 3.5.1.3 Define nested COLOR and numeric extent resolution
-    - [ ] 3.5.1.4 Review existing dynamic, fixed/variable schema, packed and offset contexts
-    - [ ] 3.5.1.5 Integrate writer, reader, skip, validation and recursive width migration
-  - [ ] 3.5.2 Define gradient geometry, modes and exact ordered stops
-    - [ ] 3.5.2.1 Define RAMP, LINEAR, RADIAL and CONIC candidate geometry
-    - [ ] 3.5.2.2 Define PAD, REPEAT and REFLECT domain semantics
-    - [ ] 3.5.2.3 Define exact position and hard-edge semantics
-    - [ ] 3.5.2.4 Define explicit interpolation and midpoint hints
-    - [ ] 3.5.2.5 Review further geometry/curve revisions without inventing logical types
-  - [ ] 3.5.3 Provide explicit gradient evaluation and generic value API
-    - [ ] 3.5.3.1 Implement GradientView and generic stop/ramp/geometry access
-    - [ ] 3.5.3.2 Implement ordered interval lookup and analytical ramp sampling
-    - [ ] 3.5.3.3 Implement color-space, hue and alpha interpolation via COLOR engine
-    - [ ] 3.5.3.4 Implement spatial sampling with explicit transform/context
-    - [ ] 3.5.3.5 Define typed equality/hash and canonical identity boundary
-    - [ ] 3.5.3.6 Provide optional Qt/CSS/GPU adapters and diagnostics
-  - [ ] 3.5.4 Implement compact gradient and shared ramp memory engine
-    - [ ] 3.5.4.1 Implement fixed-stop-count direct indexing and variable stop range directory
-    - [ ] 3.5.4.2 Integrate shared COLOR arena across mixed gradient stops
-    - [ ] 3.5.4.3 Integrate exact typed packed position and geometry arenas
-    - [ ] 3.5.4.4 Implement exact ramp, full-gradient and position-pattern interning
-    - [ ] 3.5.4.5 Implement compact mode/descriptor dictionaries and adaptive planner
-    - [ ] 3.5.4.6 Implement bounded lazy/mapped access and derived sample cache
-    - [ ] 3.5.4.7 Implement block-level mutation and snapshot-safe copy-on-write
-  - [ ] 3.5.5 Verify independent gradient wire and evaluation conformance
-    - [ ] 3.5.5.1 Publish independent positive and malformed wire vectors
-    - [ ] 3.5.5.2 Test evaluation endpoints, hard stops, spread, hints and geometry
-    - [ ] 3.5.5.3 Fuzz exact packed arenas, ranges, palettes, hints and lifetime
-    - [ ] 3.5.5.4 Test generic API, reencoder, canonicalization and save/reopen
-    - [ ] 3.5.5.5 Benchmark 1M/10M gradients and millions of mixed stops
+  - [ ] 3.3.9 Expand COLOR format registry and bit-exact semantic contracts — [Architecture L813–L815](ARCHITECTURE.md#L813-L815)
+    - [ ] 3.3.9.1 Review gray-alpha, channel permutations and packed/high-precision formats — [Architecture L817–L819](ARCHITECTURE.md#L817-L819)
+    - [ ] 3.3.9.2 Review print, perceptual, cylindrical, tristimulus and video formats — [Architecture L821–L823](ARCHITECTURE.md#L821-L823)
+    - [ ] 3.3.9.3 Define one immutable descriptor table and generated dispatch metadata — [Architecture L825–L827](ARCHITECTURE.md#L825-L827)
+    - [ ] 3.3.9.4 Verify context representation through approved existing metadata — [Architecture L829–L831](ARCHITECTURE.md#L829-L831)
+    - [ ] 3.3.9.5 Separate structural, descriptor-semantic and application validation — [Architecture L833–L835](ARCHITECTURE.md#L833-L835)
+    - [ ] 3.3.9.6 Implement exact identity and explicit typed channel access contract — [Architecture L837–L839](ARCHITECTURE.md#L837-L839)
+  - [ ] 3.3.10 Implement private adaptive memory planner and optimized block access — [Architecture L841–L843](ARCHITECTURE.md#L841-L843)
+    - [ ] 3.3.10.1 Implement homogeneous blocks and shared fixed-width descriptor fast paths — [Architecture L845–L847](ARCHITECTURE.md#L845-L847)
+    - [ ] 3.3.10.2 Implement dominant-descriptor exceptions and bounded rank access — [Architecture L849–L851](ARCHITECTURE.md#L849-L851)
+    - [ ] 3.3.10.3 Evaluate global/local tag dictionaries and width-class rank indexes — [Architecture L853–L855](ARCHITECTURE.md#L853-L855)
+    - [ ] 3.3.10.4 Evaluate compact direct-offset and bounded prefix/LUT acceleration — [Architecture L857–L859](ARCHITECTURE.md#L857-L859)
+    - [ ] 3.3.10.5 Implement memory accounting and deterministic planner policy — [Architecture L861–L863](ARCHITECTURE.md#L861-L863)
+    - [ ] 3.3.10.6 Implement exact palette/constant/run access policy and bounded cache — [Architecture L865–L867](ARCHITECTURE.md#L865-L867)
+    - [ ] 3.3.10.7 Measure block/microblock and storage-mode crossover points — [Architecture L869–L871](ARCHITECTURE.md#L869-L871)
+  - [ ] 3.3.11 Integrate transparent loading, lifecycle and reproducible performance gates — [Architecture L873–L875](ARCHITECTURE.md#L873-L875)
+    - [ ] 3.3.11.1 Implement streamed bounded block builder and zero-copy eligibility — [Architecture L877–L879](ARCHITECTURE.md#L877-L879)
+    - [ ] 3.3.11.2 Integrate ordinary field/element API, visitor and serializer across all RAM modes — [Architecture L881–L883](ARCHITECTURE.md#L881-L883)
+    - [ ] 3.3.11.3 Implement bounded copy-on-write mutation and compaction — [Architecture L885–L887](ARCHITECTURE.md#L885-L887)
+    - [ ] 3.3.11.4 Test exact selector/extent dispatch across parser, skip, writer and reencoder — [Architecture L889–L891](ARCHITECTURE.md#L889-L891)
+    - [ ] 3.3.11.5 Fuzz exact identity, mixed format indexes, budget and ownership boundaries — [Architecture L893–L895](ARCHITECTURE.md#L893-L895)
+    - [ ] 3.3.11.6 Record reproducible memory and latency benchmarks through public API — [Architecture L897–L899](ARCHITECTURE.md#L897-L899)
+
+- [ ] 3.4 UUID (candidate 0x0B) — fixed-width identity — [Architecture L902–L904](ARCHITECTURE.md#L902-L904)
+  - [ ] 3.4.1 Approve UUID logical identity and interoperable wire contract — [Architecture L906–L908](ARCHITECTURE.md#L906-L908)
+    - [ ] 3.4.1.1 Review candidate Type ID and feature/version activation — [Architecture L910–L912](ARCHITECTURE.md#L910-L912)
+    - [ ] 3.4.1.2 Define exact 16-byte scalar and context dispatch — [Architecture L914–L916](ARCHITECTURE.md#L914-L916)
+    - [ ] 3.4.1.3 Define RFC octet order and explicit GUID adapter — [Architecture L918–L920](ARCHITECTURE.md#L918-L920)
+    - [ ] 3.4.1.4 Define variant/version, Nil/Max and unknown layout policy — [Architecture L922–L924](ARCHITECTURE.md#L922-L924)
+  - [ ] 3.4.2 Implement generic UUID API and exact identity operations — [Architecture L926–L928](ARCHITECTURE.md#L926-L928)
+    - [ ] 3.4.2.1 Implement UuidView and fixed owning UUID value — [Architecture L930–L932](ARCHITECTURE.md#L930-L932)
+    - [ ] 3.4.2.2 Implement strict canonical text and explicit representation adapters — [Architecture L934–L936](ARCHITECTURE.md#L934-L936)
+    - [ ] 3.4.2.3 Implement exact equality, lexicographic ordering and hashing — [Architecture L938–L940](ARCHITECTURE.md#L938-L940)
+    - [ ] 3.4.2.4 Integrate UUID schema, registry identity, index and delta adapters — [Architecture L942–L944](ARCHITECTURE.md#L942-L944)
+    - [ ] 3.4.2.5 Implement checked version-specific inspection — [Architecture L946–L948](ARCHITECTURE.md#L946-L948)
+  - [ ] 3.4.3 Implement optional safe UUID generation — [Architecture L950–L952](ARCHITECTURE.md#L950-L952)
+    - [ ] 3.4.3.1 Implement v4 generation with secure entropy provider — [Architecture L954–L956](ARCHITECTURE.md#L954-L956)
+    - [ ] 3.4.3.2 Implement v7 generation with clock and monotonicity policy — [Architecture L958–L960](ARCHITECTURE.md#L958-L960)
+    - [ ] 3.4.3.3 Review interoperable legacy and name-based generation — [Architecture L962–L964](ARCHITECTURE.md#L962-L964)
+    - [ ] 3.4.3.4 Test injectable clock/entropy, concurrent generation and failure — [Architecture L966–L968](ARCHITECTURE.md#L966-L968)
+  - [ ] 3.4.4 Implement lossless packed UUID memory independent of wire — [Architecture L970–L972](ARCHITECTURE.md#L970-L972)
+    - [ ] 3.4.4.1 Implement fixed-stride UUID array and retained/mapped view — [Architecture L974–L976](ARCHITECTURE.md#L974-L976)
+    - [ ] 3.4.4.2 Implement optional exact dictionary, constant and run modes — [Architecture L978–L980](ARCHITECTURE.md#L978-L980)
+    - [ ] 3.4.4.3 Evaluate common-prefix and constant-bit block elision — [Architecture L982–L984](ARCHITECTURE.md#L982-L984)
+    - [ ] 3.4.4.4 Implement bounded mutation and planner integration — [Architecture L986–L988](ARCHITECTURE.md#L986-L988)
+  - [ ] 3.4.5 Verify UUID conformance and performance — [Architecture L990–L992](ARCHITECTURE.md#L990-L992)
+    - [ ] 3.4.5.1 Publish independent RFC sample and malformed wire fixtures — [Architecture L994–L996](ARCHITECTURE.md#L994-L996)
+    - [ ] 3.4.5.2 Test text/GUID, identity/hash and generic serialization integration — [Architecture L998–L1000](ARCHITECTURE.md#L998-L1000)
+    - [ ] 3.4.5.3 Fuzz packed modes, views, budget and mutation — [Architecture L1002–L1004](ARCHITECTURE.md#L1002-L1004)
+    - [ ] 3.4.5.4 Benchmark 1M/10M/100M mixed UUIDs through public API — [Architecture L1006–L1008](ARCHITECTURE.md#L1006-L1008)
+
+- [ ] 3.5 GRADIENT (candidate 0x0C) — exact ordered color ramps — [Architecture L1011–L1013](ARCHITECTURE.md#L1011-L1013)
+  - [ ] 3.5.1 Approve one GRADIENT logical type and unchanged wire framing — [Architecture L1015–L1017](ARCHITECTURE.md#L1015-L1017)
+    - [ ] 3.5.1.1 Review candidate Type ID and feature/version negotiation — [Architecture L1019–L1021](ARCHITECTURE.md#L1019-L1021)
+    - [ ] 3.5.1.2 Review exact versioned eight-item GRADIENT tuple-body grammar — [Architecture L1023–L1025](ARCHITECTURE.md#L1023-L1025)
+    - [ ] 3.5.1.3 Define nested COLOR and numeric extent resolution — [Architecture L1027–L1029](ARCHITECTURE.md#L1027-L1029)
+    - [ ] 3.5.1.4 Review existing dynamic, fixed/variable schema, packed and offset contexts — [Architecture L1031–L1033](ARCHITECTURE.md#L1031-L1033)
+    - [ ] 3.5.1.5 Integrate writer, reader, skip, validation and recursive width migration — [Architecture L1035–L1037](ARCHITECTURE.md#L1035-L1037)
+  - [ ] 3.5.2 Define gradient geometry, modes and exact ordered stops — [Architecture L1039–L1041](ARCHITECTURE.md#L1039-L1041)
+    - [ ] 3.5.2.1 Define RAMP, LINEAR, RADIAL and CONIC candidate geometry — [Architecture L1043–L1045](ARCHITECTURE.md#L1043-L1045)
+    - [ ] 3.5.2.2 Define PAD, REPEAT and REFLECT domain semantics — [Architecture L1047–L1049](ARCHITECTURE.md#L1047-L1049)
+    - [ ] 3.5.2.3 Define exact position and hard-edge semantics — [Architecture L1051–L1053](ARCHITECTURE.md#L1051-L1053)
+    - [ ] 3.5.2.4 Define explicit interpolation and midpoint hints — [Architecture L1055–L1057](ARCHITECTURE.md#L1055-L1057)
+    - [ ] 3.5.2.5 Review further geometry/curve revisions without inventing logical types — [Architecture L1059–L1061](ARCHITECTURE.md#L1059-L1061)
+  - [ ] 3.5.3 Provide explicit gradient evaluation and generic value API — [Architecture L1063–L1065](ARCHITECTURE.md#L1063-L1065)
+    - [ ] 3.5.3.1 Implement GradientView and generic stop/ramp/geometry access — [Architecture L1067–L1069](ARCHITECTURE.md#L1067-L1069)
+    - [ ] 3.5.3.2 Implement ordered interval lookup and analytical ramp sampling — [Architecture L1071–L1073](ARCHITECTURE.md#L1071-L1073)
+    - [ ] 3.5.3.3 Implement color-space, hue and alpha interpolation via COLOR engine — [Architecture L1075–L1077](ARCHITECTURE.md#L1075-L1077)
+    - [ ] 3.5.3.4 Implement spatial sampling with explicit transform/context — [Architecture L1079–L1081](ARCHITECTURE.md#L1079-L1081)
+    - [ ] 3.5.3.5 Define typed equality/hash and canonical identity boundary — [Architecture L1083–L1085](ARCHITECTURE.md#L1083-L1085)
+    - [ ] 3.5.3.6 Provide optional Qt/CSS/GPU adapters and diagnostics — [Architecture L1087–L1089](ARCHITECTURE.md#L1087-L1089)
+  - [ ] 3.5.4 Implement compact gradient and shared ramp memory engine — [Architecture L1091–L1093](ARCHITECTURE.md#L1091-L1093)
+    - [ ] 3.5.4.1 Implement fixed-stop-count direct indexing and variable stop range directory — [Architecture L1095–L1097](ARCHITECTURE.md#L1095-L1097)
+    - [ ] 3.5.4.2 Integrate shared COLOR arena across mixed gradient stops — [Architecture L1099–L1101](ARCHITECTURE.md#L1099-L1101)
+    - [ ] 3.5.4.3 Integrate exact typed packed position and geometry arenas — [Architecture L1103–L1105](ARCHITECTURE.md#L1103-L1105)
+    - [ ] 3.5.4.4 Implement exact ramp, full-gradient and position-pattern interning — [Architecture L1107–L1109](ARCHITECTURE.md#L1107-L1109)
+    - [ ] 3.5.4.5 Implement compact mode/descriptor dictionaries and adaptive planner — [Architecture L1111–L1113](ARCHITECTURE.md#L1111-L1113)
+    - [ ] 3.5.4.6 Implement bounded lazy/mapped access and derived sample cache — [Architecture L1115–L1117](ARCHITECTURE.md#L1115-L1117)
+    - [ ] 3.5.4.7 Implement block-level mutation and snapshot-safe copy-on-write — [Architecture L1119–L1121](ARCHITECTURE.md#L1119-L1121)
+  - [ ] 3.5.5 Verify independent gradient wire and evaluation conformance — [Architecture L1123–L1125](ARCHITECTURE.md#L1123-L1125)
+    - [ ] 3.5.5.1 Publish independent positive and malformed wire vectors — [Architecture L1127–L1129](ARCHITECTURE.md#L1127-L1129)
+    - [ ] 3.5.5.2 Test evaluation endpoints, hard stops, spread, hints and geometry — [Architecture L1131–L1133](ARCHITECTURE.md#L1131-L1133)
+    - [ ] 3.5.5.3 Fuzz exact packed arenas, ranges, palettes, hints and lifetime — [Architecture L1135–L1137](ARCHITECTURE.md#L1135-L1137)
+    - [ ] 3.5.5.4 Test generic API, reencoder, canonicalization and save/reopen — [Architecture L1139–L1141](ARCHITECTURE.md#L1139-L1141)
+    - [ ] 3.5.5.5 Benchmark 1M/10M gradients and millions of mixed stops — [Architecture L1143–L1145](ARCHITECTURE.md#L1143-L1145)
 
 ## 4. Registries, schemas and object identity
 
-- [ ] 4.1 Field and type registries
-  - [x] 4.1.1 Persist document-local field ID, name and type declarations — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp
-  - [x] 4.1.2 Enumerate, atomically declare and rename fields — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp
-  - [x] 4.1.3 Carry required registry for list-root nested records — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp
-  - [x] 4.1.4 Persist namespaced scalar and compound custom type definitions — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp
-  - [ ] 4.1.5 Implement hierarchical file/section/schema/nested registry lookup
-    - [ ] 4.1.5.1 Persist document and section scope linkage
-    - [ ] 4.1.5.2 Persist schema and nested-record scope linkage
-    - [ ] 4.1.5.3 Implement explicit overrides and inheritance cycle rejection
-      - [ ] 4.1.5.3.1 Validate override precedence
-      - [ ] 4.1.5.3.2 Detect inheritance cycles
-    - [ ] 4.1.5.4 Expose context-sensitive registry lookup API
-  - [ ] 4.1.6 Persist registry identity and revision plus aliases and retired IDs
-    - [ ] 4.1.6.1 Persist stable field and type identities across local ID assignments
-    - [ ] 4.1.6.2 Persist retired identities and reject reuse
-    - [ ] 4.1.6.3 Define alias and rename migration
-  - [ ] 4.1.7 Expose validated registry enumeration and editing for all registry kinds
-    - [ ] 4.1.7.1 Add controlled scope creation, retirement and removal APIs
-    - [ ] 4.1.7.2 Add type/schema declaration and registry merge APIs
-    - [ ] 4.1.7.3 Preserve opaque optional metadata and validate required declarations
-  - [ ] 4.1.8 Add registry-level negative and versioned compatibility fixtures
+- [ ] 4.1 Field and type registries — [Architecture L1150–L1152](ARCHITECTURE.md#L1150-L1152)
+  - [x] 4.1.1 Persist document-local field ID, name and type declarations — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp — [Architecture L1154–L1158](ARCHITECTURE.md#L1154-L1158)
+  - [x] 4.1.2 Enumerate, atomically declare and rename fields — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp — [Architecture L1160–L1164](ARCHITECTURE.md#L1160-L1164)
+  - [x] 4.1.3 Carry required registry for list-root nested records — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp — [Architecture L1166–L1170](ARCHITECTURE.md#L1166-L1170)
+  - [x] 4.1.4 Persist namespaced scalar and compound custom type definitions — baseline evidence: include/ddm/document.hpp; writer.hpp; src/document.cpp; src/writer.cpp; src/list_registry.hpp — [Architecture L1172–L1176](ARCHITECTURE.md#L1172-L1176)
+  - [ ] 4.1.5 Implement hierarchical file/section/schema/nested registry lookup — [Architecture L1178–L1182](ARCHITECTURE.md#L1178-L1182)
+    - [ ] 4.1.5.1 Persist document and section scope linkage — [Architecture L1184–L1188](ARCHITECTURE.md#L1184-L1188)
+    - [ ] 4.1.5.2 Persist schema and nested-record scope linkage — [Architecture L1190–L1194](ARCHITECTURE.md#L1190-L1194)
+    - [ ] 4.1.5.3 Implement explicit overrides and inheritance cycle rejection — [Architecture L1196–L1200](ARCHITECTURE.md#L1196-L1200)
+      - [ ] 4.1.5.3.1 Validate override precedence — [Architecture L1202–L1204](ARCHITECTURE.md#L1202-L1204)
+      - [ ] 4.1.5.3.2 Detect inheritance cycles — [Architecture L1206–L1208](ARCHITECTURE.md#L1206-L1208)
+    - [ ] 4.1.5.4 Expose context-sensitive registry lookup API — [Architecture L1210–L1214](ARCHITECTURE.md#L1210-L1214)
+  - [ ] 4.1.6 Persist registry identity and revision plus aliases and retired IDs — [Architecture L1217–L1221](ARCHITECTURE.md#L1217-L1221)
+    - [ ] 4.1.6.1 Persist stable field and type identities across local ID assignments — [Architecture L1223–L1227](ARCHITECTURE.md#L1223-L1227)
+    - [ ] 4.1.6.2 Persist retired identities and reject reuse — [Architecture L1229–L1233](ARCHITECTURE.md#L1229-L1233)
+    - [ ] 4.1.6.3 Define alias and rename migration — [Architecture L1235–L1239](ARCHITECTURE.md#L1235-L1239)
+  - [ ] 4.1.7 Expose validated registry enumeration and editing for all registry kinds — [Architecture L1242–L1246](ARCHITECTURE.md#L1242-L1246)
+    - [ ] 4.1.7.1 Add controlled scope creation, retirement and removal APIs — [Architecture L1248–L1252](ARCHITECTURE.md#L1248-L1252)
+    - [ ] 4.1.7.2 Add type/schema declaration and registry merge APIs — [Architecture L1254–L1258](ARCHITECTURE.md#L1254-L1258)
+    - [ ] 4.1.7.3 Preserve opaque optional metadata and validate required declarations — [Architecture L1260–L1264](ARCHITECTURE.md#L1260-L1264)
+  - [ ] 4.1.8 Add registry-level negative and versioned compatibility fixtures — [Architecture L1267–L1271](ARCHITECTURE.md#L1267-L1271)
 
-- [ ] 4.2 Schema catalog and constraints
-  - [x] 4.2.1 Separate logical schema revision and physical layout identity — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [x] 4.2.2 Enforce required, nullable, type, length, item-count and exact numeric constraints in selected records — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [x] 4.2.3 Migrate compatible records and compound framing by field ID — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [ ] 4.2.4 Persist full constraint and width-policy metadata
-    - [ ] 4.2.4.1 Persist logical constraints and default values
-    - [ ] 4.2.4.2 Persist width and encoding policies
-    - [ ] 4.2.4.3 Support deterministic bounded cross-field constraints
-    - [ ] 4.2.4.4 Version and validate migration metadata
-  - [ ] 4.2.5 Support stable field identity across schema and registry evolution
-  - [ ] 4.2.6 Support multiple physical layouts per logical schema in one document
-  - [ ] 4.2.7 Implement transactional schema migration with dry-run report
-    - [ ] 4.2.7.1 Plan source/target schema and identity mapping
-    - [ ] 4.2.7.2 Plan logical and physical conversions independently
-    - [ ] 4.2.7.3 Report rewrite scope, cost and data-loss risk
-    - [ ] 4.2.7.4 Stage, verify and publish migration
-  - [ ] 4.2.8 Add independent migration and catalog vectors for incompatible and compatible revisions
+- [ ] 4.2 Schema catalog and constraints — [Architecture L1273–L1275](ARCHITECTURE.md#L1273-L1275)
+  - [x] 4.2.1 Separate logical schema revision and physical layout identity — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1277–L1281](ARCHITECTURE.md#L1277-L1281)
+  - [x] 4.2.2 Enforce required, nullable, type, length, item-count and exact numeric constraints in selected records — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1283–L1287](ARCHITECTURE.md#L1283-L1287)
+  - [x] 4.2.3 Migrate compatible records and compound framing by field ID — baseline evidence: include/ddm/schema.hpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1289–L1293](ARCHITECTURE.md#L1289-L1293)
+  - [ ] 4.2.4 Persist full constraint and width-policy metadata — [Architecture L1295–L1299](ARCHITECTURE.md#L1295-L1299)
+    - [ ] 4.2.4.1 Persist logical constraints and default values — [Architecture L1301–L1305](ARCHITECTURE.md#L1301-L1305)
+    - [ ] 4.2.4.2 Persist width and encoding policies — [Architecture L1307–L1311](ARCHITECTURE.md#L1307-L1311)
+    - [ ] 4.2.4.3 Support deterministic bounded cross-field constraints — [Architecture L1313–L1317](ARCHITECTURE.md#L1313-L1317)
+    - [ ] 4.2.4.4 Version and validate migration metadata — [Architecture L1319–L1323](ARCHITECTURE.md#L1319-L1323)
+  - [ ] 4.2.5 Support stable field identity across schema and registry evolution — [Architecture L1326–L1330](ARCHITECTURE.md#L1326-L1330)
+  - [ ] 4.2.6 Support multiple physical layouts per logical schema in one document — [Architecture L1332–L1336](ARCHITECTURE.md#L1332-L1336)
+  - [ ] 4.2.7 Implement transactional schema migration with dry-run report — [Architecture L1338–L1342](ARCHITECTURE.md#L1338-L1342)
+    - [ ] 4.2.7.1 Plan source/target schema and identity mapping — [Architecture L1344–L1348](ARCHITECTURE.md#L1344-L1348)
+    - [ ] 4.2.7.2 Plan logical and physical conversions independently — [Architecture L1350–L1354](ARCHITECTURE.md#L1350-L1354)
+    - [ ] 4.2.7.3 Report rewrite scope, cost and data-loss risk — [Architecture L1356–L1360](ARCHITECTURE.md#L1356-L1360)
+    - [ ] 4.2.7.4 Stage, verify and publish migration — [Architecture L1362–L1366](ARCHITECTURE.md#L1362-L1366)
+  - [ ] 4.2.8 Add independent migration and catalog vectors for incompatible and compatible revisions — [Architecture L1369–L1373](ARCHITECTURE.md#L1369-L1373)
 
-- [ ] 4.3 Objects, references and portable identity
-  - [x] 4.3.1 Resolve immediate-container section-root references — baseline evidence: src/document.cpp; src/profile_writer.cpp; include/ddm/document.hpp
-  - [x] 4.3.2 Stage parent-scoped children and validate finished container — baseline evidence: src/document.cpp; src/profile_writer.cpp; include/ddm/document.hpp
-  - [ ] 4.3.3 Define stable object identity separate from location
-  - [ ] 4.3.4 Implement document, section, page/slot and nested object resolution
-    - [ ] 4.3.4.1 Define and resolve SECTION_ROOT/OBJECT targets
-    - [ ] 4.3.4.2 Define FIELD/RECORD/COLLECTION_ITEM target paths
-    - [ ] 4.3.4.3 Define cross-container reference framing
-    - [ ] 4.3.4.4 Define external resource targets and trust boundaries
-  - [ ] 4.3.5 Define dangling, invalid, duplicate and cyclic references independently
-  - [ ] 4.3.6 Support reference graph enumeration, remapping and relocation tables
-    - [ ] 4.3.6.1 Create relocation plan with old/new extents and identity
-    - [ ] 4.3.6.2 Implement collision-safe container merging
-    - [ ] 4.3.6.3 Implement dependency-aware extraction
-    - [ ] 4.3.6.4 Handle authenticated relocation
-  - [ ] 4.3.7 Define explicit external resource resolver contract
-  - [ ] 4.3.8 Test movement, reference cycles, dangling targets, generation reuse and cross-container conversion
+- [ ] 4.3 Objects, references and portable identity — [Architecture L1375–L1377](ARCHITECTURE.md#L1375-L1377)
+  - [x] 4.3.1 Resolve immediate-container section-root references — baseline evidence: src/document.cpp; src/profile_writer.cpp; include/ddm/document.hpp — [Architecture L1379–L1383](ARCHITECTURE.md#L1379-L1383)
+  - [x] 4.3.2 Stage parent-scoped children and validate finished container — baseline evidence: src/document.cpp; src/profile_writer.cpp; include/ddm/document.hpp — [Architecture L1385–L1389](ARCHITECTURE.md#L1385-L1389)
+  - [ ] 4.3.3 Define stable object identity separate from location — [Architecture L1391–L1395](ARCHITECTURE.md#L1391-L1395)
+  - [ ] 4.3.4 Implement document, section, page/slot and nested object resolution — [Architecture L1397–L1401](ARCHITECTURE.md#L1397-L1401)
+    - [ ] 4.3.4.1 Define and resolve SECTION_ROOT/OBJECT targets — [Architecture L1403–L1407](ARCHITECTURE.md#L1403-L1407)
+    - [ ] 4.3.4.2 Define FIELD/RECORD/COLLECTION_ITEM target paths — [Architecture L1409–L1413](ARCHITECTURE.md#L1409-L1413)
+    - [ ] 4.3.4.3 Define cross-container reference framing — [Architecture L1415–L1419](ARCHITECTURE.md#L1415-L1419)
+    - [ ] 4.3.4.4 Define external resource targets and trust boundaries — [Architecture L1421–L1425](ARCHITECTURE.md#L1421-L1425)
+  - [ ] 4.3.5 Define dangling, invalid, duplicate and cyclic references independently — [Architecture L1428–L1432](ARCHITECTURE.md#L1428-L1432)
+  - [ ] 4.3.6 Support reference graph enumeration, remapping and relocation tables — [Architecture L1434–L1438](ARCHITECTURE.md#L1434-L1438)
+    - [ ] 4.3.6.1 Create relocation plan with old/new extents and identity — [Architecture L1440–L1444](ARCHITECTURE.md#L1440-L1444)
+    - [ ] 4.3.6.2 Implement collision-safe container merging — [Architecture L1446–L1450](ARCHITECTURE.md#L1446-L1450)
+    - [ ] 4.3.6.3 Implement dependency-aware extraction — [Architecture L1452–L1456](ARCHITECTURE.md#L1452-L1456)
+    - [ ] 4.3.6.4 Handle authenticated relocation — [Architecture L1458–L1462](ARCHITECTURE.md#L1458-L1462)
+  - [ ] 4.3.7 Define explicit external resource resolver contract — [Architecture L1465–L1469](ARCHITECTURE.md#L1465-L1469)
+  - [ ] 4.3.8 Test movement, reference cycles, dangling targets, generation reuse and cross-container conversion — [Architecture L1471–L1475](ARCHITECTURE.md#L1471-L1475)
 
 
 ## 5. Shared encodings and storage
 
-- [ ] 5.1 Reusable encodings and descriptors
-  - [x] 5.1.1 Support existing fixed, inline, adaptive and offset-indexed layouts — baseline evidence: src/profile_writer.cpp; src/compression.cpp; ddm-spec/FORMAT-1.1.md
-  - [x] 5.1.2 Support existing RLE, dictionary and machine-width UINT bit packing — baseline evidence: src/profile_writer.cpp; src/compression.cpp; ddm-spec/FORMAT-1.1.md
-  - [ ] 5.1.3 Define shared encoding registry and capability descriptors
-  - [ ] 5.1.4 Implement width tables and prefix checkpoints
-  - [ ] 5.1.5 Implement signed and arbitrary-precision bit packing
-    - [ ] 5.1.5.1 Implement explicit unsigned arbitrary-width bitpack writer and reader
-      - [ ] 5.1.5.1.1 Implement arbitrary-width extraction
-      - [ ] 5.1.5.1.2 Implement arbitrary-width emission
-      - [ ] 5.1.5.1.3 Test non-native widths independently
-    - [ ] 5.1.5.2 Specify and implement signed packing transform
-    - [ ] 5.1.5.3 Implement optional presence/validity for packed values
-    - [ ] 5.1.5.4 Test zero-width, padding, final partial byte and overflow
-  - [ ] 5.1.6 Implement frame-of-reference and delta encodings
-    - [ ] 5.1.6.1 Implement FOR base and residual encoding
-    - [ ] 5.1.6.2 Implement signed first-order delta with restart points
-    - [ ] 5.1.6.3 Implement delta-of-delta encoding
-    - [ ] 5.1.6.4 Implement random lookup checkpoints and bound reconstruction work
-  - [ ] 5.1.7 Support dictionary, RLE, bitpack, delta and compression composition
-    - [ ] 5.1.7.1 Define reusable encoding descriptor and supported-operation matrix
-    - [ ] 5.1.7.2 Specify and implement ZigZag and VARINT where applicable
-    - [ ] 5.1.7.3 Specify and implement prefix and front coding where applicable
-    - [ ] 5.1.7.4 Specify SMALL_INLINE, sparse and tiled encoding descriptors
-    - [ ] 5.1.7.5 Implement ordered composition
-  - [ ] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies
-  - [ ] 5.1.9 Benchmark all encodings on representative distributions
+- [ ] 5.1 Reusable encodings and descriptors — [Architecture L1480–L1482](ARCHITECTURE.md#L1480-L1482)
+  - [x] 5.1.1 Support existing fixed, inline, adaptive and offset-indexed layouts — baseline evidence: src/profile_writer.cpp; src/compression.cpp; ddm-spec/FORMAT-1.1.md — [Architecture L1484–L1488](ARCHITECTURE.md#L1484-L1488)
+  - [x] 5.1.2 Support existing RLE, dictionary and machine-width UINT bit packing — baseline evidence: src/profile_writer.cpp; src/compression.cpp; ddm-spec/FORMAT-1.1.md — [Architecture L1490–L1494](ARCHITECTURE.md#L1490-L1494)
+  - [ ] 5.1.3 Define shared encoding registry and capability descriptors — [Architecture L1496–L1500](ARCHITECTURE.md#L1496-L1500)
+  - [ ] 5.1.4 Implement width tables and prefix checkpoints — [Architecture L1502–L1506](ARCHITECTURE.md#L1502-L1506)
+  - [ ] 5.1.5 Implement signed and arbitrary-precision bit packing — [Architecture L1508–L1512](ARCHITECTURE.md#L1508-L1512)
+    - [ ] 5.1.5.1 Implement explicit unsigned arbitrary-width bitpack writer and reader — [Architecture L1514–L1518](ARCHITECTURE.md#L1514-L1518)
+      - [ ] 5.1.5.1.1 Implement arbitrary-width extraction — [Architecture L1520–L1522](ARCHITECTURE.md#L1520-L1522)
+      - [ ] 5.1.5.1.2 Implement arbitrary-width emission — [Architecture L1524–L1526](ARCHITECTURE.md#L1524-L1526)
+      - [ ] 5.1.5.1.3 Test non-native widths independently — [Architecture L1528–L1530](ARCHITECTURE.md#L1528-L1530)
+    - [ ] 5.1.5.2 Specify and implement signed packing transform — [Architecture L1532–L1536](ARCHITECTURE.md#L1532-L1536)
+    - [ ] 5.1.5.3 Implement optional presence/validity for packed values — [Architecture L1538–L1542](ARCHITECTURE.md#L1538-L1542)
+    - [ ] 5.1.5.4 Test zero-width, padding, final partial byte and overflow — [Architecture L1544–L1548](ARCHITECTURE.md#L1544-L1548)
+  - [ ] 5.1.6 Implement frame-of-reference and delta encodings — [Architecture L1551–L1555](ARCHITECTURE.md#L1551-L1555)
+    - [ ] 5.1.6.1 Implement FOR base and residual encoding — [Architecture L1557–L1561](ARCHITECTURE.md#L1557-L1561)
+    - [ ] 5.1.6.2 Implement signed first-order delta with restart points — [Architecture L1563–L1567](ARCHITECTURE.md#L1563-L1567)
+    - [ ] 5.1.6.3 Implement delta-of-delta encoding — [Architecture L1569–L1573](ARCHITECTURE.md#L1569-L1573)
+    - [ ] 5.1.6.4 Implement random lookup checkpoints and bound reconstruction work — [Architecture L1575–L1579](ARCHITECTURE.md#L1575-L1579)
+  - [ ] 5.1.7 Support dictionary, RLE, bitpack, delta and compression composition — [Architecture L1582–L1586](ARCHITECTURE.md#L1582-L1586)
+    - [ ] 5.1.7.1 Define reusable encoding descriptor and supported-operation matrix — [Architecture L1588–L1592](ARCHITECTURE.md#L1588-L1592)
+    - [ ] 5.1.7.2 Specify and implement ZigZag and VARINT where applicable — [Architecture L1594–L1598](ARCHITECTURE.md#L1594-L1598)
+    - [ ] 5.1.7.3 Specify and implement prefix and front coding where applicable — [Architecture L1600–L1604](ARCHITECTURE.md#L1600-L1604)
+    - [ ] 5.1.7.4 Specify SMALL_INLINE, sparse and tiled encoding descriptors — [Architecture L1606–L1610](ARCHITECTURE.md#L1606-L1610)
+    - [ ] 5.1.7.5 Implement ordered composition — [Architecture L1612–L1616](ARCHITECTURE.md#L1612-L1616)
+  - [ ] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies — [Architecture L1619–L1623](ARCHITECTURE.md#L1619-L1623)
+  - [ ] 5.1.9 Benchmark all encodings on representative distributions — [Architecture L1625–L1629](ARCHITECTURE.md#L1625-L1629)
 
-- [ ] 5.2 Storage abstraction and mutation planning
-  - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp
-  - [ ] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces
-    - [ ] 5.2.2.1 Implement common memory and bounded section source contracts
-    - [ ] 5.2.2.2 Implement file and mapped random-access sources
-    - [ ] 5.2.2.3 Implement seekable and nonseekable stream source and sink
-    - [ ] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally
-  - [ ] 5.2.3 Implement plan-stage-validate-publish mutation transaction
-  - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW
-    - [ ] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy
-    - [ ] 5.2.4.2 Define BLOCK_GROW and SCHEMA_GROW policy
-    - [ ] 5.2.4.3 Define OVERFLOW_REF and RELOCATE policy
-    - [ ] 5.2.4.4 Define NEW_SEGMENT and transactional publication policy
-  - [ ] 5.2.5 Add stable allocation/relocation and free-space management interfaces
-    - [ ] 5.2.5.1 Implement common overflow allocation/read/replace
-    - [ ] 5.2.5.2 Implement relocation/release and reference validation
-    - [ ] 5.2.5.3 Implement compaction and fragmentation reporting
-  - [ ] 5.2.6 Implement bounded nonseekable reading and writing where layout permits
-  - [ ] 5.2.7 Ensure atomicity under concurrent readers and writers
-  - [ ] 5.2.8 Test disk full, interrupted IO, permission failure and concurrent mutation
+- [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1631–L1633](ARCHITECTURE.md#L1631-L1633)
+  - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp — [Architecture L1635–L1639](ARCHITECTURE.md#L1635-L1639)
+  - [ ] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces — [Architecture L1641–L1645](ARCHITECTURE.md#L1641-L1645)
+    - [ ] 5.2.2.1 Implement common memory and bounded section source contracts — [Architecture L1647–L1651](ARCHITECTURE.md#L1647-L1651)
+    - [ ] 5.2.2.2 Implement file and mapped random-access sources — [Architecture L1653–L1657](ARCHITECTURE.md#L1653-L1657)
+    - [ ] 5.2.2.3 Implement seekable and nonseekable stream source and sink — [Architecture L1659–L1663](ARCHITECTURE.md#L1659-L1663)
+    - [ ] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally — [Architecture L1665–L1669](ARCHITECTURE.md#L1665-L1669)
+  - [ ] 5.2.3 Implement plan-stage-validate-publish mutation transaction — [Architecture L1672–L1676](ARCHITECTURE.md#L1672-L1676)
+  - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW — [Architecture L1678–L1682](ARCHITECTURE.md#L1678-L1682)
+    - [ ] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy — [Architecture L1684–L1688](ARCHITECTURE.md#L1684-L1688)
+    - [ ] 5.2.4.2 Define BLOCK_GROW and SCHEMA_GROW policy — [Architecture L1690–L1694](ARCHITECTURE.md#L1690-L1694)
+    - [ ] 5.2.4.3 Define OVERFLOW_REF and RELOCATE policy — [Architecture L1696–L1700](ARCHITECTURE.md#L1696-L1700)
+    - [ ] 5.2.4.4 Define NEW_SEGMENT and transactional publication policy — [Architecture L1702–L1706](ARCHITECTURE.md#L1702-L1706)
+  - [ ] 5.2.5 Add stable allocation/relocation and free-space management interfaces — [Architecture L1709–L1713](ARCHITECTURE.md#L1709-L1713)
+    - [ ] 5.2.5.1 Implement common overflow allocation/read/replace — [Architecture L1715–L1719](ARCHITECTURE.md#L1715-L1719)
+    - [ ] 5.2.5.2 Implement relocation/release and reference validation — [Architecture L1721–L1725](ARCHITECTURE.md#L1721-L1725)
+    - [ ] 5.2.5.3 Implement compaction and fragmentation reporting — [Architecture L1727–L1731](ARCHITECTURE.md#L1727-L1731)
+  - [ ] 5.2.6 Implement bounded nonseekable reading and writing where layout permits — [Architecture L1734–L1738](ARCHITECTURE.md#L1734-L1738)
+  - [ ] 5.2.7 Ensure atomicity under concurrent readers and writers — [Architecture L1740–L1744](ARCHITECTURE.md#L1740-L1744)
+  - [ ] 5.2.8 Test disk full, interrupted IO, permission failure and concurrent mutation — [Architecture L1746–L1750](ARCHITECTURE.md#L1746-L1750)
 
 
 ## 6. StandardDDM
 
-- [ ] 6.1 StandardDDM (0x01) — field roots
-  - [x] 6.1.1 Read registered field root in wire 1.0/1.1 — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
-  - [x] 6.1.2 Write field roots and exact 61-byte golden example — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
-  - [x] 6.1.3 Read/write dynamic and opaque fields for supported 1.1 framing — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
-  - [x] 6.1.4 Replace nested registered RECORD members atomically — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
-  - [x] 6.1.5 Perform explicit metadata-width conversion with nested re-encoding — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py
-  - [ ] 6.1.6 Automate width growth when values or metadata exceed current width
-    - [ ] 6.1.6.1 Plan LEN width transition from 255 to 256 bytes
-    - [ ] 6.1.6.2 Plan independent ID/TYPE/REF/OFFSET growth
-    - [ ] 6.1.6.3 Validate nested RECORD/LIST/MAP/SET/TUPLE/UNION/DECIMAL/REFERENCE migration
-      - [ ] 6.1.6.3.1 Re-encode composite lengths and counts
-      - [ ] 6.1.6.3.2 Re-encode DECIMAL metadata and REFERENCE IDs
-      - [ ] 6.1.6.3.3 Reject unknown context-dependent framing
-    - [ ] 6.1.6.4 Add atomic auto-width mutation and failure tests
-  - [ ] 6.1.7 Add insert/delete/replace for nested lists, maps, sets, tuples and mixed paths
-    - [ ] 6.1.7.1 Implement list append and insert
-    - [ ] 6.1.7.2 Implement list replace, erase, move and clear
-    - [ ] 6.1.7.3 Implement map insert/replace/erase and set membership mutation
-    - [ ] 6.1.7.4 Implement tuple replacement and nested path resolution
-  - [ ] 6.1.8 Add streaming field reader and writer with nested cursor
-    - [ ] 6.1.8.1 Define begin document/registry/field and finish lifecycle
-    - [ ] 6.1.8.2 Implement chunked field payload write and bounded read
-    - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging
-  - [ ] 6.1.9 Add optional field indexes and deterministic lookup behavior
+- [ ] 6.1 StandardDDM (0x01) — field roots — [Architecture L1755–L1757](ARCHITECTURE.md#L1755-L1757)
+  - [x] 6.1.1 Read registered field root in wire 1.0/1.1 — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1759–L1763](ARCHITECTURE.md#L1759-L1763)
+  - [x] 6.1.2 Write field roots and exact 61-byte golden example — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1765–L1769](ARCHITECTURE.md#L1765-L1769)
+  - [x] 6.1.3 Read/write dynamic and opaque fields for supported 1.1 framing — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1771–L1775](ARCHITECTURE.md#L1771-L1775)
+  - [x] 6.1.4 Replace nested registered RECORD members atomically — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1777–L1781](ARCHITECTURE.md#L1777-L1781)
+  - [x] 6.1.5 Perform explicit metadata-width conversion with nested re-encoding — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1783–L1787](ARCHITECTURE.md#L1783-L1787)
+  - [ ] 6.1.6 Automate width growth when values or metadata exceed current width — [Architecture L1789–L1793](ARCHITECTURE.md#L1789-L1793)
+    - [ ] 6.1.6.1 Plan LEN width transition from 255 to 256 bytes — [Architecture L1795–L1799](ARCHITECTURE.md#L1795-L1799)
+    - [ ] 6.1.6.2 Plan independent ID/TYPE/REF/OFFSET growth — [Architecture L1801–L1805](ARCHITECTURE.md#L1801-L1805)
+    - [ ] 6.1.6.3 Validate nested RECORD/LIST/MAP/SET/TUPLE/UNION/DECIMAL/REFERENCE migration — [Architecture L1807–L1811](ARCHITECTURE.md#L1807-L1811)
+      - [ ] 6.1.6.3.1 Re-encode composite lengths and counts — [Architecture L1813–L1815](ARCHITECTURE.md#L1813-L1815)
+      - [ ] 6.1.6.3.2 Re-encode DECIMAL metadata and REFERENCE IDs — [Architecture L1817–L1819](ARCHITECTURE.md#L1817-L1819)
+      - [ ] 6.1.6.3.3 Reject unknown context-dependent framing — [Architecture L1821–L1823](ARCHITECTURE.md#L1821-L1823)
+    - [ ] 6.1.6.4 Add atomic auto-width mutation and failure tests — [Architecture L1825–L1829](ARCHITECTURE.md#L1825-L1829)
+  - [ ] 6.1.7 Add insert/delete/replace for nested lists, maps, sets, tuples and mixed paths — [Architecture L1832–L1836](ARCHITECTURE.md#L1832-L1836)
+    - [ ] 6.1.7.1 Implement list append and insert — [Architecture L1838–L1842](ARCHITECTURE.md#L1838-L1842)
+    - [ ] 6.1.7.2 Implement list replace, erase, move and clear — [Architecture L1844–L1848](ARCHITECTURE.md#L1844-L1848)
+    - [ ] 6.1.7.3 Implement map insert/replace/erase and set membership mutation — [Architecture L1850–L1854](ARCHITECTURE.md#L1850-L1854)
+    - [ ] 6.1.7.4 Implement tuple replacement and nested path resolution — [Architecture L1856–L1860](ARCHITECTURE.md#L1856-L1860)
+  - [ ] 6.1.8 Add streaming field reader and writer with nested cursor — [Architecture L1863–L1867](ARCHITECTURE.md#L1863-L1867)
+    - [ ] 6.1.8.1 Define begin document/registry/field and finish lifecycle — [Architecture L1869–L1873](ARCHITECTURE.md#L1869-L1873)
+    - [ ] 6.1.8.2 Implement chunked field payload write and bounded read — [Architecture L1875–L1879](ARCHITECTURE.md#L1875-L1879)
+    - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1881–L1885](ARCHITECTURE.md#L1881-L1885)
+  - [ ] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1888–L1892](ARCHITECTURE.md#L1888-L1892)
 
-- [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts
-  - [x] 6.2.1 Read heterogeneous mode 0, homogeneous inline 1 and fixed 2 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp
-  - [x] 6.2.2 Read/write adaptive mode 3 and offset/validity mode 4 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp
-  - [x] 6.2.3 Read/write shared-schema mode 5 and mixed root — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp
-  - [ ] 6.2.4 Add independent positive and malformed writer fixtures for each mode separately
-  - [ ] 6.2.5 Improve variable list ordinal lookup and streaming cursor
-  - [ ] 6.2.6 Support nested composites and dynamic unions under consistent type rules
-  - [ ] 6.2.7 Enable mutation and conversion across list modes while preserving semantics
+- [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts — [Architecture L1894–L1896](ARCHITECTURE.md#L1894-L1896)
+  - [x] 6.2.1 Read heterogeneous mode 0, homogeneous inline 1 and fixed 2 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1898–L1902](ARCHITECTURE.md#L1898-L1902)
+  - [x] 6.2.2 Read/write adaptive mode 3 and offset/validity mode 4 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1904–L1908](ARCHITECTURE.md#L1904-L1908)
+  - [x] 6.2.3 Read/write shared-schema mode 5 and mixed root — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1910–L1914](ARCHITECTURE.md#L1910-L1914)
+  - [ ] 6.2.4 Add independent positive and malformed writer fixtures for each mode separately — [Architecture L1916–L1920](ARCHITECTURE.md#L1916-L1920)
+  - [ ] 6.2.5 Improve variable list ordinal lookup and streaming cursor — [Architecture L1922–L1926](ARCHITECTURE.md#L1922-L1926)
+  - [ ] 6.2.6 Support nested composites and dynamic unions under consistent type rules — [Architecture L1928–L1932](ARCHITECTURE.md#L1928-L1932)
+  - [ ] 6.2.7 Enable mutation and conversion across list modes while preserving semantics — [Architecture L1934–L1938](ARCHITECTURE.md#L1934-L1938)
 
 
 ## 7. SchemaDDM
 
-- [ ] 7.1 SchemaDDM (0x02) — physical records
-  - [x] 7.1.1 Read/write fixed and inline mode 5 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [x] 7.1.2 Read/write presence/validity mode 6 and defaults mode 7 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [x] 7.1.3 Read/write fixed prefix and offset tail mode 8 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [x] 7.1.4 Read/write bounded capacity/overflow mode 9 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [x] 7.1.5 Read/write hybrid presence/capacity mode 12 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp
-  - [ ] 7.1.6 Complete independently verified exact writer vectors for every physical layout
-  - [ ] 7.1.7 Implement record-level insert/update/delete and overflow relocation
-    - [ ] 7.1.7.1 Implement record append/insert and delete
-    - [ ] 7.1.7.2 Implement fixed/variable field replacement
-    - [ ] 7.1.7.3 Implement overflow target relocation and compaction
-  - [ ] 7.1.8 Implement automatic transactional width growth and block-local migration
-  - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog
+- [ ] 7.1 SchemaDDM (0x02) — physical records — [Architecture L1943–L1945](ARCHITECTURE.md#L1943-L1945)
+  - [x] 7.1.1 Read/write fixed and inline mode 5 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1947–L1951](ARCHITECTURE.md#L1947-L1951)
+  - [x] 7.1.2 Read/write presence/validity mode 6 and defaults mode 7 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1953–L1957](ARCHITECTURE.md#L1953-L1957)
+  - [x] 7.1.3 Read/write fixed prefix and offset tail mode 8 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1959–L1963](ARCHITECTURE.md#L1959-L1963)
+  - [x] 7.1.4 Read/write bounded capacity/overflow mode 9 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1965–L1969](ARCHITECTURE.md#L1965-L1969)
+  - [x] 7.1.5 Read/write hybrid presence/capacity mode 12 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1971–L1975](ARCHITECTURE.md#L1971-L1975)
+  - [ ] 7.1.6 Complete independently verified exact writer vectors for every physical layout — [Architecture L1977–L1981](ARCHITECTURE.md#L1977-L1981)
+  - [ ] 7.1.7 Implement record-level insert/update/delete and overflow relocation — [Architecture L1983–L1987](ARCHITECTURE.md#L1983-L1987)
+    - [ ] 7.1.7.1 Implement record append/insert and delete — [Architecture L1989–L1993](ARCHITECTURE.md#L1989-L1993)
+    - [ ] 7.1.7.2 Implement fixed/variable field replacement — [Architecture L1995–L1999](ARCHITECTURE.md#L1995-L1999)
+    - [ ] 7.1.7.3 Implement overflow target relocation and compaction — [Architecture L2001–L2005](ARCHITECTURE.md#L2001-L2005)
+  - [ ] 7.1.8 Implement automatic transactional width growth and block-local migration — [Architecture L2008–L2012](ARCHITECTURE.md#L2008-L2012)
+  - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog — [Architecture L2014–L2018](ARCHITECTURE.md#L2014-L2018)
 
 
 ## 8. PackedDDM
 
-- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer
-  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp
-  - [x] 8.1.2 Read/write RLE, dictionary and UINT bit packing for supported widths — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp
-  - [x] 8.1.3 Produce exact independent fixed-sequence writer fixture — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp
-  - [x] 8.1.4 Repack bounded sequences in one pass and expose UINT layout choice — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp
-  - [ ] 8.1.5 Implement arbitrary-precision signed and unsigned encoding and width planning
-  - [ ] 8.1.6 Implement per-block width tables, frame-of-reference, delta and composable encodings
-  - [ ] 8.1.7 Implement block-local mutation, append, split and merge
-    - [ ] 8.1.7.1 Implement block append/insert/erase and replace
-    - [ ] 8.1.7.2 Implement split/merge/widen/repack block
-    - [ ] 8.1.7.3 Implement per-block encoding changes with stable logical type
-  - [ ] 8.1.8 Implement workload-aware cost planner with memory/latency constraints
-    - [ ] 8.1.8.1 Support explicit fixed/inline/offset/bitpack layout request
-    - [ ] 8.1.8.2 Measure encoded bytes and all metadata overhead
-    - [ ] 8.1.8.3 Measure random/sequential decode, encode and mutation cost
-  - [ ] 8.1.9 Add vectorized paths with scalar equivalence and portable fallback
+- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2023–L2025](ARCHITECTURE.md#L2023-L2025)
+  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2027–L2031](ARCHITECTURE.md#L2027-L2031)
+  - [x] 8.1.2 Read/write RLE, dictionary and UINT bit packing for supported widths — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2033–L2037](ARCHITECTURE.md#L2033-L2037)
+  - [x] 8.1.3 Produce exact independent fixed-sequence writer fixture — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2039–L2043](ARCHITECTURE.md#L2039-L2043)
+  - [x] 8.1.4 Repack bounded sequences in one pass and expose UINT layout choice — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2045–L2049](ARCHITECTURE.md#L2045-L2049)
+  - [ ] 8.1.5 Implement arbitrary-precision signed and unsigned encoding and width planning — [Architecture L2051–L2055](ARCHITECTURE.md#L2051-L2055)
+  - [ ] 8.1.6 Implement per-block width tables, frame-of-reference, delta and composable encodings — [Architecture L2057–L2061](ARCHITECTURE.md#L2057-L2061)
+  - [ ] 8.1.7 Implement block-local mutation, append, split and merge — [Architecture L2063–L2067](ARCHITECTURE.md#L2063-L2067)
+    - [ ] 8.1.7.1 Implement block append/insert/erase and replace — [Architecture L2069–L2073](ARCHITECTURE.md#L2069-L2073)
+    - [ ] 8.1.7.2 Implement split/merge/widen/repack block — [Architecture L2075–L2079](ARCHITECTURE.md#L2075-L2079)
+    - [ ] 8.1.7.3 Implement per-block encoding changes with stable logical type — [Architecture L2081–L2085](ARCHITECTURE.md#L2081-L2085)
+  - [ ] 8.1.8 Implement workload-aware cost planner with memory/latency constraints — [Architecture L2088–L2092](ARCHITECTURE.md#L2088-L2092)
+    - [ ] 8.1.8.1 Support explicit fixed/inline/offset/bitpack layout request — [Architecture L2094–L2098](ARCHITECTURE.md#L2094-L2098)
+    - [ ] 8.1.8.2 Measure encoded bytes and all metadata overhead — [Architecture L2100–L2104](ARCHITECTURE.md#L2100-L2104)
+    - [ ] 8.1.8.3 Measure random/sequential decode, encode and mutation cost — [Architecture L2106–L2110](ARCHITECTURE.md#L2106-L2110)
+  - [ ] 8.1.9 Add vectorized paths with scalar equivalence and portable fallback — [Architecture L2113–L2117](ARCHITECTURE.md#L2113-L2117)
 
 
 ## 9. ContainerDDM
 
-- [ ] 9.1 ContainerDDM (0x14) — directories and composition
-  - [x] 9.1.1 Read/write ordered bounded directory with child-local headers — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp
-  - [x] 9.1.2 Expose stored known, transformed and opaque section spans — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp
-  - [x] 9.1.3 Insert, replace, remove and reorder stored sections by ID — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp
-  - [x] 9.1.4 Support optional AES-256-GCM authenticated sections — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp
-  - [ ] 9.1.5 Implement stable object registry, cross-container references and relocation
-  - [ ] 9.1.6 Implement automatic directory width growth and section-local mutation
-  - [ ] 9.1.7 Support streaming container construction, section extraction and replacement
-  - [ ] 9.1.8 Test required mixed-profile Standard/Schema/Packed file across versions
+- [ ] 9.1 ContainerDDM (0x14) — directories and composition — [Architecture L2122–L2124](ARCHITECTURE.md#L2122-L2124)
+  - [x] 9.1.1 Read/write ordered bounded directory with child-local headers — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2126–L2130](ARCHITECTURE.md#L2126-L2130)
+  - [x] 9.1.2 Expose stored known, transformed and opaque section spans — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2132–L2136](ARCHITECTURE.md#L2132-L2136)
+  - [x] 9.1.3 Insert, replace, remove and reorder stored sections by ID — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2138–L2142](ARCHITECTURE.md#L2138-L2142)
+  - [x] 9.1.4 Support optional AES-256-GCM authenticated sections — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2144–L2148](ARCHITECTURE.md#L2144-L2148)
+  - [ ] 9.1.5 Implement stable object registry, cross-container references and relocation — [Architecture L2150–L2154](ARCHITECTURE.md#L2150-L2154)
+  - [ ] 9.1.6 Implement automatic directory width growth and section-local mutation — [Architecture L2156–L2160](ARCHITECTURE.md#L2156-L2160)
+  - [ ] 9.1.7 Support streaming container construction, section extraction and replacement — [Architecture L2162–L2166](ARCHITECTURE.md#L2162-L2166)
+  - [ ] 9.1.8 Test required mixed-profile Standard/Schema/Packed file across versions — [Architecture L2168–L2172](ARCHITECTURE.md#L2168-L2172)
 
 
 ## 10. Storage/access profiles
 
-- [ ] 10.1 ImmutableDDM (0x0C) — content-addressed snapshots
-  - [x] 10.1.1 Store and reuse fixed-size SHA-256-addressed blocks — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp
-  - [x] 10.1.2 Persist block manifest and verify Merkle root — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp
-  - [x] 10.1.3 Stream capture and restore one block at a time — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp
-  - [ ] 10.1.4 Implement durable snapshot catalog, naming, parent roots and retention
-    - [ ] 10.1.4.1 Persist snapshot ID, optional name, parent, root manifest and Merkle root
-    - [ ] 10.1.4.2 Implement create/open/list/find/rename snapshot operations
-    - [ ] 10.1.4.3 Implement compare/verify/restore/delete/retain/release operations
-    - [ ] 10.1.4.4 Validate version graph and retention metadata
-  - [ ] 10.1.5 Implement copy-on-write updates and content-defined chunking policy
-  - [ ] 10.1.6 Implement safe reachability-based garbage collection
-    - [ ] 10.1.6.1 Mark roots, active readers and pending publication manifests
-      - [ ] 10.1.6.1.1 Mark published retained roots
-      - [ ] 10.1.6.1.2 Mark active readers and pending publications
-    - [ ] 10.1.6.2 Plan and report dry-run garbage collection
-    - [ ] 10.1.6.3 Implement crash-safe quarantine or two-phase sweep
-    - [ ] 10.1.6.4 Test GC with concurrent readers/publication and symlink traversal attempts
-  - [ ] 10.1.7 Support signatures, manifest verification policy and independent catalogs
+- [ ] 10.1 ImmutableDDM (0x0C) — content-addressed snapshots — [Architecture L2177–L2179](ARCHITECTURE.md#L2177-L2179)
+  - [x] 10.1.1 Store and reuse fixed-size SHA-256-addressed blocks — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp — [Architecture L2181–L2185](ARCHITECTURE.md#L2181-L2185)
+  - [x] 10.1.2 Persist block manifest and verify Merkle root — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp — [Architecture L2187–L2191](ARCHITECTURE.md#L2187-L2191)
+  - [x] 10.1.3 Stream capture and restore one block at a time — baseline evidence: include/ddm/blocks.hpp; revisions.hpp; src/block_manifest.cpp; src/revisions.cpp; tests/revisions.cpp — [Architecture L2193–L2197](ARCHITECTURE.md#L2193-L2197)
+  - [ ] 10.1.4 Implement durable snapshot catalog, naming, parent roots and retention — [Architecture L2199–L2203](ARCHITECTURE.md#L2199-L2203)
+    - [ ] 10.1.4.1 Persist snapshot ID, optional name, parent, root manifest and Merkle root — [Architecture L2205–L2209](ARCHITECTURE.md#L2205-L2209)
+    - [ ] 10.1.4.2 Implement create/open/list/find/rename snapshot operations — [Architecture L2211–L2215](ARCHITECTURE.md#L2211-L2215)
+    - [ ] 10.1.4.3 Implement compare/verify/restore/delete/retain/release operations — [Architecture L2217–L2221](ARCHITECTURE.md#L2217-L2221)
+    - [ ] 10.1.4.4 Validate version graph and retention metadata — [Architecture L2223–L2227](ARCHITECTURE.md#L2223-L2227)
+  - [ ] 10.1.5 Implement copy-on-write updates and content-defined chunking policy — [Architecture L2230–L2234](ARCHITECTURE.md#L2230-L2234)
+  - [ ] 10.1.6 Implement safe reachability-based garbage collection — [Architecture L2236–L2240](ARCHITECTURE.md#L2236-L2240)
+    - [ ] 10.1.6.1 Mark roots, active readers and pending publication manifests — [Architecture L2242–L2246](ARCHITECTURE.md#L2242-L2246)
+      - [ ] 10.1.6.1.1 Mark published retained roots — [Architecture L2248–L2250](ARCHITECTURE.md#L2248-L2250)
+      - [ ] 10.1.6.1.2 Mark active readers and pending publications — [Architecture L2252–L2254](ARCHITECTURE.md#L2252-L2254)
+    - [ ] 10.1.6.2 Plan and report dry-run garbage collection — [Architecture L2256–L2260](ARCHITECTURE.md#L2256-L2260)
+    - [ ] 10.1.6.3 Implement crash-safe quarantine or two-phase sweep — [Architecture L2262–L2266](ARCHITECTURE.md#L2262-L2266)
+    - [ ] 10.1.6.4 Test GC with concurrent readers/publication and symlink traversal attempts — [Architecture L2268–L2272](ARCHITECTURE.md#L2268-L2272)
+  - [ ] 10.1.7 Support signatures, manifest verification policy and independent catalogs — [Architecture L2275–L2279](ARCHITECTURE.md#L2275-L2279)
 
-- [ ] 10.2 DeltaDDM (0x0D) — physical and semantic revisions
-  - [x] 10.2.1 Persist and apply bounded byte edits with digest guards — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp
-  - [x] 10.2.2 Compact verified delta chains and generate distant equal-width edits — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp
-  - [x] 10.2.3 Stream file delta generation/application — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp
-  - [x] 10.2.4 Support guarded root-field SET, REMOVE, ADD and SUBTRACT — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp
-  - [ ] 10.2.5 Define persistent semantic patch grammar and operation IDs
-    - [ ] 10.2.5.1 Define semantic patch header and base/optional target identity
-    - [ ] 10.2.5.2 Define operation envelope, typed path and expected condition grammar
-    - [ ] 10.2.5.3 Persist and validate patch reader/writer
-  - [ ] 10.2.6 Implement nested record/list/map/set paths and collection operations
-    - [ ] 10.2.6.1 Implement root/nested field and collection item path
-    - [ ] 10.2.6.2 Implement map key, object, section and schema-record paths
-    - [ ] 10.2.6.3 Implement INSERT/REPLACE/MOVE/COPY/APPEND/MERGE/CLEAR operations
-    - [ ] 10.2.6.4 Implement EXPECTED_TYPE/EXPECTED_VERSION/EXPECTED_HASH guards
-    - [ ] 10.2.6.5 Implement exact nested numeric ADD/SUBTRACT with growth
-  - [ ] 10.2.7 Implement persistent chain catalogs, checkpoints and bounded replay
-    - [ ] 10.2.7.1 Persist chain ID, base, delta sequence and intermediate target identities
-    - [ ] 10.2.7.2 Implement list/validate/append/open-version operations
-    - [ ] 10.2.7.3 Implement compact and recommend snapshot operations
-  - [ ] 10.2.8 Add transactional conflict detection and independent semantic vectors
-    - [ ] 10.2.8.1 Implement atomic multi-operation batch and explicit ordering
-    - [ ] 10.2.8.2 Implement advanced streaming multi-range diff
-    - [ ] 10.2.8.3 Verify conflict and rollback against independent vectors
+- [ ] 10.2 DeltaDDM (0x0D) — physical and semantic revisions — [Architecture L2281–L2283](ARCHITECTURE.md#L2281-L2283)
+  - [x] 10.2.1 Persist and apply bounded byte edits with digest guards — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp — [Architecture L2285–L2289](ARCHITECTURE.md#L2285-L2289)
+  - [x] 10.2.2 Compact verified delta chains and generate distant equal-width edits — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp — [Architecture L2291–L2295](ARCHITECTURE.md#L2291-L2295)
+  - [x] 10.2.3 Stream file delta generation/application — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp — [Architecture L2297–L2301](ARCHITECTURE.md#L2297-L2301)
+  - [x] 10.2.4 Support guarded root-field SET, REMOVE, ADD and SUBTRACT — baseline evidence: include/ddm/revisions.hpp; semantic_delta.hpp; src/revisions.cpp; src/semantic_delta.cpp — [Architecture L2303–L2307](ARCHITECTURE.md#L2303-L2307)
+  - [ ] 10.2.5 Define persistent semantic patch grammar and operation IDs — [Architecture L2309–L2313](ARCHITECTURE.md#L2309-L2313)
+    - [ ] 10.2.5.1 Define semantic patch header and base/optional target identity — [Architecture L2315–L2319](ARCHITECTURE.md#L2315-L2319)
+    - [ ] 10.2.5.2 Define operation envelope, typed path and expected condition grammar — [Architecture L2321–L2325](ARCHITECTURE.md#L2321-L2325)
+    - [ ] 10.2.5.3 Persist and validate patch reader/writer — [Architecture L2327–L2331](ARCHITECTURE.md#L2327-L2331)
+  - [ ] 10.2.6 Implement nested record/list/map/set paths and collection operations — [Architecture L2334–L2338](ARCHITECTURE.md#L2334-L2338)
+    - [ ] 10.2.6.1 Implement root/nested field and collection item path — [Architecture L2340–L2344](ARCHITECTURE.md#L2340-L2344)
+    - [ ] 10.2.6.2 Implement map key, object, section and schema-record paths — [Architecture L2346–L2350](ARCHITECTURE.md#L2346-L2350)
+    - [ ] 10.2.6.3 Implement INSERT/REPLACE/MOVE/COPY/APPEND/MERGE/CLEAR operations — [Architecture L2352–L2356](ARCHITECTURE.md#L2352-L2356)
+    - [ ] 10.2.6.4 Implement EXPECTED_TYPE/EXPECTED_VERSION/EXPECTED_HASH guards — [Architecture L2358–L2362](ARCHITECTURE.md#L2358-L2362)
+    - [ ] 10.2.6.5 Implement exact nested numeric ADD/SUBTRACT with growth — [Architecture L2364–L2368](ARCHITECTURE.md#L2364-L2368)
+  - [ ] 10.2.7 Implement persistent chain catalogs, checkpoints and bounded replay — [Architecture L2371–L2375](ARCHITECTURE.md#L2371-L2375)
+    - [ ] 10.2.7.1 Persist chain ID, base, delta sequence and intermediate target identities — [Architecture L2377–L2381](ARCHITECTURE.md#L2377-L2381)
+    - [ ] 10.2.7.2 Implement list/validate/append/open-version operations — [Architecture L2383–L2387](ARCHITECTURE.md#L2383-L2387)
+    - [ ] 10.2.7.3 Implement compact and recommend snapshot operations — [Architecture L2389–L2393](ARCHITECTURE.md#L2389-L2393)
+  - [ ] 10.2.8 Add transactional conflict detection and independent semantic vectors — [Architecture L2396–L2400](ARCHITECTURE.md#L2396-L2400)
+    - [ ] 10.2.8.1 Implement atomic multi-operation batch and explicit ordering — [Architecture L2402–L2406](ARCHITECTURE.md#L2402-L2406)
+    - [ ] 10.2.8.2 Implement advanced streaming multi-range diff — [Architecture L2408–L2412](ARCHITECTURE.md#L2408-L2412)
+    - [ ] 10.2.8.3 Verify conflict and rollback against independent vectors — [Architecture L2414–L2418](ARCHITECTURE.md#L2414-L2418)
 
-- [ ] 10.3 LazyDDM (0x0E) — bounded access policy
-  - [x] 10.3.1 Use bounded shared cache with LRU/CLOCK and prefetch — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp
-  - [x] 10.3.2 Exercise concurrent reader access in existing tests — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp
-  - [ ] 10.3.3 Unify lazy source and section caching with per-operation budgets
-    - [ ] 10.3.3.1 Add lazy section and reference resolution
-    - [ ] 10.3.3.2 Add lazy nested record, record sequence, collection and blob views
-    - [ ] 10.3.3.3 Cache registry/schema metadata, section descriptors and resolved values
-    - [ ] 10.3.3.4 Cache decompressed chunks safely
-  - [ ] 10.3.4 Implement general streaming iterators and random access checkpoints
-    - [ ] 10.3.4.1 Implement field/sequence/record iterators
-    - [ ] 10.3.4.2 Implement map/section/chunk iterators
-    - [ ] 10.3.4.3 Implement optional checkpoints for variable-width random access
-  - [ ] 10.3.5 Implement cancellation, negative cache and invalidation policy
-  - [ ] 10.3.6 Measure cold/warm cache, eviction, memory and prefetch benefit
+- [ ] 10.3 LazyDDM (0x0E) — bounded access policy — [Architecture L2421–L2423](ARCHITECTURE.md#L2421-L2423)
+  - [x] 10.3.1 Use bounded shared cache with LRU/CLOCK and prefetch — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp — [Architecture L2425–L2429](ARCHITECTURE.md#L2425-L2429)
+  - [x] 10.3.2 Exercise concurrent reader access in existing tests — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp — [Architecture L2431–L2435](ARCHITECTURE.md#L2431-L2435)
+  - [ ] 10.3.3 Unify lazy source and section caching with per-operation budgets — [Architecture L2437–L2441](ARCHITECTURE.md#L2437-L2441)
+    - [ ] 10.3.3.1 Add lazy section and reference resolution — [Architecture L2443–L2447](ARCHITECTURE.md#L2443-L2447)
+    - [ ] 10.3.3.2 Add lazy nested record, record sequence, collection and blob views — [Architecture L2449–L2453](ARCHITECTURE.md#L2449-L2453)
+    - [ ] 10.3.3.3 Cache registry/schema metadata, section descriptors and resolved values — [Architecture L2455–L2459](ARCHITECTURE.md#L2455-L2459)
+    - [ ] 10.3.3.4 Cache decompressed chunks safely — [Architecture L2461–L2465](ARCHITECTURE.md#L2461-L2465)
+  - [ ] 10.3.4 Implement general streaming iterators and random access checkpoints — [Architecture L2468–L2472](ARCHITECTURE.md#L2468-L2472)
+    - [ ] 10.3.4.1 Implement field/sequence/record iterators — [Architecture L2474–L2478](ARCHITECTURE.md#L2474-L2478)
+    - [ ] 10.3.4.2 Implement map/section/chunk iterators — [Architecture L2480–L2484](ARCHITECTURE.md#L2480-L2484)
+    - [ ] 10.3.4.3 Implement optional checkpoints for variable-width random access — [Architecture L2486–L2490](ARCHITECTURE.md#L2486-L2490)
+  - [ ] 10.3.5 Implement cancellation, negative cache and invalidation policy — [Architecture L2493–L2497](ARCHITECTURE.md#L2493-L2497)
+  - [ ] 10.3.6 Measure cold/warm cache, eviction, memory and prefetch benefit — [Architecture L2499–L2503](ARCHITECTURE.md#L2499-L2503)
 
-- [ ] 10.4 MappedDDM (0x0F) — retained views and writable snapshots
-  - [x] 10.4.1 Expose retained byte and fixed scalar views over mapped/buffered backing — baseline evidence: include/ddm/view.hpp; mapped_edit.hpp; src/mapped_edit.cpp; tests/view.cpp
-  - [x] 10.4.2 Support private writable snapshots with bounded resize and fresh-path publication — baseline evidence: include/ddm/view.hpp; mapped_edit.hpp; src/mapped_edit.cpp; tests/view.cpp
-  - [ ] 10.4.3 Define zero-copy eligibility per layout and transform
-  - [ ] 10.4.4 Implement safe page/window mapping and bounded fallback
-  - [ ] 10.4.5 Implement transactional edit lifecycle, concurrency and durability contracts
-    - [ ] 10.4.5.1 Define CREATE_ONLY, REPLACE_IF_UNCHANGED and EXPLICIT_REPLACE policies
-    - [ ] 10.4.5.2 Implement optimistic conflict detection
-    - [ ] 10.4.5.3 Validate private edit, resize and commit state lifecycle
-    - [ ] 10.4.5.4 Implement arbitrary-width typed views
-  - [ ] 10.4.6 Test map failure, external truncation policy, retained views and large offsets
+- [ ] 10.4 MappedDDM (0x0F) — retained views and writable snapshots — [Architecture L2505–L2507](ARCHITECTURE.md#L2505-L2507)
+  - [x] 10.4.1 Expose retained byte and fixed scalar views over mapped/buffered backing — baseline evidence: include/ddm/view.hpp; mapped_edit.hpp; src/mapped_edit.cpp; tests/view.cpp — [Architecture L2509–L2513](ARCHITECTURE.md#L2509-L2513)
+  - [x] 10.4.2 Support private writable snapshots with bounded resize and fresh-path publication — baseline evidence: include/ddm/view.hpp; mapped_edit.hpp; src/mapped_edit.cpp; tests/view.cpp — [Architecture L2515–L2519](ARCHITECTURE.md#L2515-L2519)
+  - [ ] 10.4.3 Define zero-copy eligibility per layout and transform — [Architecture L2521–L2525](ARCHITECTURE.md#L2521-L2525)
+  - [ ] 10.4.4 Implement safe page/window mapping and bounded fallback — [Architecture L2527–L2531](ARCHITECTURE.md#L2527-L2531)
+  - [ ] 10.4.5 Implement transactional edit lifecycle, concurrency and durability contracts — [Architecture L2533–L2537](ARCHITECTURE.md#L2533-L2537)
+    - [ ] 10.4.5.1 Define CREATE_ONLY, REPLACE_IF_UNCHANGED and EXPLICIT_REPLACE policies — [Architecture L2539–L2543](ARCHITECTURE.md#L2539-L2543)
+    - [ ] 10.4.5.2 Implement optimistic conflict detection — [Architecture L2545–L2549](ARCHITECTURE.md#L2545-L2549)
+    - [ ] 10.4.5.3 Validate private edit, resize and commit state lifecycle — [Architecture L2551–L2555](ARCHITECTURE.md#L2551-L2555)
+    - [ ] 10.4.5.4 Implement arbitrary-width typed views — [Architecture L2557–L2561](ARCHITECTURE.md#L2557-L2561)
+  - [ ] 10.4.6 Test map failure, external truncation policy, retained views and large offsets — [Architecture L2564–L2568](ARCHITECTURE.md#L2564-L2568)
 
-- [ ] 10.5 BlobDDM (0x10) — streaming, chunks and ranges
-  - [x] 10.5.1 Read/write raw, Zstd, LZ4 and zlib-wrapped DEFLATE chunks — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp
-  - [x] 10.5.2 Stream logical ranges with per-chunk integrity — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp
-  - [x] 10.5.3 Read/write mode 13 authenticated chunks using AES-256-GCM — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp
-  - [ ] 10.5.4 Implement partial range mutation and append/truncate
-    - [ ] 10.5.4.1 Implement append/replace/remove chunk
-    - [ ] 10.5.4.2 Implement replace/insert/erase logical range
-      - [ ] 10.5.4.2.1 Map logical range to affected chunks
-      - [ ] 10.5.4.2.2 Stage affected chunks and directory
-      - [ ] 10.5.4.2.3 Validate and publish range mutation
-    - [ ] 10.5.4.3 Implement truncate and validate reconstructed range
-  - [ ] 10.5.5 Define encrypted chunk reuse, nonce uniqueness and key rotation
-    - [ ] 10.5.5.1 Define chunk identity, AAD and reuse eligibility
-    - [ ] 10.5.5.2 Implement mutation with fresh nonce and authentication tag
-    - [ ] 10.5.5.3 Implement caller-owned key rotation policy
-  - [ ] 10.5.6 Implement alternative fixed/adaptive/content-defined chunking and sparse ranges
-    - [ ] 10.5.6.1 Implement variable and content-defined chunk descriptors
-    - [ ] 10.5.6.2 Implement sparse regions and deduplicated chunks
-    - [ ] 10.5.6.3 Implement external blob resolver contract
-  - [ ] 10.5.7 Implement bounded parallel processing and incremental range indexing
-  - [ ] 10.5.8 Measure multi-gigabyte streaming, random range latency and fault recovery
-    - [ ] 10.5.8.1 Exercise generated or sparse-file logical blobs above 4 GiB
-    - [ ] 10.5.8.2 Exercise large authenticated and compressed streams
-    - [ ] 10.5.8.3 Record peak working memory and throughput
+- [ ] 10.5 BlobDDM (0x10) — streaming, chunks and ranges — [Architecture L2570–L2572](ARCHITECTURE.md#L2570-L2572)
+  - [x] 10.5.1 Read/write raw, Zstd, LZ4 and zlib-wrapped DEFLATE chunks — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp — [Architecture L2574–L2578](ARCHITECTURE.md#L2574-L2578)
+  - [x] 10.5.2 Stream logical ranges with per-chunk integrity — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp — [Architecture L2580–L2584](ARCHITECTURE.md#L2580-L2584)
+  - [x] 10.5.3 Read/write mode 13 authenticated chunks using AES-256-GCM — baseline evidence: include/ddm/blob_stream.hpp; src/blob_stream.cpp; tests/blob_stream.cpp — [Architecture L2586–L2590](ARCHITECTURE.md#L2586-L2590)
+  - [ ] 10.5.4 Implement partial range mutation and append/truncate — [Architecture L2592–L2596](ARCHITECTURE.md#L2592-L2596)
+    - [ ] 10.5.4.1 Implement append/replace/remove chunk — [Architecture L2598–L2602](ARCHITECTURE.md#L2598-L2602)
+    - [ ] 10.5.4.2 Implement replace/insert/erase logical range — [Architecture L2604–L2608](ARCHITECTURE.md#L2604-L2608)
+      - [ ] 10.5.4.2.1 Map logical range to affected chunks — [Architecture L2610–L2612](ARCHITECTURE.md#L2610-L2612)
+      - [ ] 10.5.4.2.2 Stage affected chunks and directory — [Architecture L2614–L2616](ARCHITECTURE.md#L2614-L2616)
+      - [ ] 10.5.4.2.3 Validate and publish range mutation — [Architecture L2618–L2620](ARCHITECTURE.md#L2618-L2620)
+    - [ ] 10.5.4.3 Implement truncate and validate reconstructed range — [Architecture L2622–L2626](ARCHITECTURE.md#L2622-L2626)
+  - [ ] 10.5.5 Define encrypted chunk reuse, nonce uniqueness and key rotation — [Architecture L2629–L2633](ARCHITECTURE.md#L2629-L2633)
+    - [ ] 10.5.5.1 Define chunk identity, AAD and reuse eligibility — [Architecture L2635–L2639](ARCHITECTURE.md#L2635-L2639)
+    - [ ] 10.5.5.2 Implement mutation with fresh nonce and authentication tag — [Architecture L2641–L2645](ARCHITECTURE.md#L2641-L2645)
+    - [ ] 10.5.5.3 Implement caller-owned key rotation policy — [Architecture L2647–L2651](ARCHITECTURE.md#L2647-L2651)
+  - [ ] 10.5.6 Implement alternative fixed/adaptive/content-defined chunking and sparse ranges — [Architecture L2654–L2658](ARCHITECTURE.md#L2654-L2658)
+    - [ ] 10.5.6.1 Implement variable and content-defined chunk descriptors — [Architecture L2660–L2664](ARCHITECTURE.md#L2660-L2664)
+    - [ ] 10.5.6.2 Implement sparse regions and deduplicated chunks — [Architecture L2666–L2670](ARCHITECTURE.md#L2666-L2670)
+    - [ ] 10.5.6.3 Implement external blob resolver contract — [Architecture L2672–L2676](ARCHITECTURE.md#L2672-L2676)
+  - [ ] 10.5.7 Implement bounded parallel processing and incremental range indexing — [Architecture L2679–L2683](ARCHITECTURE.md#L2679-L2683)
+  - [ ] 10.5.8 Measure multi-gigabyte streaming, random range latency and fault recovery — [Architecture L2685–L2689](ARCHITECTURE.md#L2685-L2689)
+    - [ ] 10.5.8.1 Exercise generated or sparse-file logical blobs above 4 GiB — [Architecture L2692–L2696](ARCHITECTURE.md#L2692-L2696)
+    - [ ] 10.5.8.2 Exercise large authenticated and compressed streams — [Architecture L2698–L2702](ARCHITECTURE.md#L2698-L2702)
+    - [ ] 10.5.8.3 Record peak working memory and throughput — [Architecture L2704–L2708](ARCHITECTURE.md#L2704-L2708)
 
 
 ## 11. Advanced physical profiles
 
-- [ ] 11.1 RowPageDDM (0x04) — slotted pages
-  - [ ] 11.1.1 Specify versioned page header and slot grammar
-    - [ ] 11.1.1.1 Grammar or interface review
-    - [ ] 11.1.1.2 Acceptance evidence
-  - [ ] 11.1.2 Implement page reader and slot lookup
-  - [ ] 11.1.3 Implement page writer with configurable page size
-  - [ ] 11.1.4 Implement insert/update/delete and overflow pages
-  - [ ] 11.1.5 Implement compaction, fragmentation and free-space accounting
-  - [ ] 11.1.6 Expose page-level mutation plan and recovery metadata hook
-  - [ ] 11.1.7 Add independent exact page vectors, malformed overlap and crash-injection tests
+- [ ] 11.1 RowPageDDM (0x04) — slotted pages — [Architecture L2713–L2715](ARCHITECTURE.md#L2713-L2715)
+  - [ ] 11.1.1 Specify versioned page header and slot grammar — [Architecture L2717–L2721](ARCHITECTURE.md#L2717-L2721)
+    - [ ] 11.1.1.1 Grammar or interface review — [Architecture L2723–L2725](ARCHITECTURE.md#L2723-L2725)
+    - [ ] 11.1.1.2 Acceptance evidence — [Architecture L2727–L2729](ARCHITECTURE.md#L2727-L2729)
+  - [ ] 11.1.2 Implement page reader and slot lookup — [Architecture L2731–L2735](ARCHITECTURE.md#L2731-L2735)
+  - [ ] 11.1.3 Implement page writer with configurable page size — [Architecture L2737–L2741](ARCHITECTURE.md#L2737-L2741)
+  - [ ] 11.1.4 Implement insert/update/delete and overflow pages — [Architecture L2743–L2747](ARCHITECTURE.md#L2743-L2747)
+  - [ ] 11.1.5 Implement compaction, fragmentation and free-space accounting — [Architecture L2749–L2753](ARCHITECTURE.md#L2749-L2753)
+  - [ ] 11.1.6 Expose page-level mutation plan and recovery metadata hook — [Architecture L2755–L2759](ARCHITECTURE.md#L2755-L2759)
+  - [ ] 11.1.7 Add independent exact page vectors, malformed overlap and crash-injection tests — [Architecture L2761–L2765](ARCHITECTURE.md#L2761-L2765)
 
-- [ ] 11.2 ColumnarDDM (0x05) — columns and row groups
-  - [ ] 11.2.1 Specify column header, row-group and directory grammar
-    - [ ] 11.2.1.1 Grammar or interface review
-    - [ ] 11.2.1.2 Acceptance evidence
-  - [ ] 11.2.2 Implement directory reader with explicit offset origin
-  - [ ] 11.2.3 Implement fixed UINT/INT and FLOAT column readers/writers
-  - [ ] 11.2.4 Implement variable STRING/BYTES offsets
-  - [ ] 11.2.5 Implement independent presence and validity bitmaps
-  - [ ] 11.2.6 Implement schema-derived versus self-describing column descriptors
-  - [ ] 11.2.7 Implement adaptive row groups and per-column encoding/compression
-  - [ ] 11.2.8 Implement nested LIST/RECORD and optional columns
-  - [ ] 11.2.9 Implement projection, column pruning and row-range scans
-  - [ ] 11.2.10 Implement min/max, null count, dictionary statistics and zone maps
-  - [ ] 11.2.11 Implement predicate pushdown, batch/vector scans and late materialization
-  - [ ] 11.2.12 Implement block-local update delta, replacement and compaction
-  - [ ] 11.2.13 Add 64-byte local example and full-file independent positive/negative vectors
-  - [ ] 11.2.14 Benchmark projection, selective predicate, nested reads and row-group adaptation
+- [ ] 11.2 ColumnarDDM (0x05) — columns and row groups — [Architecture L2767–L2769](ARCHITECTURE.md#L2767-L2769)
+  - [ ] 11.2.1 Specify column header, row-group and directory grammar — [Architecture L2771–L2775](ARCHITECTURE.md#L2771-L2775)
+    - [ ] 11.2.1.1 Grammar or interface review — [Architecture L2777–L2779](ARCHITECTURE.md#L2777-L2779)
+    - [ ] 11.2.1.2 Acceptance evidence — [Architecture L2781–L2783](ARCHITECTURE.md#L2781-L2783)
+  - [ ] 11.2.2 Implement directory reader with explicit offset origin — [Architecture L2785–L2789](ARCHITECTURE.md#L2785-L2789)
+  - [ ] 11.2.3 Implement fixed UINT/INT and FLOAT column readers/writers — [Architecture L2791–L2795](ARCHITECTURE.md#L2791-L2795)
+  - [ ] 11.2.4 Implement variable STRING/BYTES offsets — [Architecture L2797–L2801](ARCHITECTURE.md#L2797-L2801)
+  - [ ] 11.2.5 Implement independent presence and validity bitmaps — [Architecture L2803–L2807](ARCHITECTURE.md#L2803-L2807)
+  - [ ] 11.2.6 Implement schema-derived versus self-describing column descriptors — [Architecture L2809–L2813](ARCHITECTURE.md#L2809-L2813)
+  - [ ] 11.2.7 Implement adaptive row groups and per-column encoding/compression — [Architecture L2815–L2819](ARCHITECTURE.md#L2815-L2819)
+  - [ ] 11.2.8 Implement nested LIST/RECORD and optional columns — [Architecture L2821–L2825](ARCHITECTURE.md#L2821-L2825)
+  - [ ] 11.2.9 Implement projection, column pruning and row-range scans — [Architecture L2827–L2831](ARCHITECTURE.md#L2827-L2831)
+  - [ ] 11.2.10 Implement min/max, null count, dictionary statistics and zone maps — [Architecture L2833–L2837](ARCHITECTURE.md#L2833-L2837)
+  - [ ] 11.2.11 Implement predicate pushdown, batch/vector scans and late materialization — [Architecture L2839–L2843](ARCHITECTURE.md#L2839-L2843)
+  - [ ] 11.2.12 Implement block-local update delta, replacement and compaction — [Architecture L2845–L2849](ARCHITECTURE.md#L2845-L2849)
+  - [ ] 11.2.13 Add 64-byte local example and full-file independent positive/negative vectors — [Architecture L2851–L2855](ARCHITECTURE.md#L2851-L2855)
+  - [ ] 11.2.14 Benchmark projection, selective predicate, nested reads and row-group adaptation — [Architecture L2857–L2861](ARCHITECTURE.md#L2857-L2861)
 
-- [ ] 11.3 KeyValueDDM (0x06) — typed key/value stores
-  - [ ] 11.3.1 Specify key/value record grammar and admissible canonical key types
-    - [ ] 11.3.1.1 Grammar or interface review
-    - [ ] 11.3.1.2 Acceptance evidence
-  - [ ] 11.3.2 Implement bounded sequential and indexed lookup
-  - [ ] 11.3.3 Implement writer with deterministic index and variable value framing
-  - [ ] 11.3.4 Implement insert/update/delete/tombstone and atomic replacement
-  - [ ] 11.3.5 Implement ordered range scan and hash index integration
-  - [ ] 11.3.6 Add independent fixtures and distribution benchmarks
+- [ ] 11.3 KeyValueDDM (0x06) — typed key/value stores — [Architecture L2863–L2865](ARCHITECTURE.md#L2863-L2865)
+  - [ ] 11.3.1 Specify key/value record grammar and admissible canonical key types — [Architecture L2867–L2871](ARCHITECTURE.md#L2867-L2871)
+    - [ ] 11.3.1.1 Grammar or interface review — [Architecture L2873–L2875](ARCHITECTURE.md#L2873-L2875)
+    - [ ] 11.3.1.2 Acceptance evidence — [Architecture L2877–L2879](ARCHITECTURE.md#L2877-L2879)
+  - [ ] 11.3.2 Implement bounded sequential and indexed lookup — [Architecture L2881–L2885](ARCHITECTURE.md#L2881-L2885)
+  - [ ] 11.3.3 Implement writer with deterministic index and variable value framing — [Architecture L2887–L2891](ARCHITECTURE.md#L2887-L2891)
+  - [ ] 11.3.4 Implement insert/update/delete/tombstone and atomic replacement — [Architecture L2893–L2897](ARCHITECTURE.md#L2893-L2897)
+  - [ ] 11.3.5 Implement ordered range scan and hash index integration — [Architecture L2899–L2903](ARCHITECTURE.md#L2899-L2903)
+  - [ ] 11.3.6 Add independent fixtures and distribution benchmarks — [Architecture L2905–L2909](ARCHITECTURE.md#L2905-L2909)
 
-- [ ] 11.4 IndexDDM (0x07) — index structures
-  - [ ] 11.4.1 Specify index descriptor, key comparator and target identity
-    - [ ] 11.4.1.1 Grammar or interface review
-    - [ ] 11.4.1.2 Acceptance evidence
-  - [ ] 11.4.2 Implement bounded B-tree/B+tree page reader and search
-  - [ ] 11.4.3 Implement hash index and collision handling
-  - [ ] 11.4.4 Implement index construction and incremental update
-  - [ ] 11.4.5 Implement range scans and validation against source
-  - [ ] 11.4.6 Add independent structure vectors and benchmark lookup/range/update
+- [ ] 11.4 IndexDDM (0x07) — index structures — [Architecture L2911–L2913](ARCHITECTURE.md#L2911-L2913)
+  - [ ] 11.4.1 Specify index descriptor, key comparator and target identity — [Architecture L2915–L2919](ARCHITECTURE.md#L2915-L2919)
+    - [ ] 11.4.1.1 Grammar or interface review — [Architecture L2921–L2923](ARCHITECTURE.md#L2921-L2923)
+    - [ ] 11.4.1.2 Acceptance evidence — [Architecture L2925–L2927](ARCHITECTURE.md#L2925-L2927)
+  - [ ] 11.4.2 Implement bounded B-tree/B+tree page reader and search — [Architecture L2929–L2933](ARCHITECTURE.md#L2929-L2933)
+  - [ ] 11.4.3 Implement hash index and collision handling — [Architecture L2935–L2939](ARCHITECTURE.md#L2935-L2939)
+  - [ ] 11.4.4 Implement index construction and incremental update — [Architecture L2941–L2945](ARCHITECTURE.md#L2941-L2945)
+  - [ ] 11.4.5 Implement range scans and validation against source — [Architecture L2947–L2951](ARCHITECTURE.md#L2947-L2951)
+  - [ ] 11.4.6 Add independent structure vectors and benchmark lookup/range/update — [Architecture L2953–L2957](ARCHITECTURE.md#L2953-L2957)
 
-- [ ] 11.5 SortedRunDDM (0x08) — immutable sorted runs
-  - [ ] 11.5.1 Specify sorted-run header, block index, key order and sequence metadata
-    - [ ] 11.5.1.1 Grammar or interface review
-    - [ ] 11.5.1.2 Acceptance evidence
-  - [ ] 11.5.2 Implement bounded block and point lookup
-  - [ ] 11.5.3 Implement run writer and sparse index generation
-  - [ ] 11.5.4 Implement range iterator and multi-run merge primitives
-  - [ ] 11.5.5 Implement compaction plan and immutable publication
-  - [ ] 11.5.6 Add independent sorted/corrupt run vectors and write-amplification benchmarks
+- [ ] 11.5 SortedRunDDM (0x08) — immutable sorted runs — [Architecture L2959–L2961](ARCHITECTURE.md#L2959-L2961)
+  - [ ] 11.5.1 Specify sorted-run header, block index, key order and sequence metadata — [Architecture L2963–L2967](ARCHITECTURE.md#L2963-L2967)
+    - [ ] 11.5.1.1 Grammar or interface review — [Architecture L2969–L2971](ARCHITECTURE.md#L2969-L2971)
+    - [ ] 11.5.1.2 Acceptance evidence — [Architecture L2973–L2975](ARCHITECTURE.md#L2973-L2975)
+  - [ ] 11.5.2 Implement bounded block and point lookup — [Architecture L2977–L2981](ARCHITECTURE.md#L2977-L2981)
+  - [ ] 11.5.3 Implement run writer and sparse index generation — [Architecture L2983–L2987](ARCHITECTURE.md#L2983-L2987)
+  - [ ] 11.5.4 Implement range iterator and multi-run merge primitives — [Architecture L2989–L2993](ARCHITECTURE.md#L2989-L2993)
+  - [ ] 11.5.5 Implement compaction plan and immutable publication — [Architecture L2995–L2999](ARCHITECTURE.md#L2995-L2999)
+  - [ ] 11.5.6 Add independent sorted/corrupt run vectors and write-amplification benchmarks — [Architecture L3001–L3005](ARCHITECTURE.md#L3001-L3005)
 
-- [ ] 11.6 JournalDDM (0x09) — append records and recovery framing
-  - [ ] 11.6.1 Specify record framing, sequence, transaction identity and checksum
-    - [ ] 11.6.1.1 Grammar or interface review
-    - [ ] 11.6.1.2 Acceptance evidence
-  - [ ] 11.6.2 Implement streaming append/read with bounded records
-  - [ ] 11.6.3 Implement checkpoint and replay cursor APIs
-  - [ ] 11.6.4 Implement durability hooks and segment rotation
-  - [ ] 11.6.5 Implement repair/truncate as explicit operation
-  - [ ] 11.6.6 Add fault-injected torn-write, checksum, replay and sequence tests
+- [ ] 11.6 JournalDDM (0x09) — append records and recovery framing — [Architecture L3007–L3009](ARCHITECTURE.md#L3007-L3009)
+  - [ ] 11.6.1 Specify record framing, sequence, transaction identity and checksum — [Architecture L3011–L3015](ARCHITECTURE.md#L3011-L3015)
+    - [ ] 11.6.1.1 Grammar or interface review — [Architecture L3017–L3019](ARCHITECTURE.md#L3017-L3019)
+    - [ ] 11.6.1.2 Acceptance evidence — [Architecture L3021–L3023](ARCHITECTURE.md#L3021-L3023)
+  - [ ] 11.6.2 Implement streaming append/read with bounded records — [Architecture L3025–L3029](ARCHITECTURE.md#L3025-L3029)
+  - [ ] 11.6.3 Implement checkpoint and replay cursor APIs — [Architecture L3031–L3035](ARCHITECTURE.md#L3031-L3035)
+  - [ ] 11.6.4 Implement durability hooks and segment rotation — [Architecture L3037–L3041](ARCHITECTURE.md#L3037-L3041)
+  - [ ] 11.6.5 Implement repair/truncate as explicit operation — [Architecture L3043–L3047](ARCHITECTURE.md#L3043-L3047)
+  - [ ] 11.6.6 Add fault-injected torn-write, checksum, replay and sequence tests — [Architecture L3049–L3053](ARCHITECTURE.md#L3049-L3053)
 
-- [ ] 11.7 EventDDM (0x0A) — ordered events
-  - [ ] 11.7.1 Specify event identity, timestamp/sequence and schema payload
-    - [ ] 11.7.1.1 Grammar or interface review
-    - [ ] 11.7.1.2 Acceptance evidence
-  - [ ] 11.7.2 Implement bounded append and sequential reader
-  - [ ] 11.7.3 Implement index by sequence and time
-  - [ ] 11.7.4 Implement filtering, subscription cursor and retention hooks
-  - [ ] 11.7.5 Implement immutable segments and replay/dedup contracts
-  - [ ] 11.7.6 Add exact fixtures and append/replay benchmarks
+- [ ] 11.7 EventDDM (0x0A) — ordered events — [Architecture L3055–L3057](ARCHITECTURE.md#L3055-L3057)
+  - [ ] 11.7.1 Specify event identity, timestamp/sequence and schema payload — [Architecture L3059–L3063](ARCHITECTURE.md#L3059-L3063)
+    - [ ] 11.7.1.1 Grammar or interface review — [Architecture L3065–L3067](ARCHITECTURE.md#L3065-L3067)
+    - [ ] 11.7.1.2 Acceptance evidence — [Architecture L3069–L3071](ARCHITECTURE.md#L3069-L3071)
+  - [ ] 11.7.2 Implement bounded append and sequential reader — [Architecture L3073–L3077](ARCHITECTURE.md#L3073-L3077)
+  - [ ] 11.7.3 Implement index by sequence and time — [Architecture L3079–L3083](ARCHITECTURE.md#L3079-L3083)
+  - [ ] 11.7.4 Implement filtering, subscription cursor and retention hooks — [Architecture L3085–L3089](ARCHITECTURE.md#L3085-L3089)
+  - [ ] 11.7.5 Implement immutable segments and replay/dedup contracts — [Architecture L3091–L3095](ARCHITECTURE.md#L3091-L3095)
+  - [ ] 11.7.6 Add exact fixtures and append/replay benchmarks — [Architecture L3097–L3101](ARCHITECTURE.md#L3097-L3101)
 
-- [ ] 11.8 GraphDDM (0x0B) — vertices and edges
-  - [ ] 11.8.1 Specify graph descriptors and stable node/edge identity
-    - [ ] 11.8.1.1 Grammar or interface review
-    - [ ] 11.8.1.2 Acceptance evidence
-  - [ ] 11.8.2 Implement vertex and edge readers and writers
-  - [ ] 11.8.3 Implement adjacency indexes and neighbor iteration
-  - [ ] 11.8.4 Implement node/edge mutation with referential integrity
-  - [ ] 11.8.5 Implement compact CSR-style and dynamic adjacency layouts
-  - [ ] 11.8.6 Add independent fixtures for cycles, dangling edges and sparse IDs
+- [ ] 11.8 GraphDDM (0x0B) — vertices and edges — [Architecture L3103–L3105](ARCHITECTURE.md#L3103-L3105)
+  - [ ] 11.8.1 Specify graph descriptors and stable node/edge identity — [Architecture L3107–L3111](ARCHITECTURE.md#L3107-L3111)
+    - [ ] 11.8.1.1 Grammar or interface review — [Architecture L3113–L3115](ARCHITECTURE.md#L3113-L3115)
+    - [ ] 11.8.1.2 Acceptance evidence — [Architecture L3117–L3119](ARCHITECTURE.md#L3117-L3119)
+  - [ ] 11.8.2 Implement vertex and edge readers and writers — [Architecture L3121–L3125](ARCHITECTURE.md#L3121-L3125)
+  - [ ] 11.8.3 Implement adjacency indexes and neighbor iteration — [Architecture L3127–L3131](ARCHITECTURE.md#L3127-L3131)
+  - [ ] 11.8.4 Implement node/edge mutation with referential integrity — [Architecture L3133–L3137](ARCHITECTURE.md#L3133-L3137)
+  - [ ] 11.8.5 Implement compact CSR-style and dynamic adjacency layouts — [Architecture L3139–L3143](ARCHITECTURE.md#L3139-L3143)
+  - [ ] 11.8.6 Add independent fixtures for cycles, dangling edges and sparse IDs — [Architecture L3145–L3149](ARCHITECTURE.md#L3145-L3149)
 
-- [ ] 11.9 SparseDDM (0x11) — sparse collections
-  - [ ] 11.9.1 Specify sparse coordinate/index and default semantics
-    - [ ] 11.9.1.1 Grammar or interface review
-    - [ ] 11.9.1.2 Acceptance evidence
-  - [ ] 11.9.2 Implement coordinate and compressed sparse layouts
-  - [ ] 11.9.3 Implement point and range reads with logical shape
-  - [ ] 11.9.4 Implement sparse writer and update/merge
-  - [ ] 11.9.5 Implement encoding and index adaptation
-  - [ ] 11.9.6 Add independent empty, huge shape, duplicate and malformed vectors
+- [ ] 11.9 SparseDDM (0x11) — sparse collections — [Architecture L3151–L3153](ARCHITECTURE.md#L3151-L3153)
+  - [ ] 11.9.1 Specify sparse coordinate/index and default semantics — [Architecture L3155–L3159](ARCHITECTURE.md#L3155-L3159)
+    - [ ] 11.9.1.1 Grammar or interface review — [Architecture L3161–L3163](ARCHITECTURE.md#L3161-L3163)
+    - [ ] 11.9.1.2 Acceptance evidence — [Architecture L3165–L3167](ARCHITECTURE.md#L3165-L3167)
+  - [ ] 11.9.2 Implement coordinate and compressed sparse layouts — [Architecture L3169–L3173](ARCHITECTURE.md#L3169-L3173)
+  - [ ] 11.9.3 Implement point and range reads with logical shape — [Architecture L3175–L3179](ARCHITECTURE.md#L3175-L3179)
+  - [ ] 11.9.4 Implement sparse writer and update/merge — [Architecture L3181–L3185](ARCHITECTURE.md#L3181-L3185)
+  - [ ] 11.9.5 Implement encoding and index adaptation — [Architecture L3187–L3191](ARCHITECTURE.md#L3187-L3191)
+  - [ ] 11.9.6 Add independent empty, huge shape, duplicate and malformed vectors — [Architecture L3193–L3197](ARCHITECTURE.md#L3193-L3197)
 
-- [ ] 11.10 TimeSeriesDDM (0x12) — time-indexed samples
-  - [ ] 11.10.1 Specify timestamp base, unit, series identity and sample schema
-    - [ ] 11.10.1.1 Grammar or interface review
-    - [ ] 11.10.1.2 Acceptance evidence
-  - [ ] 11.10.2 Implement time-block reader and writer
-  - [ ] 11.10.3 Implement time-range lookup and per-block statistics
-  - [ ] 11.10.4 Implement append, late arrival and compaction policies
-  - [ ] 11.10.5 Implement compression and downsampling interfaces
-  - [ ] 11.10.6 Add independent timestamp boundary, negative delta and corrupt block vectors
+- [ ] 11.10 TimeSeriesDDM (0x12) — time-indexed samples — [Architecture L3199–L3201](ARCHITECTURE.md#L3199-L3201)
+  - [ ] 11.10.1 Specify timestamp base, unit, series identity and sample schema — [Architecture L3203–L3207](ARCHITECTURE.md#L3203-L3207)
+    - [ ] 11.10.1.1 Grammar or interface review — [Architecture L3209–L3211](ARCHITECTURE.md#L3209-L3211)
+    - [ ] 11.10.1.2 Acceptance evidence — [Architecture L3213–L3215](ARCHITECTURE.md#L3213-L3215)
+  - [ ] 11.10.2 Implement time-block reader and writer — [Architecture L3217–L3221](ARCHITECTURE.md#L3217-L3221)
+  - [ ] 11.10.3 Implement time-range lookup and per-block statistics — [Architecture L3223–L3227](ARCHITECTURE.md#L3223-L3227)
+  - [ ] 11.10.4 Implement append, late arrival and compaction policies — [Architecture L3229–L3233](ARCHITECTURE.md#L3229-L3233)
+  - [ ] 11.10.5 Implement compression and downsampling interfaces — [Architecture L3235–L3239](ARCHITECTURE.md#L3235-L3239)
+  - [ ] 11.10.6 Add independent timestamp boundary, negative delta and corrupt block vectors — [Architecture L3241–L3245](ARCHITECTURE.md#L3241-L3245)
 
-- [ ] 11.11 TensorDDM (0x13) — multidimensional data
-  - [ ] 11.11.1 Specify rank, shape, element type, order, stride and storage descriptors
-    - [ ] 11.11.1.1 Grammar or interface review
-    - [ ] 11.11.1.2 Acceptance evidence
-  - [ ] 11.11.2 Implement dense contiguous and strided reader/writer
-  - [ ] 11.11.3 Implement tiled and chunked tensors
-  - [ ] 11.11.4 Implement sparse tensor integration and nullable semantics
-  - [ ] 11.11.5 Implement bounded slicing, reshape and block update
-  - [ ] 11.11.6 Add independent rank-zero/empty, overflow, non-native width and malformed shape vectors
+- [ ] 11.11 TensorDDM (0x13) — multidimensional data — [Architecture L3247–L3249](ARCHITECTURE.md#L3247-L3249)
+  - [ ] 11.11.1 Specify rank, shape, element type, order, stride and storage descriptors — [Architecture L3251–L3255](ARCHITECTURE.md#L3251-L3255)
+    - [ ] 11.11.1.1 Grammar or interface review — [Architecture L3257–L3259](ARCHITECTURE.md#L3257-L3259)
+    - [ ] 11.11.1.2 Acceptance evidence — [Architecture L3261–L3263](ARCHITECTURE.md#L3261-L3263)
+  - [ ] 11.11.2 Implement dense contiguous and strided reader/writer — [Architecture L3265–L3269](ARCHITECTURE.md#L3265-L3269)
+  - [ ] 11.11.3 Implement tiled and chunked tensors — [Architecture L3271–L3275](ARCHITECTURE.md#L3271-L3275)
+  - [ ] 11.11.4 Implement sparse tensor integration and nullable semantics — [Architecture L3277–L3281](ARCHITECTURE.md#L3277-L3281)
+  - [ ] 11.11.5 Implement bounded slicing, reshape and block update — [Architecture L3283–L3287](ARCHITECTURE.md#L3283-L3287)
+  - [ ] 11.11.6 Add independent rank-zero/empty, overflow, non-native width and malformed shape vectors — [Architecture L3289–L3293](ARCHITECTURE.md#L3289-L3293)
 
 
 ## 12. Security and publication
 
-- [ ] 12.1 Compression, encryption, integrity and trust
-  - [x] 12.1.1 Support optional Zstd, LZ4, DEFLATE and OpenSSL AES-256-GCM — baseline evidence: include/ddm/compression.hpp; transform.hpp; src/compression.cpp; src/transform.cpp; tests/transform.cpp
-  - [x] 12.1.2 Check blob CRC, snapshot SHA-256 and authenticated section/chunk framing — baseline evidence: include/ddm/compression.hpp; transform.hpp; src/compression.cpp; src/transform.cpp; tests/transform.cpp
-  - [ ] 12.1.3 Define codec, encryption, hash and signature registry descriptors
-    - [ ] 12.1.3.1 Separate wire algorithm identifiers from provider identifiers
-    - [ ] 12.1.3.2 Expose common availability/validate/encode/decode/authenticate interface
-    - [ ] 12.1.3.3 Define descriptor and authenticated metadata scope
-  - [ ] 12.1.4 Implement generic bounded transform pipeline for eligible layouts
-  - [ ] 12.1.5 Define key ownership, AAD, nonce and key-rotation contracts
-  - [ ] 12.1.6 Implement generic integrity and Merkle verification for sections and blocks
-    - [ ] 12.1.6.1 Implement reusable block and section checksum descriptors
-    - [ ] 12.1.6.2 Implement reusable block and section hashes
-    - [ ] 12.1.6.3 Implement partial Merkle proofs and root verification
-  - [ ] 12.1.7 Implement digital signature envelope and explicit trust policy
-    - [ ] 12.1.7.1 Select vetted signature provider and review format allocation
-    - [ ] 12.1.7.2 Define physical versus canonical logical signature coverage
-    - [ ] 12.1.7.3 Implement verify/sign with caller trust policy
-  - [ ] 12.1.8 Test corrupted tags, wrong keys, swapped chunks, compression bombs and provider matrix
+- [ ] 12.1 Compression, encryption, integrity and trust — [Architecture L3298–L3300](ARCHITECTURE.md#L3298-L3300)
+  - [x] 12.1.1 Support optional Zstd, LZ4, DEFLATE and OpenSSL AES-256-GCM — baseline evidence: include/ddm/compression.hpp; transform.hpp; src/compression.cpp; src/transform.cpp; tests/transform.cpp — [Architecture L3302–L3306](ARCHITECTURE.md#L3302-L3306)
+  - [x] 12.1.2 Check blob CRC, snapshot SHA-256 and authenticated section/chunk framing — baseline evidence: include/ddm/compression.hpp; transform.hpp; src/compression.cpp; src/transform.cpp; tests/transform.cpp — [Architecture L3308–L3312](ARCHITECTURE.md#L3308-L3312)
+  - [ ] 12.1.3 Define codec, encryption, hash and signature registry descriptors — [Architecture L3314–L3318](ARCHITECTURE.md#L3314-L3318)
+    - [ ] 12.1.3.1 Separate wire algorithm identifiers from provider identifiers — [Architecture L3320–L3324](ARCHITECTURE.md#L3320-L3324)
+    - [ ] 12.1.3.2 Expose common availability/validate/encode/decode/authenticate interface — [Architecture L3326–L3330](ARCHITECTURE.md#L3326-L3330)
+    - [ ] 12.1.3.3 Define descriptor and authenticated metadata scope — [Architecture L3332–L3336](ARCHITECTURE.md#L3332-L3336)
+  - [ ] 12.1.4 Implement generic bounded transform pipeline for eligible layouts — [Architecture L3339–L3343](ARCHITECTURE.md#L3339-L3343)
+  - [ ] 12.1.5 Define key ownership, AAD, nonce and key-rotation contracts — [Architecture L3345–L3349](ARCHITECTURE.md#L3345-L3349)
+  - [ ] 12.1.6 Implement generic integrity and Merkle verification for sections and blocks — [Architecture L3351–L3355](ARCHITECTURE.md#L3351-L3355)
+    - [ ] 12.1.6.1 Implement reusable block and section checksum descriptors — [Architecture L3357–L3361](ARCHITECTURE.md#L3357-L3361)
+    - [ ] 12.1.6.2 Implement reusable block and section hashes — [Architecture L3363–L3367](ARCHITECTURE.md#L3363-L3367)
+    - [ ] 12.1.6.3 Implement partial Merkle proofs and root verification — [Architecture L3369–L3373](ARCHITECTURE.md#L3369-L3373)
+  - [ ] 12.1.7 Implement digital signature envelope and explicit trust policy — [Architecture L3376–L3380](ARCHITECTURE.md#L3376-L3380)
+    - [ ] 12.1.7.1 Select vetted signature provider and review format allocation — [Architecture L3382–L3386](ARCHITECTURE.md#L3382-L3386)
+    - [ ] 12.1.7.2 Define physical versus canonical logical signature coverage — [Architecture L3388–L3392](ARCHITECTURE.md#L3388-L3392)
+    - [ ] 12.1.7.3 Implement verify/sign with caller trust policy — [Architecture L3394–L3398](ARCHITECTURE.md#L3394-L3398)
+  - [ ] 12.1.8 Test corrupted tags, wrong keys, swapped chunks, compression bombs and provider matrix — [Architecture L3401–L3405](ARCHITECTURE.md#L3401-L3405)
 
-- [ ] 12.2 Safe publication and recovery
-  - [x] 12.2.1 Sync POSIX parent directory after durable publication — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp
-  - [x] 12.2.2 Exercise staged-write fault preserving prior file and cleaning temporary output — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp
-  - [ ] 12.2.3 Specify platform durability and atomic replacement guarantees
-  - [ ] 12.2.4 Implement injected failure at every commit phase
-    - [ ] 12.2.4.1 Inject disk-full, short read/write, allocation and mapping failure
-    - [ ] 12.2.4.2 Inject interrupted flush, rename and directory sync
-    - [ ] 12.2.4.3 Inject temporary path collision and existing-target conflict
-  - [ ] 12.2.5 Implement safe temporary file ownership and path handling
-  - [ ] 12.2.6 Test multi-process writers, concurrent readers, disk full and power-loss simulation
+- [ ] 12.2 Safe publication and recovery — [Architecture L3407–L3409](ARCHITECTURE.md#L3407-L3409)
+  - [x] 12.2.1 Sync POSIX parent directory after durable publication — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp — [Architecture L3411–L3415](ARCHITECTURE.md#L3411-L3415)
+  - [x] 12.2.2 Exercise staged-write fault preserving prior file and cleaning temporary output — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp — [Architecture L3417–L3421](ARCHITECTURE.md#L3417-L3421)
+  - [ ] 12.2.3 Specify platform durability and atomic replacement guarantees — [Architecture L3423–L3427](ARCHITECTURE.md#L3423-L3427)
+  - [ ] 12.2.4 Implement injected failure at every commit phase — [Architecture L3429–L3433](ARCHITECTURE.md#L3429-L3433)
+    - [ ] 12.2.4.1 Inject disk-full, short read/write, allocation and mapping failure — [Architecture L3435–L3439](ARCHITECTURE.md#L3435-L3439)
+    - [ ] 12.2.4.2 Inject interrupted flush, rename and directory sync — [Architecture L3441–L3445](ARCHITECTURE.md#L3441-L3445)
+    - [ ] 12.2.4.3 Inject temporary path collision and existing-target conflict — [Architecture L3447–L3451](ARCHITECTURE.md#L3447-L3451)
+  - [ ] 12.2.5 Implement safe temporary file ownership and path handling — [Architecture L3454–L3458](ARCHITECTURE.md#L3454-L3458)
+  - [ ] 12.2.6 Test multi-process writers, concurrent readers, disk full and power-loss simulation — [Architecture L3460–L3464](ARCHITECTURE.md#L3460-L3464)
 
 
 ## 13. Tools and API
 
-- [ ] 13.1 Analyzer and validator
-  - [x] 13.1.1 Provide JSON analysis and bounded full document validation — baseline evidence: tools/ddm-inspect.cpp; include/ddm/document.hpp; tests/inspect.py
-  - [ ] 13.1.2 Separate structural, semantic, reference, integrity and full validation modes
-  - [ ] 13.1.3 Expose reusable library analysis/validation reports
-  - [ ] 13.1.4 Account for every occupied byte
-  - [ ] 13.1.5 Report distributions and access costs per profile/layout
-    - [ ] 13.1.5.1 Report logical type, width, null/missing and registry distributions
-    - [ ] 13.1.5.2 Report schema layouts, packed blocks and overflow
-    - [ ] 13.1.5.3 Report snapshot/delta/cache/blob metrics
-    - [ ] 13.1.5.4 Expose human-readable, JSON and CSV where appropriate
-  - [ ] 13.1.6 Implement validation limits and safe partial diagnostics
-  - [ ] 13.1.7 Add exact report fixtures and schema-version compatibility tests
+- [ ] 13.1 Analyzer and validator — [Architecture L3469–L3471](ARCHITECTURE.md#L3469-L3471)
+  - [x] 13.1.1 Provide JSON analysis and bounded full document validation — baseline evidence: tools/ddm-inspect.cpp; include/ddm/document.hpp; tests/inspect.py — [Architecture L3473–L3477](ARCHITECTURE.md#L3473-L3477)
+  - [ ] 13.1.2 Separate structural, semantic, reference, integrity and full validation modes — [Architecture L3479–L3483](ARCHITECTURE.md#L3479-L3483)
+  - [ ] 13.1.3 Expose reusable library analysis/validation reports — [Architecture L3485–L3489](ARCHITECTURE.md#L3485-L3489)
+  - [ ] 13.1.4 Account for every occupied byte — [Architecture L3491–L3495](ARCHITECTURE.md#L3491-L3495)
+  - [ ] 13.1.5 Report distributions and access costs per profile/layout — [Architecture L3497–L3501](ARCHITECTURE.md#L3497-L3501)
+    - [ ] 13.1.5.1 Report logical type, width, null/missing and registry distributions — [Architecture L3503–L3507](ARCHITECTURE.md#L3503-L3507)
+    - [ ] 13.1.5.2 Report schema layouts, packed blocks and overflow — [Architecture L3509–L3513](ARCHITECTURE.md#L3509-L3513)
+    - [ ] 13.1.5.3 Report snapshot/delta/cache/blob metrics — [Architecture L3515–L3519](ARCHITECTURE.md#L3515-L3519)
+    - [ ] 13.1.5.4 Expose human-readable, JSON and CSV where appropriate — [Architecture L3521–L3525](ARCHITECTURE.md#L3521-L3525)
+  - [ ] 13.1.6 Implement validation limits and safe partial diagnostics — [Architecture L3528–L3532](ARCHITECTURE.md#L3528-L3532)
+  - [ ] 13.1.7 Add exact report fixtures and schema-version compatibility tests — [Architecture L3534–L3538](ARCHITECTURE.md#L3534-L3538)
 
-- [ ] 13.2 Adaptive optimizer and lossless converter
-  - [x] 13.2.1 Provide bounded sequence repacking and existing UINT optimization — baseline evidence: include/ddm/writer.hpp; src/profile_writer.cpp; tools/ddm-inspect.cpp
-  - [ ] 13.2.2 Define semantic conversion contract
-  - [ ] 13.2.3 Build compatibility matrix of supported source/target profiles and layouts
-  - [ ] 13.2.4 Implement a dry-run conversion/optimization plan
-  - [ ] 13.2.5 Implement profile-independent logical cursor and streaming conversion
-  - [ ] 13.2.6 Implement workload-aware optimizer with Pareto objectives
-    - [ ] 13.2.6.1 Expose optimization objectives
-    - [ ] 13.2.6.2 Estimate metadata, payload, CPU, IO and mutation amplification
-    - [ ] 13.2.6.3 Evaluate valid candidate Pareto frontier and honor explicit layout pin
-  - [ ] 13.2.7 Verify semantic equivalence before atomic publication
-  - [ ] 13.2.8 Add independent cross-profile conversion and optimizer oracle tests
+- [ ] 13.2 Adaptive optimizer and lossless converter — [Architecture L3540–L3542](ARCHITECTURE.md#L3540-L3542)
+  - [x] 13.2.1 Provide bounded sequence repacking and existing UINT optimization — baseline evidence: include/ddm/writer.hpp; src/profile_writer.cpp; tools/ddm-inspect.cpp — [Architecture L3544–L3548](ARCHITECTURE.md#L3544-L3548)
+  - [ ] 13.2.2 Define semantic conversion contract — [Architecture L3550–L3554](ARCHITECTURE.md#L3550-L3554)
+  - [ ] 13.2.3 Build compatibility matrix of supported source/target profiles and layouts — [Architecture L3556–L3560](ARCHITECTURE.md#L3556-L3560)
+  - [ ] 13.2.4 Implement a dry-run conversion/optimization plan — [Architecture L3562–L3566](ARCHITECTURE.md#L3562-L3566)
+  - [ ] 13.2.5 Implement profile-independent logical cursor and streaming conversion — [Architecture L3568–L3572](ARCHITECTURE.md#L3568-L3572)
+  - [ ] 13.2.6 Implement workload-aware optimizer with Pareto objectives — [Architecture L3574–L3578](ARCHITECTURE.md#L3574-L3578)
+    - [ ] 13.2.6.1 Expose optimization objectives — [Architecture L3580–L3584](ARCHITECTURE.md#L3580-L3584)
+    - [ ] 13.2.6.2 Estimate metadata, payload, CPU, IO and mutation amplification — [Architecture L3586–L3590](ARCHITECTURE.md#L3586-L3590)
+    - [ ] 13.2.6.3 Evaluate valid candidate Pareto frontier and honor explicit layout pin — [Architecture L3592–L3596](ARCHITECTURE.md#L3592-L3596)
+  - [ ] 13.2.7 Verify semantic equivalence before atomic publication — [Architecture L3599–L3603](ARCHITECTURE.md#L3599-L3603)
+  - [ ] 13.2.8 Add independent cross-profile conversion and optimizer oracle tests — [Architecture L3605–L3609](ARCHITECTURE.md#L3605-L3609)
 
-- [ ] 13.3 CLI and public C++ API
-  - [x] 13.3.1 Expose installable DDM::Core and ddm-inspect CLI — baseline evidence: tools/ddm-inspect.cpp; include/ddm; docs/GETTING-STARTED.md
-  - [ ] 13.3.2 Complete public API for registries, schemas, values, references, storage and tools
-  - [ ] 13.3.3 Provide stable commands for inspect/analyze/validate/convert/optimize
-  - [ ] 13.3.4 Provide commands for registry/schema, section, key, record and range inspection
-  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations
-  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary
+- [ ] 13.3 CLI and public C++ API — [Architecture L3611–L3613](ARCHITECTURE.md#L3611-L3613)
+  - [x] 13.3.1 Expose installable DDM::Core and ddm-inspect CLI — baseline evidence: tools/ddm-inspect.cpp; include/ddm; docs/GETTING-STARTED.md — [Architecture L3615–L3619](ARCHITECTURE.md#L3615-L3619)
+  - [ ] 13.3.2 Complete public API for registries, schemas, values, references, storage and tools — [Architecture L3621–L3625](ARCHITECTURE.md#L3621-L3625)
+  - [ ] 13.3.3 Provide stable commands for inspect/analyze/validate/convert/optimize — [Architecture L3627–L3631](ARCHITECTURE.md#L3627-L3631)
+  - [ ] 13.3.4 Provide commands for registry/schema, section, key, record and range inspection — [Architecture L3633–L3637](ARCHITECTURE.md#L3633-L3637)
+  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3639–L3643](ARCHITECTURE.md#L3639-L3643)
+  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3645–L3649](ARCHITECTURE.md#L3645-L3649)
 
 
 ## 14. Testing, performance and release
 
-- [ ] 14.1 Verification: local tests, properties, fuzzing and fault injection
-  - [x] 14.1.1 Maintain existing binary, document, transform, integer, decimal, view, lazy, blob, revisions and CLI test infrastructure — baseline evidence: tests; CMakeLists.txt; Makefile
-  - [x] 14.1.2 Maintain parser fuzz target, sanitizers and installed consumer test — baseline evidence: tests; CMakeLists.txt; Makefile
-  - [ ] 14.1.3 Build positive/negative tests per requirement and layout
-  - [ ] 14.1.4 Add property tests for checked arithmetic, canonicalization, re-encoding and conversion
-  - [ ] 14.1.5 Add dedicated fuzz targets for registry, schema, each profile, transform and mutation
-  - [ ] 14.1.6 Add concurrency and ThreadSanitizer coverage
-  - [ ] 14.1.7 Add fault injection for storage, provider, allocation and stream IO
-  - [ ] 14.1.8 Record coverage and gaps by requirement ID
+- [ ] 14.1 Verification: local tests, properties, fuzzing and fault injection — [Architecture L3654–L3656](ARCHITECTURE.md#L3654-L3656)
+  - [x] 14.1.1 Maintain existing binary, document, transform, integer, decimal, view, lazy, blob, revisions and CLI test infrastructure — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3658–L3662](ARCHITECTURE.md#L3658-L3662)
+  - [x] 14.1.2 Maintain parser fuzz target, sanitizers and installed consumer test — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3664–L3668](ARCHITECTURE.md#L3664-L3668)
+  - [ ] 14.1.3 Build positive/negative tests per requirement and layout — [Architecture L3670–L3674](ARCHITECTURE.md#L3670-L3674)
+  - [ ] 14.1.4 Add property tests for checked arithmetic, canonicalization, re-encoding and conversion — [Architecture L3676–L3680](ARCHITECTURE.md#L3676-L3680)
+  - [ ] 14.1.5 Add dedicated fuzz targets for registry, schema, each profile, transform and mutation — [Architecture L3682–L3686](ARCHITECTURE.md#L3682-L3686)
+  - [ ] 14.1.6 Add concurrency and ThreadSanitizer coverage — [Architecture L3688–L3692](ARCHITECTURE.md#L3688-L3692)
+  - [ ] 14.1.7 Add fault injection for storage, provider, allocation and stream IO — [Architecture L3694–L3698](ARCHITECTURE.md#L3694-L3698)
+  - [ ] 14.1.8 Record coverage and gaps by requirement ID — [Architecture L3700–L3704](ARCHITECTURE.md#L3700-L3704)
 
-- [ ] 14.2 Independent conformance and compatibility
-  - [x] 14.2.1 Pin and execute independent corpus with provider configurations — baseline evidence: ddm-conformance; .github/workflows/ci.yml; docs/IMPLEMENTATION-STATUS.md
-  - [x] 14.2.2 Use independent CLI and installed C++ adapter — baseline evidence: ddm-conformance; .github/workflows/ci.yml; docs/IMPLEMENTATION-STATUS.md
-  - [ ] 14.2.3 Provide positive and negative vectors for each supported mode and type
-    - [ ] 14.2.3.1 Add positive exact byte vectors for every reader layout
-    - [ ] 14.2.3.2 Add malformed/truncated vectors for every structural boundary
-    - [ ] 14.2.3.3 Add writer exact-byte fixtures independently of writer code
-  - [ ] 14.2.4 Provide independent writer byte comparisons and cross-reader interoperability
-  - [ ] 14.2.5 Test wire 1.0/1.1 version skew and unknown features
-  - [ ] 14.2.6 Publish per-profile read/write/validation evidence with explicit NOT_TESTED cells
-  - [ ] 14.2.7 Require reviewed report for each of nine v0.1.0 profiles
+- [ ] 14.2 Independent conformance and compatibility — [Architecture L3706–L3708](ARCHITECTURE.md#L3706-L3708)
+  - [x] 14.2.1 Pin and execute independent corpus with provider configurations — baseline evidence: ddm-conformance; .github/workflows/ci.yml; docs/IMPLEMENTATION-STATUS.md — [Architecture L3710–L3714](ARCHITECTURE.md#L3710-L3714)
+  - [x] 14.2.2 Use independent CLI and installed C++ adapter — baseline evidence: ddm-conformance; .github/workflows/ci.yml; docs/IMPLEMENTATION-STATUS.md — [Architecture L3716–L3720](ARCHITECTURE.md#L3716-L3720)
+  - [ ] 14.2.3 Provide positive and negative vectors for each supported mode and type — [Architecture L3722–L3726](ARCHITECTURE.md#L3722-L3726)
+    - [ ] 14.2.3.1 Add positive exact byte vectors for every reader layout — [Architecture L3728–L3732](ARCHITECTURE.md#L3728-L3732)
+    - [ ] 14.2.3.2 Add malformed/truncated vectors for every structural boundary — [Architecture L3734–L3738](ARCHITECTURE.md#L3734-L3738)
+    - [ ] 14.2.3.3 Add writer exact-byte fixtures independently of writer code — [Architecture L3740–L3744](ARCHITECTURE.md#L3740-L3744)
+  - [ ] 14.2.4 Provide independent writer byte comparisons and cross-reader interoperability — [Architecture L3747–L3751](ARCHITECTURE.md#L3747-L3751)
+  - [ ] 14.2.5 Test wire 1.0/1.1 version skew and unknown features — [Architecture L3753–L3757](ARCHITECTURE.md#L3753-L3757)
+  - [ ] 14.2.6 Publish per-profile read/write/validation evidence with explicit NOT_TESTED cells — [Architecture L3759–L3763](ARCHITECTURE.md#L3759-L3763)
+  - [ ] 14.2.7 Require reviewed report for each of nine v0.1.0 profiles — [Architecture L3765–L3769](ARCHITECTURE.md#L3765-L3769)
 
-- [ ] 14.3 Benchmarks and performance
-  - [x] 14.3.1 Provide runnable benchmark executable — baseline evidence: benchmarks/bench.cpp; benchmarks/README.md
-  - [ ] 14.3.2 Measure stored bytes including all metadata, throughput and latency
-  - [ ] 14.3.3 Benchmark fixed/variable/width table/bitpack/FOR/RLE/dictionary/adaptive encodings
-  - [ ] 14.3.4 Benchmark Standard/Schema/Packed and future row/column profiles
-  - [ ] 14.3.5 Benchmark full-copy vs block snapshots, byte vs semantic delta and buffered/lazy/mapped reads
-  - [ ] 14.3.6 Add regression baselines and reproducible workload generator
+- [ ] 14.3 Benchmarks and performance — [Architecture L3771–L3773](ARCHITECTURE.md#L3771-L3773)
+  - [x] 14.3.1 Provide runnable benchmark executable — baseline evidence: benchmarks/bench.cpp; benchmarks/README.md — [Architecture L3775–L3779](ARCHITECTURE.md#L3775-L3779)
+  - [ ] 14.3.2 Measure stored bytes including all metadata, throughput and latency — [Architecture L3781–L3785](ARCHITECTURE.md#L3781-L3785)
+  - [ ] 14.3.3 Benchmark fixed/variable/width table/bitpack/FOR/RLE/dictionary/adaptive encodings — [Architecture L3787–L3791](ARCHITECTURE.md#L3787-L3791)
+  - [ ] 14.3.4 Benchmark Standard/Schema/Packed and future row/column profiles — [Architecture L3793–L3797](ARCHITECTURE.md#L3793-L3797)
+  - [ ] 14.3.5 Benchmark full-copy vs block snapshots, byte vs semantic delta and buffered/lazy/mapped reads — [Architecture L3799–L3803](ARCHITECTURE.md#L3799-L3803)
+  - [ ] 14.3.6 Add regression baselines and reproducible workload generator — [Architecture L3805–L3809](ARCHITECTURE.md#L3805-L3809)
 
-- [ ] 14.4 Build, distribution and release
-  - [x] 14.4.1 Maintain C++20 CMake/Make, installed package consumer and optional providers — baseline evidence: CMakeLists.txt; Makefile; release/release.json; scripts/release.py; .github/workflows
-  - [x] 14.4.2 Maintain Linux GCC/Clang, Windows MSVC, macOS, sanitizer, provider and conformance CI definitions — baseline evidence: CMakeLists.txt; Makefile; release/release.json; scripts/release.py; .github/workflows
-  - [x] 14.4.3 Maintain manifest-driven source candidate staging — baseline evidence: CMakeLists.txt; Makefile; release/release.json; scripts/release.py; .github/workflows
-  - [ ] 14.4.4 Add AArch64, broader provider combinations and ThreadSanitizer coverage
-  - [ ] 14.4.5 Add reproducible source ZIP/TAR.GZ checksums and install verification on supported platforms
-  - [ ] 14.4.6 Run release.py check, readiness and gate on final candidate
-    - [ ] 14.4.6.1 Run existing Make and CMake tests before and after change
-    - [ ] 14.4.6.2 Run enabled/disabled provider matrices and installed consumer
-    - [ ] 14.4.6.3 Run manifest check, readiness and gate
-  - [ ] 14.4.7 Review tested commit, spec/corpus pin, ancestry and release-only tree differences
-  - [ ] 14.4.8 Publish v0.1.0 only after authorized release and reviewed evidence
+- [ ] 14.4 Build, distribution and release — [Architecture L3811–L3813](ARCHITECTURE.md#L3811-L3813)
+  - [x] 14.4.1 Maintain C++20 CMake/Make, installed package consumer and optional providers — baseline evidence: CMakeLists.txt; Makefile; release/release.json; scripts/release.py; .github/workflows — [Architecture L3815–L3819](ARCHITECTURE.md#L3815-L3819)
+  - [x] 14.4.2 Maintain Linux GCC/Clang, Windows MSVC, macOS, sanitizer, provider and conformance CI definitions — baseline evidence: CMakeLists.txt; Makefile; release/release.json; scripts/release.py; .github/workflows — [Architecture L3821–L3825](ARCHITECTURE.md#L3821-L3825)
+  - [x] 14.4.3 Maintain manifest-driven source candidate staging — baseline evidence: CMakeLists.txt; Makefile; release/release.json; scripts/release.py; .github/workflows — [Architecture L3827–L3831](ARCHITECTURE.md#L3827-L3831)
+  - [ ] 14.4.4 Add AArch64, broader provider combinations and ThreadSanitizer coverage — [Architecture L3833–L3837](ARCHITECTURE.md#L3833-L3837)
+  - [ ] 14.4.5 Add reproducible source ZIP/TAR.GZ checksums and install verification on supported platforms — [Architecture L3839–L3843](ARCHITECTURE.md#L3839-L3843)
+  - [ ] 14.4.6 Run release.py check, readiness and gate on final candidate — [Architecture L3845–L3849](ARCHITECTURE.md#L3845-L3849)
+    - [ ] 14.4.6.1 Run existing Make and CMake tests before and after change — [Architecture L3851–L3855](ARCHITECTURE.md#L3851-L3855)
+    - [ ] 14.4.6.2 Run enabled/disabled provider matrices and installed consumer — [Architecture L3857–L3861](ARCHITECTURE.md#L3857-L3861)
+    - [ ] 14.4.6.3 Run manifest check, readiness and gate — [Architecture L3863–L3867](ARCHITECTURE.md#L3863-L3867)
+  - [ ] 14.4.7 Review tested commit, spec/corpus pin, ancestry and release-only tree differences — [Architecture L3870–L3874](ARCHITECTURE.md#L3870-L3874)
+  - [ ] 14.4.8 Publish v0.1.0 only after authorized release and reviewed evidence — [Architecture L3876–L3880](ARCHITECTURE.md#L3876-L3880)
 
 
 ## 15. Function and database integration
 
-- [ ] 15.1 Function metadata, DDM-IR and runtime boundary
-  - [ ] 15.1.1 Specify function and dependency registry metadata
-    - [ ] 15.1.1.1 Grammar or interface review
-    - [ ] 15.1.1.2 Acceptance evidence
-  - [ ] 15.1.2 Specify FUNCTION_REF and closure value framing
-    - [ ] 15.1.2.1 Grammar or interface review
-    - [ ] 15.1.2.2 Acceptance evidence
-  - [ ] 15.1.3 Implement inert metadata reader/writer and inspection
-  - [ ] 15.1.4 Define universal/multi-language implementation selection contract
-    - [ ] 15.1.4.1 Grammar or interface review
-    - [ ] 15.1.4.2 Acceptance evidence
-  - [ ] 15.1.5 Specify separate DDM-IR/runtime trust and sandbox integration
-    - [ ] 15.1.5.1 Grammar or interface review
-    - [ ] 15.1.5.2 Acceptance evidence
-  - [ ] 15.1.6 Add negative metadata and unknown required capability vectors
+- [ ] 15.1 Function metadata, DDM-IR and runtime boundary — [Architecture L3885–L3887](ARCHITECTURE.md#L3885-L3887)
+  - [ ] 15.1.1 Specify function and dependency registry metadata — [Architecture L3889–L3893](ARCHITECTURE.md#L3889-L3893)
+    - [ ] 15.1.1.1 Grammar or interface review — [Architecture L3895–L3897](ARCHITECTURE.md#L3895-L3897)
+    - [ ] 15.1.1.2 Acceptance evidence — [Architecture L3899–L3901](ARCHITECTURE.md#L3899-L3901)
+  - [ ] 15.1.2 Specify FUNCTION_REF and closure value framing — [Architecture L3903–L3907](ARCHITECTURE.md#L3903-L3907)
+    - [ ] 15.1.2.1 Grammar or interface review — [Architecture L3909–L3911](ARCHITECTURE.md#L3909-L3911)
+    - [ ] 15.1.2.2 Acceptance evidence — [Architecture L3913–L3915](ARCHITECTURE.md#L3913-L3915)
+  - [ ] 15.1.3 Implement inert metadata reader/writer and inspection — [Architecture L3917–L3921](ARCHITECTURE.md#L3917-L3921)
+  - [ ] 15.1.4 Define universal/multi-language implementation selection contract — [Architecture L3923–L3927](ARCHITECTURE.md#L3923-L3927)
+    - [ ] 15.1.4.1 Grammar or interface review — [Architecture L3929–L3931](ARCHITECTURE.md#L3929-L3931)
+    - [ ] 15.1.4.2 Acceptance evidence — [Architecture L3933–L3935](ARCHITECTURE.md#L3933-L3935)
+  - [ ] 15.1.5 Specify separate DDM-IR/runtime trust and sandbox integration — [Architecture L3937–L3941](ARCHITECTURE.md#L3937-L3941)
+    - [ ] 15.1.5.1 Grammar or interface review — [Architecture L3943–L3945](ARCHITECTURE.md#L3943-L3945)
+    - [ ] 15.1.5.2 Acceptance evidence — [Architecture L3947–L3949](ARCHITECTURE.md#L3947-L3949)
+  - [ ] 15.1.6 Add negative metadata and unknown required capability vectors — [Architecture L3951–L3955](ARCHITECTURE.md#L3951-L3955)
 
-- [ ] 15.2 Database integration boundary and long-term program
-  - [ ] 15.2.1 Define stable storage interfaces for row, column, KV, LSM, graph, time-series and hybrid engines
-    - [ ] 15.2.1.1 Grammar or interface review
-    - [ ] 15.2.1.2 Acceptance evidence
-  - [ ] 15.2.2 Define database catalog interchange and schema evolution interface
-    - [ ] 15.2.2.1 Grammar or interface review
-    - [ ] 15.2.2.2 Acceptance evidence
-  - [ ] 15.2.3 Define page/record manager and buffer pool integration
-    - [ ] 15.2.3.1 Grammar or interface review
-    - [ ] 15.2.3.2 Acceptance evidence
-  - [ ] 15.2.4 Define WAL/checkpoint/MVCC integration contract
-    - [ ] 15.2.4.1 Grammar or interface review
-    - [ ] 15.2.4.2 Acceptance evidence
-  - [ ] 15.2.5 Define index and scan interfaces for planner/executor
-    - [ ] 15.2.5.1 Grammar or interface review
-    - [ ] 15.2.5.2 Acceptance evidence
-  - [ ] 15.2.6 Define single-file and multi-file catalog/maintenance integration
-    - [ ] 15.2.6.1 Grammar or interface review
-    - [ ] 15.2.6.2 Acceptance evidence
-  - [ ] 15.2.7 Require separate DB crash, concurrency, query correctness and runtime evidence
+- [ ] 15.2 Database integration boundary and long-term program — [Architecture L3957–L3959](ARCHITECTURE.md#L3957-L3959)
+  - [ ] 15.2.1 Define stable storage interfaces for row, column, KV, LSM, graph, time-series and hybrid engines — [Architecture L3961–L3965](ARCHITECTURE.md#L3961-L3965)
+    - [ ] 15.2.1.1 Grammar or interface review — [Architecture L3967–L3969](ARCHITECTURE.md#L3967-L3969)
+    - [ ] 15.2.1.2 Acceptance evidence — [Architecture L3971–L3973](ARCHITECTURE.md#L3971-L3973)
+  - [ ] 15.2.2 Define database catalog interchange and schema evolution interface — [Architecture L3975–L3979](ARCHITECTURE.md#L3975-L3979)
+    - [ ] 15.2.2.1 Grammar or interface review — [Architecture L3981–L3983](ARCHITECTURE.md#L3981-L3983)
+    - [ ] 15.2.2.2 Acceptance evidence — [Architecture L3985–L3987](ARCHITECTURE.md#L3985-L3987)
+  - [ ] 15.2.3 Define page/record manager and buffer pool integration — [Architecture L3989–L3993](ARCHITECTURE.md#L3989-L3993)
+    - [ ] 15.2.3.1 Grammar or interface review — [Architecture L3995–L3997](ARCHITECTURE.md#L3995-L3997)
+    - [ ] 15.2.3.2 Acceptance evidence — [Architecture L3999–L4001](ARCHITECTURE.md#L3999-L4001)
+  - [ ] 15.2.4 Define WAL/checkpoint/MVCC integration contract — [Architecture L4003–L4007](ARCHITECTURE.md#L4003-L4007)
+    - [ ] 15.2.4.1 Grammar or interface review — [Architecture L4009–L4011](ARCHITECTURE.md#L4009-L4011)
+    - [ ] 15.2.4.2 Acceptance evidence — [Architecture L4013–L4015](ARCHITECTURE.md#L4013-L4015)
+  - [ ] 15.2.5 Define index and scan interfaces for planner/executor — [Architecture L4017–L4021](ARCHITECTURE.md#L4017-L4021)
+    - [ ] 15.2.5.1 Grammar or interface review — [Architecture L4023–L4025](ARCHITECTURE.md#L4023-L4025)
+    - [ ] 15.2.5.2 Acceptance evidence — [Architecture L4027–L4029](ARCHITECTURE.md#L4027-L4029)
+  - [ ] 15.2.6 Define single-file and multi-file catalog/maintenance integration — [Architecture L4031–L4035](ARCHITECTURE.md#L4031-L4035)
+    - [ ] 15.2.6.1 Grammar or interface review — [Architecture L4037–L4039](ARCHITECTURE.md#L4037-L4039)
+    - [ ] 15.2.6.2 Acceptance evidence — [Architecture L4041–L4043](ARCHITECTURE.md#L4041-L4043)
+  - [ ] 15.2.7 Require separate DB crash, concurrency, query correctness and runtime evidence — [Architecture L4045–L4049](ARCHITECTURE.md#L4045-L4049)
 
 
 ## Release evidence checklist (cross-reference; not a separate completion score)
