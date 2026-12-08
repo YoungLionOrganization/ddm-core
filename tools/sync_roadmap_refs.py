@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Synchronize or check exact numbered architecture references in ROADMAP.md."""
+"""Synchronize or check exact architecture references in ROADMAP.md and AGENTS.md."""
 import argparse
 import re
 from pathlib import Path
@@ -76,15 +76,29 @@ def main():
     arch = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
     path = ROOT / "ROADMAP.md"
     old = path.read_text(encoding="utf-8")
+    agent_path = ROOT / "AGENTS.md"
+    old_agent = agent_path.read_text(encoding="utf-8")
     try:
         updated, count = synchronize(arch, old)
+        first_section = ranges(arch).get("1")
+        if first_section is None or first_section[0] <= 1:
+            raise ValueError("missing shared architecture preamble")
+        preamble_end = first_section[0] - 1
+        def sync_preamble(text):
+            return re.sub(r"ARCHITECTURE\.md#L1-L\d+",
+                          f"ARCHITECTURE.md#L1-L{preamble_end}", text)
+        updated = sync_preamble(updated)
+        updated_agent = sync_preamble(old_agent)
     except ValueError as error:
         parser.error(str(error))
-    if args.check and updated != old:
-        parser.exit(1, "Roadmap references are stale; run python3 tools/sync_roadmap_refs.py\n")
-    if not args.check and updated != old:
-        path.write_text(updated, encoding="utf-8")
-    print(f"{count} numbered architecture references verified")
+    if args.check and (updated != old or updated_agent != old_agent):
+        parser.exit(1, "Architecture references are stale; run python3 tools/sync_roadmap_refs.py\n")
+    if not args.check:
+        if updated != old:
+            path.write_text(updated, encoding="utf-8")
+        if updated_agent != old_agent:
+            agent_path.write_text(updated_agent, encoding="utf-8")
+    print(f"{count} numbered architecture references and shared preamble verified")
 
 
 if __name__ == "__main__":
