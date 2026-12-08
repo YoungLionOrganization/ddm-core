@@ -899,6 +899,115 @@ Independent reference sequence; high K, custom widths, bit patterns, missing/nul
 1M/10M/100M and millions per format; retained/peak/scratch/RSS, p50/p95/p99, load/save, edits, x86-64/AArch64 and scalar/SIMD where available.
 
 
+### 3.4. UUID (candidate 0x0B) — fixed-width identity
+
+Owner-approved logical type direction; exact allocation and wire activation remain pending. [UUID-DESIGN.md](docs/UUID-DESIGN.md), WD-037–039. Fixed 16 RFC octets, LEN=16, private packed RAM and ordinary API.
+
+#### 3.4.1. Approve UUID logical identity and interoperable wire contract
+
+WD-037: candidate 0x0B; exactly 16 bytes in RFC octet order; unchanged true LEN and existing version negotiation.
+
+##### 3.4.1.1. Review candidate Type ID and feature/version activation
+
+Confirm reserved code, no existing format/profile collision, legacy rejection before unsupported parse.
+
+##### 3.4.1.2. Define exact 16-byte scalar and context dispatch
+
+Ordinary LEN=16, dynamic outer length includes type prefix, fixed schema/packed stride, reject all other widths.
+
+##### 3.4.1.3. Define RFC octet order and explicit GUID adapter
+
+No UINT-style little-endian reversal; Microsoft mixed-endian conversion only explicit.
+
+##### 3.4.1.4. Define variant/version, Nil/Max and unknown layout policy
+
+Preserve every accepted byte; strict validation separate from storage; no Nil/null conflation.
+
+#### 3.4.2. Implement generic UUID API and exact identity operations
+
+Ordinary field/element API; fixed raw bytes and RFC semantics; no auto reference resolution.
+
+##### 3.4.2.1. Implement UuidView and fixed owning UUID value
+
+Bounded view/ownership, version/variant and nil/max inspection, generic access.
+
+##### 3.4.2.2. Implement strict canonical text and explicit representation adapters
+
+ASCII hex-dash parser/formatter, optional URN/GUID/bytes adapter; malformed rejection.
+
+##### 3.4.2.3. Implement exact equality, lexicographic ordering and hashing
+
+All 16 bytes plus type; map/set keys and canonical identity; no implicit coercion.
+
+##### 3.4.2.4. Integrate UUID schema, registry identity, index and delta adapters
+
+Explicit mapping, no auto uniqueness/auth or replacing local ID widths; version/nonnil constraints optional.
+
+##### 3.4.2.5. Implement checked version-specific inspection
+
+Timestamp extraction only for applicable variant/version; no privacy-sensitive automatic logging.
+
+#### 3.4.3. Implement optional safe UUID generation
+
+WD-038: core storage independent from providers. Generation explicit; review v4/v7 first.
+
+##### 3.4.3.1. Implement v4 generation with secure entropy provider
+
+No predictable fallback; correct variant/version bits; provider-disabled errors.
+
+##### 3.4.3.2. Implement v7 generation with clock and monotonicity policy
+
+Checked timestamp, counter/entropy, same-ms bursts, rollback and exhaustion; no global uniqueness claim.
+
+##### 3.4.3.3. Review interoperable legacy and name-based generation
+
+v3/v5 for compatibility, v1/v6 privacy, v2/v8 explicit scope; not security tokens.
+
+##### 3.4.3.4. Test injectable clock/entropy, concurrent generation and failure
+
+Deterministic test providers only, no implicit generation on read.
+
+#### 3.4.4. Implement lossless packed UUID memory independent of wire
+
+WD-039: default 16*N raw payload, no per-element version tags, pointer, padding or object.
+
+##### 3.4.4.1. Implement fixed-stride UUID array and retained/mapped view
+
+Checked stride, O(1) index, no additional per-element type/version metadata.
+
+##### 3.4.4.2. Implement optional exact dictionary, constant and run modes
+
+Full identity collision check, bounded lookup, compare metadata and scratch.
+
+##### 3.4.4.3. Evaluate common-prefix and constant-bit block elision
+
+Restore exact bytes; mixed variants supported; v4 122-bit candidate and v7 prefix only after verification.
+
+##### 3.4.4.4. Implement bounded mutation and planner integration
+
+Copy-on-write blocks, null/missing planes, measured cost and raw fallback; private RAM state never serialized.
+
+#### 3.4.5. Verify UUID conformance and performance
+
+Spec review and independent vectors required; no completed claim from documentation.
+
+##### 3.4.5.1. Publish independent RFC sample and malformed wire fixtures
+
+Lengths, widths, version/variant, nil/max, exact order, dynamic/nested/schema/packed and legacy compatibility.
+
+##### 3.4.5.2. Test text/GUID, identity/hash and generic serialization integration
+
+Exact byte preservation, duplicate keys, width migration, provider-independent read.
+
+##### 3.4.5.3. Fuzz packed modes, views, budget and mutation
+
+Exact oracle, high cardinality, collision, prefix/bit restoration, lifetime.
+
+##### 3.4.5.4. Benchmark 1M/10M/100M mixed UUIDs through public API
+
+Raw versus text/prefix/palette, peak and retained memory, load/save and random access.
+
+
 ## 4. Registries, schemas and object identity
 
 ### 4.1. Field and type registries

@@ -46,6 +46,10 @@ Each decision has a permanent WD identifier; keep resolved entries and link the 
 | WD-035 | Expanded COLOR descriptor semantics and registry evolution | 3.3.9 | Review candidate formats, fixed width, stable allocation, accepted raw bit patterns, profile/context representation and unsupported combinations. No new physical field. |
 | WD-036 | COLOR RAM planner policy and lookup/lifecycle evidence | 3.3.10–3.3.11 | Review private block modes, global/local tag costs, memory ceilings, generic API, copy-on-write and reproducible benchmarks. Do not persist RAM metadata. |
 
+| WD-037 | UUID logical type allocation, RFC octet order and wire activation | 3.4.1–3.4.2 | Candidate 0x0B; actual LEN=16, existing framing, exact RFC bytes, variant/version inspection, unknown layout and key/canonical contract; independent fixtures. |
+| WD-038 | UUID generation and optional providers | 3.4.3 | Explicit secure entropy/clock, v4/v7 policy, legacy/name-based compatibility, privacy and failure semantics; storage independent. |
+| WD-039 | UUID packed RAM and exact compression modes | 3.4.4–3.4.5 | Fixed stride, optional exact dictionary/prefix/constant bits, no extra version tags or wire metadata; verify memory and public API latency. |
+
 Status: every row above is OPEN. Earlier reviewed subfeatures may exist; the broader contract remains unresolved. For COLOR see [COLOR-DESIGN.md](COLOR-DESIGN.md). The owner requested this new logical type and fixed-format storage direction; numeric allocation and final framing are still proposed pending review.
 
 ## Decision record template

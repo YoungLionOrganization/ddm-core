@@ -200,6 +200,34 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.3.11.5 Fuzz exact identity, mixed format indexes, budget and ownership boundaries
     - [ ] 3.3.11.6 Record reproducible memory and latency benchmarks through public API
 
+- [ ] 3.4 UUID (candidate 0x0B) — fixed-width identity
+  - [ ] 3.4.1 Approve UUID logical identity and interoperable wire contract
+    - [ ] 3.4.1.1 Review candidate Type ID and feature/version activation
+    - [ ] 3.4.1.2 Define exact 16-byte scalar and context dispatch
+    - [ ] 3.4.1.3 Define RFC octet order and explicit GUID adapter
+    - [ ] 3.4.1.4 Define variant/version, Nil/Max and unknown layout policy
+  - [ ] 3.4.2 Implement generic UUID API and exact identity operations
+    - [ ] 3.4.2.1 Implement UuidView and fixed owning UUID value
+    - [ ] 3.4.2.2 Implement strict canonical text and explicit representation adapters
+    - [ ] 3.4.2.3 Implement exact equality, lexicographic ordering and hashing
+    - [ ] 3.4.2.4 Integrate UUID schema, registry identity, index and delta adapters
+    - [ ] 3.4.2.5 Implement checked version-specific inspection
+  - [ ] 3.4.3 Implement optional safe UUID generation
+    - [ ] 3.4.3.1 Implement v4 generation with secure entropy provider
+    - [ ] 3.4.3.2 Implement v7 generation with clock and monotonicity policy
+    - [ ] 3.4.3.3 Review interoperable legacy and name-based generation
+    - [ ] 3.4.3.4 Test injectable clock/entropy, concurrent generation and failure
+  - [ ] 3.4.4 Implement lossless packed UUID memory independent of wire
+    - [ ] 3.4.4.1 Implement fixed-stride UUID array and retained/mapped view
+    - [ ] 3.4.4.2 Implement optional exact dictionary, constant and run modes
+    - [ ] 3.4.4.3 Evaluate common-prefix and constant-bit block elision
+    - [ ] 3.4.4.4 Implement bounded mutation and planner integration
+  - [ ] 3.4.5 Verify UUID conformance and performance
+    - [ ] 3.4.5.1 Publish independent RFC sample and malformed wire fixtures
+    - [ ] 3.4.5.2 Test text/GUID, identity/hash and generic serialization integration
+    - [ ] 3.4.5.3 Fuzz packed modes, views, budget and mutation
+    - [ ] 3.4.5.4 Benchmark 1M/10M/100M mixed UUIDs through public API
+
 ## 4. Registries, schemas and object identity
 
 - [ ] 4.1 Field and type registries
