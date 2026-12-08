@@ -4,6 +4,8 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
 
 ## Rules for agents and maintainers
 
+Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-OPEN.md); the COLOR design candidate is in [COLOR-DESIGN.md](docs/COLOR-DESIGN.md). Design approval and implementation evidence are separate.
+
 - Stable hierarchical requirement IDs match ARCHITECTURE.md. Add new IDs without renumbering existing ones. A checkbox is a narrow independently checkable deliverable, not a profile completion claim.
 - `[x]` means the narrow capability is documented as implemented/exercised in the baseline repository audit (or directly visible configuration). It does **not** mean a new test run was performed for this documentation change. `[ ]` means incomplete, missing, unverified or awaiting a spec decision; do not infer that all underlying code is absent.
 - Parent checkboxes are derived: checked only if every child is checked. When a task is partially complete, split it into stable new child IDs and record evidence; never mark an entire parent complete because one case passed.
@@ -111,6 +113,51 @@ Audit baseline: `898d6798977bf362f62c9c469b6c9bdf610948692f9a547443950b147a231bd
   - [ ] 3.2.6 Support lazy borrowed composite traversal and streaming canonical hashes
   - [ ] 3.2.7 Implement recursive lossless width re-encoding for every supported context
   - [ ] 3.2.8 Add independent canonical fixtures for scalar, composite, custom and reference cases
+
+
+- [ ] 3.3 COLOR (candidate 0x0A) — format-aware fixed-size values (design pending)
+  - [ ] 3.3.1 Allocate one logical COLOR type and separate format namespace
+    - [ ] 3.3.1.1 Review Type ID allocation in ddm-spec
+    - [ ] 3.3.1.2 Define ColorFormatId registry and descriptor lifecycle
+    - [ ] 3.3.1.3 Add COLOR capability dispatch for approved version
+  - [ ] 3.3.2 Define versioned COLOR wire framing and fixed-extent rules
+    - [ ] 3.3.2.1 Review generic LEN envelope versus specialized FMT slot
+    - [ ] 3.3.2.2 Define selector width and unknown-format policy
+    - [ ] 3.3.2.3 Define fixed channel order, byte order and padding rules
+    - [ ] 3.3.2.4 Implement reader and writer with exact byte-boundary checks
+    - [ ] 3.3.2.5 Implement nested and schema context dispatch
+  - [ ] 3.3.3 Define COLOR format and color-space semantics
+    - [ ] 3.3.3.1 Specify integer gray, RGB332/565/555, RGB/BGR and alpha-packed formats
+    - [ ] 3.3.3.2 Specify CMYK, HSV/HSL and high-precision formats
+    - [ ] 3.3.3.3 Define shared color-space/profile identity and alpha mode
+    - [ ] 3.3.3.4 Define raw bytes, channel and packed unsigned accessor semantics
+    - [ ] 3.3.3.5 Review custom formats, palette references and HDR extensions
+  - [ ] 3.3.4 Implement packed homogeneous COLOR arrays and zero-copy access
+    - [ ] 3.3.4.1 Implement immutable ColorFormatDescriptor and borrowed ColorView
+    - [ ] 3.3.4.2 Implement owning fixed-format ColorArray and retained ColorArrayView
+    - [ ] 3.3.4.3 Implement zero-copy/mapped and lazy fixed-format access
+    - [ ] 3.3.4.4 Implement SoA channel buffers and bulk iteration
+    - [ ] 3.3.4.5 Implement staged mutation, slicing and bounded growth
+  - [ ] 3.3.5 Implement adaptive mixed-format storage and exact palettes
+    - [ ] 3.3.5.1 Implement local format/context dictionary and bit-packed tag plane
+    - [ ] 3.3.5.2 Implement interleaved mixed payload with bounded block checkpoints
+    - [ ] 3.3.5.3 Implement per-format dense pools with rank/checkpoint access
+    - [ ] 3.3.5.4 Implement homogeneous format runs and adaptive blocks
+    - [ ] 3.3.5.5 Implement exact palette/dictionary and constant/RLE encodings
+    - [ ] 3.3.5.6 Integrate memory/storage cost planner and bounded fallback
+  - [ ] 3.3.6 Provide explicit loss-aware conversion and typed equality
+    - [ ] 3.3.6.1 Implement safe integer channel extraction, packing and exact expansion
+    - [ ] 3.3.6.2 Implement explicit rounding and gamut/alpha policy
+    - [ ] 3.3.6.3 Implement color-space transforms and optional ICC provider interface
+    - [ ] 3.3.6.4 Define and implement typed canonical equality/hash and comparison
+    - [ ] 3.3.6.5 Expose typed constructors, conversion reports and optional application adapters
+  - [ ] 3.3.7 Validate COLOR independently and measure memory/performance
+    - [ ] 3.3.7.1 Create independent exact wire fixtures for all approved formats
+    - [ ] 3.3.7.2 Verify existing and new reader/writer compatibility
+    - [ ] 3.3.7.3 Test malformed packed, mixed, palette and nullable collections
+    - [ ] 3.3.7.4 Test lifecycle, concurrent reads and mutation failures
+    - [ ] 3.3.7.5 Benchmark 1M/10M/100M colors under representative distributions
+    - [ ] 3.3.7.6 Record reviewed conformance and update supported capability matrix
 
 
 ## 4. Registries, schemas and object identity

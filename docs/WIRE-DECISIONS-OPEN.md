@@ -1,0 +1,58 @@
+# Open wire decisions and decision register
+
+Updated 2026-12-08. This is a persistent backlog of unresolved wire contracts, not a normative allocation table. Read [architecture](../ARCHITECTURE.md), [roadmap](../ROADMAP.md), [DDM specification decisions](https://github.com/YoungLionOrganization/ddm-spec/blob/main/DECISIONS.md) and applicable versioned grammar. Do not implement speculative codes as existing 1.0/1.1 behavior. A design note or test-only prototype is not approval.
+
+## Review protocol
+
+Each decision has a permanent WD identifier; keep resolved entries and link the approved ddm-spec decision, version, compatible reader/writer behavior, independently authored positive and malformed vectors, affected roadmap requirements and implementation evidence. Record rejected alternatives and costs. If decisions are split, retain the old ID and add child IDs. Required-feature negotiation must fail before parsing unsupported framing. Independent physical length/offset boundaries must remain recoverable for unknown optional data. No change to old wire rules without explicit version negotiation.
+
+| ID | Unresolved decision | Related roadmap | Required outcome |
+| --- | --- | --- | --- |
+| WD-001 | Metadata widths greater than 8 bytes | 2.1.4, 2.1.7 | Extended magnitude framing, checked host narrowing, allocation limits and legacy vectors; logical INT/UINT already independent of native width. |
+| WD-002 | Bootstrap/header extent beyond 65535 bytes | 2.2.5 | Versioned bootstrap, header discovery and bounds; do not reinterpret current 16-byte prefix. |
+| WD-003 | Extended profile ID, profile version and root options | 2.2.5, 2.2.6 | Separate identifier namespace, required/optional capabilities and version negotiation. |
+| WD-004 | Section directory placement, inheritance and extension discovery | 2.2.5–2.2.8, 9.1.6 | Explicit offset origin, width scope, compatibility and skipping rules. |
+| WD-005 | Registry scope and inheritance wire grammar | 4.1.5 | File/section/schema/nested scope linkage, precedence, override and cycle rejection. |
+| WD-006 | Persistent registry identity, aliases and retirement | 4.1.6–4.1.7 | Stable namespaces, ID non-reuse, migration and explicit remapping. |
+| WD-007 | Stable Object Identity and relocation | 4.3.3–4.3.6, 9.1.5 | Object identity and generation independent of physical location; define stale/dangling references. |
+| WD-008 | Cross-container and external reference grammar | 4.3.4, 4.3.7 | Stable target identity, version/hash and explicit bounded resolver, no automatic IO. |
+| WD-009 | Persisted growth policies and overflow/segment grammar | 4.2.4, 5.2.4–5.2.5, 7.1.8 | STRICT, value/block/schema growth, relocate, overflow and new segment semantics; exact policy identifiers remain proposals. |
+| WD-010 | FLOAT arithmetic, canonical NaN and extended precision | 3.1.7, 3.1.9 | Width/precision/rounding, equality and order; version alternative encodings; preserve existing binary32/64. |
+| WD-011 | Cross-registry canonical compound identity | 3.2.4–3.2.5 | Stable field/custom/ref identity; distinct physical, logical, numeric equality; composite keys and SET uniqueness. |
+| WD-012 | Persistent semantic delta | 10.2.5–10.2.8 | Versioned typed paths, guards, operations, conflicts, atomic application and compatibility. |
+| WD-013 | General encoding registry and composition | 5.1.3–5.1.8, 12.1.3–12.1.4 | Encoding descriptors, bit order, width table, signed/wide bitpack, FOR, deltas and ordered transforms; exact length and budget checks. |
+| WD-014 | General integrity and digital signature framing | 12.1.6–12.1.7 | Versioned covered bytes, physical vs logical canonical signatures, trust/provider policy and independent vectors. |
+| WD-015 | RowPageDDM grammar | 11.1 | Page/slot/generation/overflow, compaction and recovery contract. |
+| WD-016 | ColumnarDDM grammar | 11.2 | Row group/column descriptors, null/presence/offset framing, schema inference and independent full-file example. |
+| WD-017 | KeyValueDDM grammar | 11.3 | Key identity, comparator, index, collision and tombstone semantics. |
+| WD-018 | IndexDDM grammar | 11.4 | Node/bucket and target identity, source generation, exact validation. |
+| WD-019 | SortedRunDDM grammar | 11.5 | Run/block/restart/index, ordering and tombstones. |
+| WD-020 | JournalDDM grammar | 11.6 | Record/sequence/checksum, committed prefix, explicit recovery mode. |
+| WD-021 | EventDDM grammar | 11.7 | Event identity, ordering, timestamp and replay semantics. |
+| WD-022 | GraphDDM grammar | 11.8 | Stable vertices/edges, adjacency, cycles and properties. |
+| WD-023 | SparseDDM grammar | 11.9 | Shape, coordinate/index order, duplicate and implicit-default semantics. |
+| WD-024 | TimeSeriesDDM grammar | 11.10 | Time base, sample schema, delta/restart and late-arrival policy. |
+| WD-025 | TensorDDM grammar | 11.11 | Shape/order/stride, tiles, sparse/null semantics and safe bounds. |
+| WD-026 | Temporal/extended scalar and dynamic descriptor contexts | 3.1.8, 3.1.10 | Units/epoch, supported payload types, legal DYNAMIC locations; independent empty descriptor checks. |
+| WD-027 | Persistent schema policies and mixed physical layouts | 4.2.4–4.2.8, 7.1.9 | Logical vs layout identities, constraints, mixed layouts, migration/remapping. |
+| WD-028 | Snapshot catalog/retention/GC and delta catalogs | 10.1.4–10.1.7, 10.2.7 | Durable roots, reader pins, reachability and chain identity. |
+| WD-029 | Authenticated reuse, key rotation and Blob chunk mutation | 10.5.4–10.5.6, 12.1.5 | Define authenticated scope, fresh nonces and safe reuse after placement changes. |
+| WD-030 | Function/closure and inert metadata grammar | 15.1 | Function and dependency identity, signature, captured values and no implicit execution. |
+| WD-031 | Built-in COLOR logical type candidate 0x0A | 3.3.1 | Check allocation with ddm-spec; distinct ColorFormat IDs; required feature/version, legacy unknown-type behavior. |
+| WD-032 | COLOR format selector replacing the ordinary per-value LEN in specialized layouts | 3.3.2 | Owner proposal: format fixes physical byte width. Review generic length-delimited compatibility, exact selector widths, unknown formats, nested and dynamic frames, and opaque optional preservation. Never reinterpret LEN in 1.0/1.1. |
+| WD-033 | COLOR format, color-space and alpha semantics | 3.3.3, 3.3.6 | Versioned component order, packed bits, sample kind, transfer function, primaries, reference white, profile, alpha, rounding/gamut policy; independent vectors. |
+| WD-034 | COLOR collection and packed memory layouts | 3.3.4–3.3.5 | Shared format descriptors, mixed tags/checkpoints, palette identity, zero-copy views, conversion contracts and measured cost; no mandatory object per element. |
+
+Status: every row above is OPEN. Earlier reviewed subfeatures may exist; the broader contract remains unresolved. For COLOR see [COLOR-DESIGN.md](COLOR-DESIGN.md). The owner requested this new logical type and fixed-format storage direction; numeric allocation and final framing are still proposed pending review.
+
+## Decision record template
+
+- ID / date / owner:
+- Status: OPEN / PROPOSED / APPROVED / SUPERSEDED / REJECTED
+- Affected format versions, profiles and contexts:
+- Invariant and requirements:
+- Alternatives and total byte/CPU/memory cost:
+- Chosen binary grammar (field order, width, bounds, offset origin, unknown required/optional behavior):
+- Old reader/new file; new reader/old file:
+- Independent positive and malformed vectors:
+- ddm-spec decision link; core implementation/test commits; conformance pin and report:

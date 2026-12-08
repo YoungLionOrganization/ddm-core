@@ -5,6 +5,8 @@
 
 ## How to use this document
 
+Persistent unresolved decisions: [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-OPEN.md). Review these before assigning new identifiers or changing framing.
+
 This is the persistent context for humans and coding agents working on the Dynamic Data Model C++20 reference core. It consolidates the established DDM design, the prior completion prompts, the current implementation audit and the full long-term architecture. It deliberately distinguishes an implemented subset, a design target and a frozen wire rule. A requirement here is not permission to claim that it is implemented.
 
 **Authority order:** owner-approved invariants and decisions in [ddm-spec/DECISIONS.md](https://github.com/YoungLionOrganization/ddm-spec/blob/main/DECISIONS.md); the applicable versioned [bootstrap grammar](https://github.com/YoungLionOrganization/ddm-spec/blob/main/BOOTSTRAP-DRAFT.md), [1.1 grammar](https://github.com/YoungLionOrganization/ddm-spec/blob/main/FORMAT-1.1.md), [schema catalog](https://github.com/YoungLionOrganization/ddm-spec/blob/main/SCHEMA-CATALOG-1.md) and [immutable storage](https://github.com/YoungLionOrganization/ddm-spec/blob/main/IMMUTABLE-STORAGE.md); reviewed independent fixtures; this engineering contract; historical draft examples. If these conflict, do not invent a wire rule: record the discrepancy and seek a versioned decision. Do not silently rewrite existing data. [DESIGN.md](DESIGN.md) remains the detailed core engineering notes and [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) preserves the audit history. The master source brief is reproduced in the appendix as a historical design reference; its provisional numeric assignments and earlier release scope are not normative merely because they are reproduced.
@@ -559,6 +561,179 @@ Rewrite nested length/type/reference framing and default values; preserve opaque
 Include reorderings, distinct identities, ambiguous values, invalid duplicate keys and different physical representations.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+
+
+### 3.3. COLOR (candidate 0x0A) — format-aware fixed-size values
+
+**Design status:** proposed; no implementation claimed. See [COLOR-DESIGN.md](docs/COLOR-DESIGN.md) and [open wire decisions](docs/WIRE-DECISIONS-OPEN.md). Owner direction: one logical COLOR type; format selector determines fixed payload width, preserving every sample byte including zeros; store format information once per homogeneous memory collection where possible. The LEN-as-format design requires explicit versioned grammar; do not reinterpret existing LEN.
+
+#### 3.3.1. Allocate one logical COLOR type and separate format namespace
+
+Review WD-031; candidate 0x0A is not enabled in existing versions. Define feature/version negotiation and no duplicate logical RGB/RGBA/CMYK types.
+
+##### 3.3.1.1. Review Type ID allocation in ddm-spec
+
+Verify reserved range, custom type collisions and old reader behavior; publish reviewed decision before code.
+
+##### 3.3.1.2. Define ColorFormatId registry and descriptor lifecycle
+
+Stable format IDs separate from TYPE/FIELD IDs; version extension and immutable context resolution.
+
+##### 3.3.1.3. Add COLOR capability dispatch for approved version
+
+Unsupported version or required format fails before parsing; no silent alias to UINT.
+
+#### 3.3.2. Define versioned COLOR wire framing and fixed-extent rules
+
+Review WD-032. FMT may replace LEN only in negotiated specialized layout; generic actual LEN remains actual bytes. Read [COLOR-DESIGN.md](docs/COLOR-DESIGN.md).
+
+##### 3.3.2.1. Review generic LEN envelope versus specialized FMT slot
+
+Compare exact bytes for registered field, dynamic value, fixed schema and collection; preserve unknown optional skipping.
+
+##### 3.3.2.2. Define selector width and unknown-format policy
+
+Prefer one octet for built-in formats; explicit versioned extensions; unknown required rejects and opaque optional needs independent extent.
+
+##### 3.3.2.3. Define fixed channel order, byte order and padding rules
+
+RGB888 FF 00 0A exactly three bytes; black 00 00 00 exactly three; packed RGB565 00 F8 for red.
+
+##### 3.3.2.4. Implement reader and writer with exact byte-boundary checks
+
+Do not change 1.0/1.1 LEN meaning; check count*stride, child extent and all descriptor constraints.
+
+##### 3.3.2.5. Implement nested and schema context dispatch
+
+Registered/dynamic field, LIST, MAP, SET, TUPLE, UNION, schema and packed contexts share type/format resolution.
+
+#### 3.3.3. Define COLOR format and color-space semantics
+
+Review WD-033; physical format, color space and alpha are distinct. Candidate IDs in design document remain proposals.
+
+##### 3.3.3.1. Specify integer gray, RGB332/565/555, RGB/BGR and alpha-packed formats
+
+Explicit bits/channel, byte/bit order, unused bit rules and range.
+
+##### 3.3.3.2. Specify CMYK, HSV/HSL and high-precision formats
+
+16-bit and float16/32 samples, hue scaling and sample ranges; unknown semantics not convertible.
+
+##### 3.3.3.3. Define shared color-space/profile identity and alpha mode
+
+sRGB vs linear/P3, device profiles, transfer functions, white point and premultiplied versus straight alpha.
+
+##### 3.3.3.4. Define raw bytes, channel and packed unsigned accessor semantics
+
+Document endian and display hex distinction; do not trim zero channels.
+
+##### 3.3.3.5. Review custom formats, palette references and HDR extensions
+
+Bounded fixed width descriptor, validation and extension policy.
+
+#### 3.3.4. Implement packed homogeneous COLOR arrays and zero-copy access
+
+Default memory target N*stride bytes plus one descriptor/owner, no per-value object. Fixed format permits direct indexing.
+
+##### 3.3.4.1. Implement immutable ColorFormatDescriptor and borrowed ColorView
+
+No per-element heap; safe lifetime and exact span.
+
+##### 3.3.4.2. Implement owning fixed-format ColorArray and retained ColorArrayView
+
+Packed RGB888 has stride 3, RGBA8888 stride 4; prove sizeof or explicit bytes; no per-value padding.
+
+##### 3.3.4.3. Implement zero-copy/mapped and lazy fixed-format access
+
+Validated contiguous untransformed data only; fallback bounded decode; distinguish RSS and mapped virtual memory.
+
+##### 3.3.4.4. Implement SoA channel buffers and bulk iteration
+
+Same payload bytes as interleaved; explicit conversion; no default duplicate buffers.
+
+##### 3.3.4.5. Implement staged mutation, slicing and bounded growth
+
+Checked offsets, lifetime and invalidation; old published snapshots remain readable.
+
+#### 3.3.5. Implement adaptive mixed-format storage and exact palettes
+
+Review WD-034; retain format/context and original ordering, choose measured memory/latency tradeoff.
+
+##### 3.3.5.1. Implement local format/context dictionary and bit-packed tag plane
+
+ceil(log2 K) bits per element, zero for homogeneous, exact padding and bounds.
+
+##### 3.3.5.2. Implement interleaved mixed payload with bounded block checkpoints
+
+Sequential cursor and indexed lookup; no mandatory offset/pointer per item.
+
+##### 3.3.5.3. Implement per-format dense pools with rank/checkpoint access
+
+Reconstruct original order; validate pool counts; optional dense index only when justified.
+
+##### 3.3.5.4. Implement homogeneous format runs and adaptive blocks
+
+One descriptor per run/block; choose tag plane for alternating patterns.
+
+##### 3.3.5.5. Implement exact palette/dictionary and constant/RLE encodings
+
+Deduplicate typed identity including context; no implicit quantization; account for all metadata.
+
+##### 3.3.5.6. Integrate memory/storage cost planner and bounded fallback
+
+Compare raw, tag, palette, RLE, compression and access workload.
+
+#### 3.3.6. Provide explicit loss-aware conversion and typed equality
+
+Preserve original COLOR representation; conversion on demand, never automatic expansion.
+
+##### 3.3.6.1. Implement safe integer channel extraction, packing and exact expansion
+
+Verify round trip of supported packed values; no unsafe unaligned load.
+
+##### 3.3.6.2. Implement explicit rounding and gamut/alpha policy
+
+RGB888 to RGB565 may lose precision; alpha drop and premultiplication require explicit policy.
+
+##### 3.3.6.3. Implement color-space transforms and optional ICC provider interface
+
+CMYK requires known profile or explicit approximation; core remains usable without optional provider.
+
+##### 3.3.6.4. Define and implement typed canonical equality/hash and comparison
+
+Include format and stable color context; separate numeric bit pattern and perceptual comparison; review MAP/SET key rules.
+
+##### 3.3.6.5. Expose typed constructors, conversion reports and optional application adapters
+
+Raw bytes alone do not identify format; Qt/GPU adapters outside mandatory core.
+
+#### 3.3.7. Validate COLOR independently and measure memory/performance
+
+No completed claims until code, exact independent fixtures, compatibility evidence and benchmarks exist.
+
+##### 3.3.7.1. Create independent exact wire fixtures for all approved formats
+
+RGB black, RGB565 red, same bytes RGBA vs CMYK, null/missing, high precision and malformed formats.
+
+##### 3.3.7.2. Verify existing and new reader/writer compatibility
+
+Unknown required feature, unknown optional envelope, legacy 1.0/1.1 behavior; schema/registry/transform round trips.
+
+##### 3.3.7.3. Test malformed packed, mixed, palette and nullable collections
+
+Count/stride overflow, invalid tag/rank/checkpoint/padding/index and budget exhaustion.
+
+##### 3.3.7.4. Test lifecycle, concurrent reads and mutation failures
+
+Retained views, zero-copy/fallback, cancellation, allocation limits and rollback.
+
+##### 3.3.7.5. Benchmark 1M/10M/100M colors under representative distributions
+
+Raw payload vs total allocation/RSS; sequential/random/convert/mutate, AoS/SoA/tag/palette/runs/optional codec and scalar/SIMD.
+
+##### 3.3.7.6. Record reviewed conformance and update supported capability matrix
+
+Pin core/spec/corpus, document no assumptions about public v0.1.0 gate; feature remains open until evidence.
 
 
 ## 4. Registries, schemas and object identity
