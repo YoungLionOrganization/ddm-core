@@ -4,6 +4,7 @@
 #include "ddm/binary.hpp"
 #include "reencode.hpp"
 #include "list_registry.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 #include <array>
@@ -45,10 +46,10 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     const auto natural_length = min_uint_width(max_length);
     const auto widths = requested.value_or(MetadataWidths{natural_id, 1, natural_length,
                                                            natural_id, natural_length});
-    const auto valid = [](std::size_t width) { return width >= 1 && width <= 8; };
-    if (widths.id < natural_id || widths.length < natural_length ||
-        !valid(widths.id) || !valid(widths.type) || !valid(widths.length) ||
-        !valid(widths.reference) || !valid(widths.offset)) {
+    if (minor == 0 && !features.empty()) {
+        return DocumentError{DocumentErrorCode::unsupported_feature, 4, std::nullopt};
+    }
+    if (widths.id < natural_id || widths.length < natural_length || !detail::valid_widths(widths)) {
         return DocumentError{DocumentErrorCode::invalid_width, 8, std::nullopt};
     }
     const auto id_width = widths.id;
@@ -64,7 +65,7 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     const auto limited = [] {
         return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
     };
-    if (!add(16 + length_width)) {
+    if (!add(detail::bootstrap_size + length_width)) {
         return limited();
     }
     for (const auto& field : registry) {
@@ -72,13 +73,18 @@ DocumentResult<std::vector<std::byte>> encode_fields(
             return limited();
         }
     }
+    const auto base_header = total;
     for (const auto& feature : features) {
-        if (!add(7) || !add(feature.payload.size())) {
+        if (!add(detail::feature_envelope_header_size) || !add(feature.payload.size())) {
             return limited();
         }
     }
-    const auto header = total;
-    if (header > std::numeric_limits<std::uint16_t>::max() || !add(length_width)) {
+    const auto measured_header = detail::measure_feature_envelopes(features, base_header);
+    if (const auto* err = std::get_if<DocumentError>(&measured_header)) {
+        return *err;
+    }
+    const auto header = std::get<std::uint16_t>(measured_header);
+    if (!add(length_width)) {
         return limited();
     }
     for (const auto& field : fields) {
@@ -92,17 +98,17 @@ DocumentResult<std::vector<std::byte>> encode_fields(
         return limited();
     }
     output.resize(total);
-    BinaryWriter writer(output);
+    if (const auto err = detail::write_bootstrap(
+            std::span{output}.first<detail::bootstrap_size>(),
+            FormatVersion{1, static_cast<std::uint8_t>(minor)},
+            Profile::standard, RootKind::fields, widths, header)) {
+        return *err;
+    }
+    BinaryWriter writer(std::span{output}.subspan(detail::bootstrap_size));
     const auto put = [&](std::size_t width, std::uint64_t value) {
         return writer.write_uint_le(width, value) == BinaryError::none;
     };
-    const std::array prefix{
-        std::byte{0x44}, std::byte{0x44}, std::byte{0x4d}, std::byte{0},
-        std::byte{1}, static_cast<std::byte>(minor), std::byte{1}, std::byte{0},
-    };
-    if (writer.write_bytes(prefix) != BinaryError::none || !put(1, id_width) ||
-        !put(1, widths.type) || !put(1, length_width) || !put(1, widths.reference) || !put(1, widths.offset) ||
-        !put(1, 0) || !put(2, header) || !put(length_width, registry.size())) {
+    if (!put(length_width, registry.size())) {
         return limited();
     }
     for (const auto& field : registry) {
@@ -112,11 +118,8 @@ DocumentResult<std::vector<std::byte>> encode_fields(
             return limited();
         }
     }
-    for (const auto& feature : features) {
-        if (!put(2, feature.id) || !put(1, feature.required) || !put(4, feature.payload.size()) ||
-            writer.write_bytes(feature.payload) != BinaryError::none) {
-            return limited();
-        }
+    if (const auto err = detail::write_feature_envelopes(writer, features)) {
+        return *err;
     }
     if (!put(length_width, fields.size())) {
         return limited();
@@ -172,7 +175,7 @@ DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(
 
 DocumentResult<std::vector<std::byte>> encode_container_with_fields(
     std::span<const ContainerSection> sections, std::span<const ContainerFieldSection> field_sections,
-    std::size_t max_output_bytes, ReadLimits verification) {
+    std::size_t max_output_bytes, ReadLimits verification, std::span<const FeatureEnvelope> features) {
     using Code = DocumentErrorCode;
     std::vector<ContainerSection> directory;
     if (sections.size() > verification.max_fields ||
@@ -202,7 +205,7 @@ DocumentResult<std::vector<std::byte>> encode_container_with_fields(
         remaining -= owned.back().size();
         directory.push_back({child.id, static_cast<std::uint8_t>(Profile::standard), child.required, owned.back()});
     }
-    return encode_container(directory, max_output_bytes, std::move(verification));
+    return encode_container(directory, max_output_bytes, std::move(verification), features);
 }
 
 DocumentResult<std::vector<std::byte>> reencode_standard_fields(
@@ -520,7 +523,8 @@ DocumentResult<std::vector<std::byte>> replace_standard_record_field(
 }
 
 DocumentResult<EncodedPackedUInt> encode_packed_uint(
-    std::span<const std::uint64_t> values, std::size_t max_output_bytes) {
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
     const auto sum = [](std::size_t left, std::size_t right) {
         std::size_t result = overflow;
@@ -534,8 +538,13 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
     const auto largest = values.empty() ? std::uint64_t{0} : *std::ranges::max_element(values);
     const auto byte_width = min_uint_width(largest);
     const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
-    const auto header = 16 + count_width;  // Empty registry.
-    const auto descriptor = header + 2 + count_width;
+    const auto measured_header =
+        detail::measure_feature_envelopes(features, detail::bootstrap_size + count_width);
+    if (const auto* err = std::get_if<DocumentError>(&measured_header)) {
+        return *err;
+    }
+    const auto header = std::get<std::uint16_t>(measured_header);
+    const auto descriptor = static_cast<std::size_t>(header) + 2 + count_width;
     const auto fixed_bytes = sum(descriptor + count_width, product(values.size(), byte_width));
     const auto packed_prefix = descriptor + 1;
     const auto bit_count = product(values.size(), bits);
@@ -576,21 +585,25 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
         return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
     }
     output.resize(length);
+    if (const auto err = detail::write_bootstrap(
+            std::span{output}.first<detail::bootstrap_size>(), {1, 1}, Profile::packed, RootKind::list,
+            MetadataWidths{1, 1, count_width, 1, 1}, header)) {
+        return *err;
+    }
     BinaryWriter writer(output);
-    const auto put = [&](std::size_t width, std::uint64_t value) {
-        return writer.write_uint_le(width, value) == BinaryError::none;
-    };
     const auto error = [&]() {
         return DocumentError{DocumentErrorCode::invalid_structure, writer.position(), std::nullopt};
     };
-    const std::array prefix{
-        std::byte{0x44}, std::byte{0x44}, std::byte{0x4d}, std::byte{0},
-        std::byte{1}, std::byte{1}, std::byte{3}, std::byte{0},
-        std::byte{1}, std::byte{1}, static_cast<std::byte>(count_width),
-        std::byte{1}, std::byte{1}, std::byte{1},
+    const auto put = [&](std::size_t width, std::uint64_t value) {
+        return writer.write_uint_le(width, value) == BinaryError::none;
     };
-    if (writer.write_bytes(prefix) != BinaryError::none || !put(2, header) ||
-        !put(count_width, 0) || !put(1, static_cast<unsigned>(plan.layout)) ||
+    if (writer.seek(detail::bootstrap_size) != BinaryError::none || !put(count_width, 0)) {
+        return error();
+    }
+    if (const auto err = detail::write_feature_envelopes(writer, features)) {
+        return *err;
+    }
+    if (!put(1, static_cast<unsigned>(plan.layout)) ||
         !put(count_width, values.size()) || !put(1, static_cast<unsigned>(ValueType::unsigned_integer))) {
         return error();
     }

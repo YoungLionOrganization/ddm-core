@@ -120,6 +120,26 @@ int main() {
     if (std::get<DocumentError>(incompatible).code != DocumentErrorCode::constraint_violation) {
         return EXIT_FAILURE;
     }
+    const std::array schema_extra{FeatureEnvelope{610, false, {B{0x42}, B{0x99}}}};
+    const auto featured_schema = std::get<std::vector<B>>(encode_schema_records(
+        {46, 1}, old_desc, tuple_rows, SchemaLayout::presence, {1, 1, 1, 1, 1}, 64 * 1024, schema_extra));
+    const auto featured_reader = std::get<DocumentReader>(DocumentReader::open_memory(featured_schema));
+    const auto preserved_migration = migrate_schema_records(
+        featured_reader, {46, 2}, old_desc, SchemaLayout::presence, {1, 1, 1, 1, 1});
+    if (std::holds_alternative<DocumentError>(preserved_migration)) {
+        return EXIT_FAILURE;
+    }
+    const auto preserved_reader = std::get<DocumentReader>(
+        DocumentReader::open_memory(std::get<std::vector<B>>(preserved_migration)));
+    if (preserved_reader.validate_all() || preserved_reader.features().size() != 1 ||
+        preserved_reader.features()[0].id != 610) {
+        return EXIT_FAILURE;
+    }
+    const auto widened_with_features = migrate_schema_records(
+        featured_reader, {46, 2}, new_desc, SchemaLayout::presence, {2, 2, 2, 2, 2});
+    if (std::get<DocumentError>(widened_with_features).code != DocumentErrorCode::unsupported_feature) {
+        return EXIT_FAILURE;
+    }
     constexpr std::array age{B{20}};
     constexpr std::array padded_age{B{20}, B{0}};
     constexpr std::array increment{B{2}};

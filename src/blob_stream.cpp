@@ -3,6 +3,7 @@
 #include "ddm/blob_stream.hpp"
 #include "blob_codec.hpp"
 #include "stream_io.hpp"
+#include "header.hpp"
 
 #include "ddm/binary.hpp"
 
@@ -111,14 +112,14 @@ std::optional<DocumentError> write_stream(
             require_eof(input, 0);
         }
 
-        std::array<std::byte, 57> prefix{
-            std::byte{'D'}, std::byte{'D'}, std::byte{'M'}, std::byte{0},
-            std::byte{1}, std::byte{1}, static_cast<std::byte>(Profile::blob), std::byte{0},
-            std::byte{1}, std::byte{1}, static_cast<std::byte>(length_width),
-            std::byte{1}, std::byte{1}, std::byte{1},
-        };
-        BinaryWriter prefix_writer(std::span{prefix}.subspan(14));
-        write_number(prefix_writer, 2, 16 + length_width, 0);
+        std::array<std::byte, 57> prefix{};
+        if (const auto problem = detail::write_bootstrap(
+                std::span{prefix}.first<detail::bootstrap_size>(), {1, 1}, Profile::blob, RootKind::list,
+                MetadataWidths{1, 1, length_width, 1, 1},
+                static_cast<std::uint16_t>(detail::bootstrap_size + length_width))) {
+            throw *problem;
+        }
+        BinaryWriter prefix_writer(std::span{prefix}.subspan(detail::bootstrap_size));
         write_number(prefix_writer, length_width, 0, 0);
         write_number(prefix_writer, 1, seal ? 13 : 10, 0);
         write_number(prefix_writer, length_width, chunk_count, 0);

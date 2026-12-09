@@ -4,24 +4,11 @@
 
 #include "ddm/binary.hpp"
 #include "ddm/writer.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 
 namespace ddm::detail {
-
-inline bool valid_widths(MetadataWidths widths) {
-    for (const auto width : {widths.id, widths.type, widths.length, widths.reference, widths.offset}) {
-        if (width == 0 || width > 8) {
-            return false;
-        }
-    }
-    return true;
-}
-
-inline bool same_widths(const DocumentInfo& info, MetadataWidths widths) {
-    return widths.id == info.id_width && widths.type == info.type_width && widths.length == info.length_width &&
-           widths.reference == info.ref_width && widths.offset == info.offset_width;
-}
 
 // Values must already have been checked by the source reader. The target
 // retains the same field IDs and declarations. Rebuild framing in one buffer

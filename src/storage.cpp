@@ -5,6 +5,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
 #include "stream_io.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -474,12 +475,14 @@ std::optional<DocumentError> create_delta_file_streaming(
         return true;
     };
     std::array<std::byte, header_size> header{};
-    constexpr std::array<unsigned char, 16> prefix_bytes{
-        'D', 'D', 'M', 0, 1, 1, 0x0d, 0, 1, 1, 8, 1, 8, 1, 24, 0,
-    };
-    BinaryWriter writer(header);
-    if (writer.write_bytes(std::as_bytes(std::span{prefix_bytes})) != BinaryError::none ||
-        writer.write_uint_le(8, 0) != BinaryError::none ||
+    if (detail::write_bootstrap(std::span{header}.first<detail::bootstrap_size>(), {1, 1}, Profile::delta,
+                                RootKind::list, MetadataWidths{1, 1, 8, 1, 8},
+                                static_cast<std::uint16_t>(detail::bootstrap_size + 8)) !=
+        std::nullopt) {
+        return io_error();
+    }
+    BinaryWriter writer(std::span{header}.subspan(detail::bootstrap_size));
+    if (writer.write_uint_le(8, 0) != BinaryError::none ||
         writer.write_uint_le(1, 11) != BinaryError::none ||
         writer.write_uint_le(8, edits) != BinaryError::none ||
         writer.write_uint_le(8, sizes[0]) != BinaryError::none ||

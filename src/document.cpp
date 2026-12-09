@@ -8,6 +8,7 @@
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
 #include "stream_io.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1170,7 +1171,7 @@ struct DocumentReader::State {
     }
 
     static bool known_profile(std::uint64_t profile) noexcept {
-        return (profile >= 1 && profile <= 3) || profile == 0x0d || profile == 0x10 || profile == 0x14;
+        return detail::known_profile(profile);
     }
 
     std::uint64_t reference_id(ValueType type, std::span<const Byte> bytes,
@@ -2093,47 +2094,23 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->size > state->limits.max_file_bytes) {
             fail(Code::resource_limit, 0);
         }
-        std::array<Byte, 16> prefix{};
+        std::array<Byte, detail::bootstrap_size> prefix{};
         state->read(0, prefix);
-        constexpr std::array magic{Byte{0x44}, Byte{0x44}, Byte{0x4d}, Byte{0}};
-        if (!std::ranges::equal(magic, std::span{prefix}.first<4>())) {
-            fail(Code::invalid_magic, 0);
+        const auto parsed = detail::parse_bootstrap(prefix);
+        if (const auto* problem = std::get_if<DocumentError>(&parsed)) {
+            fail(problem->code, problem->offset);
         }
-        if (prefix[4] != Byte{1} || prefix[5] > Byte{1}) {
-            fail(Code::unsupported_feature, 4);
-        }
-        state->version.minor = std::to_integer<std::uint8_t>(prefix[5]);
-        if (!State::known_profile(std::to_integer<unsigned>(prefix[6])) ||
-            ((prefix[6] == Byte{0x10} || prefix[6] == Byte{0x0d}) && state->version.minor == 0)) {
-            fail(Code::unsupported_feature, 6);
-        }
-        state->profile = static_cast<Profile>(std::to_integer<unsigned>(prefix[6]));
-        if (prefix[7] != Byte{0}) {
-            fail(Code::unsupported_feature, 7);
-        }
+        const auto& boot = std::get<detail::ParsedBootstrap>(parsed);
+        state->version = boot.version;
+        state->profile = boot.profile;
         const bool container = state->profile == Profile::container;
-        if (prefix[13] > Byte{2} || (container && prefix[13] != Byte{0}) ||
-            (!container && state->profile != Profile::standard && prefix[13] != Byte{1})) {
-            fail(Code::unsupported_feature, 13);
-        }
-        for (std::size_t i = 8; i < 13; ++i) {
-            if (prefix[i] == Byte{0} || prefix[i] > Byte{8}) {
-                fail(Code::invalid_width, i);
-            }
-        }
-        state->id_width = std::to_integer<std::size_t>(prefix[8]);
-        state->root = container ? RootKind::sections
-                                : prefix[13] == Byte{2} ? RootKind::mixed
-                                : prefix[13] == Byte{1} ? RootKind::list : RootKind::fields;
-        state->type_width = std::to_integer<std::size_t>(prefix[9]);
-        state->length_width = std::to_integer<std::size_t>(prefix[10]);
-        state->ref_width = std::to_integer<std::size_t>(prefix[11]);
-        state->offset_width = std::to_integer<std::size_t>(prefix[12]);
-        const auto header = std::to_integer<std::size_t>(prefix[14]) |
-                            (std::to_integer<std::size_t>(prefix[15]) << 8);
-        if (header < prefix.size()) {
-            fail(Code::invalid_structure, 14);
-        }
+        state->id_width = boot.widths.id;
+        state->type_width = boot.widths.type;
+        state->length_width = boot.widths.length;
+        state->ref_width = boot.widths.reference;
+        state->offset_width = boot.widths.offset;
+        state->root = boot.root;
+        const auto header = boot.header_bytes;
         if (header > state->limits.max_header_bytes) {
             fail(Code::resource_limit, 14);
         }

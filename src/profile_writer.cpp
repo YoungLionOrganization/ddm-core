@@ -8,6 +8,7 @@
 #include "section_transform.hpp"
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,25 +62,38 @@ public:
         }
     }
 
-    void bootstrap(Profile profile, RootKind root, MetadataWidths widths) {
-        for (const auto width : {widths.id, widths.type, widths.length, widths.reference, widths.offset}) {
-            if (width == 0 || width > 8) {
-                fail(DocumentErrorCode::invalid_width);
-            }
+    void bootstrap(Profile profile, RootKind root, MetadataWidths widths,
+                   FormatVersion version = {1, 1}) {
+        if (!detail::valid_widths(widths)) {
+            fail(DocumentErrorCode::invalid_width);
         }
-        const std::array prefix{
-            std::byte{0x44}, std::byte{0x44}, std::byte{0x4d}, std::byte{0},
-            std::byte{1}, std::byte{1}, static_cast<std::byte>(profile), std::byte{0},
-        };
+        std::array<std::byte, detail::bootstrap_size> prefix{};
+        if (const auto problem = detail::write_bootstrap(
+                prefix, version, profile, root, widths,
+                static_cast<std::uint16_t>(detail::bootstrap_size + widths.length))) {
+            throw *problem;
+        }
         append(prefix);
-        number(1, widths.id);
-        number(1, widths.type);
-        number(1, widths.length);
-        number(1, widths.reference);
-        number(1, widths.offset);
-        number(1, root == RootKind::mixed ? 2 : root == RootKind::list ? 1 : 0);
-        number(2, 16 + widths.length);
         number(widths.length, 0);
+    }
+
+    void feature_envelopes(std::span<const FeatureEnvelope> features,
+                           std::span<const std::uint16_t> reserved_ids = {}) {
+        if (features.empty()) {
+            return;
+        }
+        const auto measured = detail::measure_feature_envelopes(features, position(), reserved_ids);
+        if (const auto* problem = std::get_if<DocumentError>(&measured)) {
+            throw *problem;
+        }
+        const auto total_header = std::get<std::uint16_t>(measured);
+        for (const auto& feature : features) {
+            number(2, feature.id);
+            number(1, feature.required ? 1u : 0u);
+            number(4, feature.payload.size());
+            append(feature.payload);
+        }
+        patch_number(14, 2, total_header);
     }
 
     std::vector<std::byte> finish(ReadLimits limits = {}) {
@@ -114,15 +128,7 @@ DocumentResult<std::vector<std::byte>> encode_directory(
         const auto bound_width = min_uint_width(max_output_bytes);
         const MetadataWidths widths{min_uint_width(max_id), 1, bound_width, 1, bound_width};
         output.bootstrap(profile, root, widths);
-        for (const auto& feature : features) {
-            output.number(2, feature.id);
-            output.number(1, feature.required);
-            output.number(4, feature.payload.size());
-            output.append(feature.payload);
-        }
-        if (!features.empty()) {
-            output.patch_number(14, 2, output.position());
-        }
+        output.feature_envelopes(features);
         output.number(widths.length, sections.size());
         const auto entry_width = widths.id + 2 + widths.offset + widths.length;
         if (sections.size() > output.remaining() / entry_width) {
@@ -155,9 +161,10 @@ DocumentResult<std::vector<std::byte>> encode_directory(
 }  // namespace
 
 DocumentResult<std::vector<std::byte>> encode_container(
-    std::span<const ContainerSection> sections, std::size_t max_output_bytes, ReadLimits verification) {
+    std::span<const ContainerSection> sections, std::size_t max_output_bytes, ReadLimits verification,
+    std::span<const FeatureEnvelope> features) {
     return encode_directory(Profile::container, RootKind::sections, sections,
-                            max_output_bytes, std::move(verification));
+                            max_output_bytes, std::move(verification), features);
 }
 
 DocumentResult<std::vector<std::byte>> mutate_container(
@@ -234,12 +241,13 @@ DocumentResult<std::vector<std::byte>> mutate_container(
 
 DocumentResult<std::vector<std::byte>> encode_standard_mixed(
     std::span<const std::byte> fields, std::span<const std::byte> list,
-    std::size_t max_output_bytes, ReadLimits verification) {
+    std::size_t max_output_bytes, ReadLimits verification,
+    std::span<const FeatureEnvelope> features) {
     constexpr auto standard = static_cast<std::uint8_t>(Profile::standard);
     const std::array sections{ContainerSection{0, standard, true, fields},
                               ContainerSection{1, standard, true, list}};
     return encode_directory(Profile::standard, RootKind::mixed, sections,
-                            max_output_bytes, std::move(verification));
+                            max_output_bytes, std::move(verification), features);
 }
 
 DocumentResult<std::vector<std::byte>> encode_encrypted_section(
@@ -277,11 +285,12 @@ namespace {
 template<class Chunk, class SelectCodec>
 DocumentResult<std::vector<std::byte>> encode_blob_chunks(
     std::span<const Chunk> chunks, std::size_t max_output_bytes, SelectCodec select_codec,
-    const detail::BlobSeal* seal = nullptr) {
+    const detail::BlobSeal* seal = nullptr, std::span<const FeatureEnvelope> features = {}) {
     try {
         ProfileOutput output(max_output_bytes);
         const auto length = min_uint_width(max_output_bytes);
         output.bootstrap(Profile::blob, RootKind::list, MetadataWidths{1, 1, length, 1, 1});
+        output.feature_envelopes(features);
         output.number(1, seal ? 13 : 10);
         output.number(length, chunks.size());
         if (seal) {
@@ -370,20 +379,23 @@ DocumentResult<std::vector<std::byte>> encode_blob(std::span<const BlobChunkInpu
 }
 
 DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
-    std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes) {
-    return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec);
+    std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
+    return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec, nullptr, features);
 }
 
 DocumentResult<std::vector<std::byte>> encode_authenticated_blob(
     std::span<const BlobCodecChunk> chunks, const BlobIdentity& identity, std::uint64_t key_id,
-    const Aes256Key& key, std::size_t max_output_bytes) {
+    const Aes256Key& key, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
     const detail::BlobSeal seal{identity, key, key_id};
-    return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec, &seal);
+    return encode_blob_chunks(chunks, max_output_bytes, &BlobCodecChunk::codec, &seal, features);
 }
 
 DocumentResult<std::vector<std::byte>> encode_record_sequence(
     Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
-    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
     try {
         ProfileOutput output(max_output_bytes);
         const bool hybrid = layout == SchemaLayout::hybrid_capacity;
@@ -399,6 +411,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             output.fail(DocumentErrorCode::unsupported_feature);
         }
         output.bootstrap(profile, RootKind::list, widths);
+        output.feature_envelopes(features);
         output.number(1, static_cast<unsigned>(layout));
         output.number(widths.length, records.size());
         output.number(widths.id, schema.id);
@@ -566,8 +579,9 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
 
 DocumentResult<std::vector<std::byte>> encode_schema_records(
     SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
-    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes) {
-    return encode_record_sequence(Profile::schema, schema, fields, records, layout, widths, max_output_bytes);
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
+    return encode_record_sequence(Profile::schema, schema, fields, records, layout, widths, max_output_bytes, features);
 }
 
 namespace {
@@ -575,7 +589,8 @@ namespace {
 DocumentResult<std::vector<std::byte>> encode_sequence_body(
     Profile profile, SequenceLayout layout, ValueType element_type,
     std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
-    MetadataWidths widths, std::size_t max_output_bytes) {
+    MetadataWidths widths, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features = {}) {
     try {
         ProfileOutput output(max_output_bytes);
         const bool heterogeneous = layout == SequenceLayout::heterogeneous;
@@ -606,8 +621,15 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                 output.number(widths.length, entry.name.size());
                 output.append(std::as_bytes(std::span{entry.name}));
             }
+            if (output.position() > detail::max_header_bytes_v1) {
+                output.fail(DocumentErrorCode::resource_limit);
+            }
             output.patch_number(extent, 4, output.position() - start);
             output.patch_number(14, 2, output.position());
+            const std::array reserved{detail::list_registry_feature};
+            output.feature_envelopes(features, reserved);
+        } else {
+            output.feature_envelopes(features);
         }
         output.number(1, static_cast<unsigned>(layout));
         output.number(widths.length, values.size());
@@ -736,28 +758,32 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
 
 DocumentResult<std::vector<std::byte>> encode_sequence(
     Profile profile, SequenceLayout layout, ValueType element_type,
-    std::span<const RecordValueInput> values, MetadataWidths widths, std::size_t max_output_bytes) {
-    return encode_sequence_body(profile, layout, element_type, values, {}, widths, max_output_bytes);
+    std::span<const RecordValueInput> values, MetadataWidths widths, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
+    return encode_sequence_body(profile, layout, element_type, values, {}, widths, max_output_bytes, features);
 }
 
 DocumentResult<std::vector<std::byte>> encode_registered_sequence(
     Profile profile, SequenceLayout layout, ValueType element_type,
     std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
-    MetadataWidths widths, std::size_t max_output_bytes) {
+    MetadataWidths widths, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
     if (registry.empty()) {
         return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
     }
-    return encode_sequence_body(profile, layout, element_type, values, registry, widths, max_output_bytes);
+    return encode_sequence_body(profile, layout, element_type, values, registry, widths, max_output_bytes, features);
 }
 
 DocumentResult<std::vector<std::byte>> encode_delta_document(
-    DeltaInfo info, std::span<const DeltaEdit> edits, std::size_t max_output_bytes) {
+    DeltaInfo info, std::span<const DeltaEdit> edits, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features) {
     try {
         ProfileOutput output(max_output_bytes);
         const auto length_width = min_uint_width(max_output_bytes);
         const auto offset_width = min_uint_width(std::max(info.base_bytes, info.target_bytes));
         output.bootstrap(Profile::delta, RootKind::list,
                          MetadataWidths{1, 1, length_width, 1, offset_width});
+        output.feature_envelopes(features);
         output.number(1, 11);
         output.number(length_width, edits.size());
         output.number(offset_width, info.base_bytes);
@@ -780,8 +806,18 @@ DocumentResult<std::vector<std::byte>> repack_sequence(
     const DocumentReader& source, Profile target, SequenceLayout layout, std::size_t max_output_bytes) {
     const auto info = source.info();
     if (info.root != RootKind::list || source.schema_info() || source.delta_info() ||
-        source.blob_size() || !source.features().empty()) {
+        source.blob_size()) {
         return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+    }
+    for (const auto& feature : source.features()) {
+        if (!feature.required) {
+            continue;
+        }
+        if (feature.id == detail::list_registry_feature ||
+            (feature.id == detail::type_registry_feature && target == Profile::standard)) {
+            continue;
+        }
+        return DocumentError{DocumentErrorCode::unsupported_feature, info.header_bytes, std::nullopt};
     }
     const auto decoded = source.list_values(max_output_bytes);
     if (const auto* error = std::get_if<DocumentError>(&decoded)) {
@@ -805,7 +841,7 @@ DocumentResult<std::vector<std::byte>> repack_sequence(
     }
     const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
                                 info.ref_width, info.offset_width};
-    return encode_sequence(target, layout, type, values, widths, max_output_bytes);
+    return encode_sequence(target, layout, type, values, widths, max_output_bytes, source.features());
 }
 
 }  // namespace ddm

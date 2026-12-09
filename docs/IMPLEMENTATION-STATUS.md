@@ -184,6 +184,11 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 - Tests: `test_checked_arithmetic_and_narrowing` and `test_bounded_subcursors` in [tests/binary.cpp](../tests/binary.cpp), `stream_cursor_contract` in [tests/blob_stream.cpp](../tests/blob_stream.cpp).
 - Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed.
 
+### 2.2.4, 2.2.7 — Shared header framing and safe feature-envelope preservation
+- Implementation: [header.hpp](../src/header.hpp), [writer.hpp](../include/ddm/writer.hpp), [storage.hpp](../include/ddm/storage.hpp), [document.cpp](../src/document.cpp), [reencode.hpp](../src/reencode.hpp), [writer.cpp](../src/writer.cpp), [profile_writer.cpp](../src/profile_writer.cpp), [blob_stream.cpp](../src/blob_stream.cpp), [storage.cpp](../src/storage.cpp), [schema.cpp](../src/schema.cpp).
+- Tests: `test_feature_envelopes_and_repack` in [tests/document.cpp](../tests/document.cpp); schema feature preservation and widening rejection in [tests/numeric.cpp](../tests/numeric.cpp).
+- Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux

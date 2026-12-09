@@ -60,10 +60,10 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 2.2.1 Recognize 16-byte 1.0/1.1 bootstrap and magic 44 44 4D 00 — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp — [Architecture L246–L250](ARCHITECTURE.md#L246-L250)
   - [x] 2.2.2 Decode independent width bytes and bounded header registry — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp — [Architecture L252–L256](ARCHITECTURE.md#L252-L256)
   - [x] 2.2.3 Preserve 1.1 optional envelopes in field-root rebuilds — baseline evidence: ddm-spec/BOOTSTRAP-DRAFT.md; FORMAT-1.1.md; src/document.cpp; tests/document.cpp — [Architecture L258–L262](ARCHITECTURE.md#L258-L262)
-  - [ ] 2.2.4 Support safe feature-envelope preservation in every eligible writer and conversion — [Architecture L264–L268](ARCHITECTURE.md#L264-L268)
+  - [x] 2.2.4 Support safe feature-envelope preservation in every eligible writer and conversion — verified evidence: include/ddm/writer.hpp; include/ddm/storage.hpp; src/header.hpp; src/writer.cpp; src/profile_writer.cpp; src/schema.cpp; tests/document.cpp; tests/numeric.cpp (CMake GCC/Clang/GCC-ASan 12/12) — [Architecture L264–L268](ARCHITECTURE.md#L264-L268)
   - [ ] 2.2.5 Design negotiated extended header size, profile/version identifiers and directory discovery — [Architecture L270–L274](ARCHITECTURE.md#L270-L274)
   - [ ] 2.2.6 Define required versus optional capabilities at every scope — [Architecture L276–L280](ARCHITECTURE.md#L276-L280)
-  - [ ] 2.2.7 Implement shared header builder and parser across profile dispatch — [Architecture L282–L286](ARCHITECTURE.md#L282-L286)
+  - [x] 2.2.7 Implement shared header builder and parser across profile dispatch — verified evidence: src/header.hpp; src/document.cpp; src/writer.cpp; src/profile_writer.cpp; src/blob_stream.cpp; src/storage.cpp; src/reencode.hpp; tests/document.cpp (CMake GCC/Clang/GCC-ASan 12/12) — [Architecture L282–L286](ARCHITECTURE.md#L282-L286)
   - [ ] 2.2.8 Add independent version-skew, unknown-bit and header-limit vectors — [Architecture L288–L292](ARCHITECTURE.md#L288-L292)
 
 - [ ] 2.3 Operation context, resource management and errors — [Architecture L294–L296](ARCHITECTURE.md#L294-L296)

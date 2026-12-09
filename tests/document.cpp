@@ -1119,6 +1119,142 @@ void test_standard_width_reencoding() {
           "retain optional features in unchanged context");
 }
 
+void test_feature_envelopes_and_repack() {
+    const std::array extra{ddm::FeatureEnvelope{600, false, {B{0xde}, B{0xad}}}};
+    const auto check_optional = [&](std::span<const B> encoded, const char* label) {
+        const auto opened = DocumentReader::open_memory(encoded);
+        check(std::holds_alternative<DocumentReader>(opened), label);
+        const auto& reader = std::get<DocumentReader>(opened);
+        check(!reader.validate_all(), label);
+        const auto feats = reader.features();
+        check(feats.size() == 1 && feats[0].id == 600 && !feats[0].required &&
+                  feats[0].payload == std::vector{B{0xde}, B{0xad}},
+              label);
+    };
+
+    const std::array sections{ddm::ContainerSection{1, 1, true, fixture}};
+    check_optional(std::get<std::vector<B>>(ddm::encode_container(sections, 64 * 1024, {}, extra)),
+                   "preserve optional envelope in encode_container");
+
+    const std::array defs{ddm::FieldDefinition{1, "v", ddm::ValueType::unsigned_integer}};
+    constexpr std::array one{B{7}};
+    const std::array finputs{ddm::FieldInput{1, one}};
+    const std::array cfields{ddm::ContainerFieldSection{2, true, defs, finputs, {1, 1, 1, 1, 1}}};
+    check_optional(
+        std::get<std::vector<B>>(ddm::encode_container_with_fields(sections, cfields, 64 * 1024, {}, extra)),
+        "preserve optional envelope in encode_container_with_fields");
+
+    const std::array seq_vals{
+        ddm::RecordValueInput{ddm::ValueType::string, std::as_bytes(std::span{"aa", 2})},
+        ddm::RecordValueInput{ddm::ValueType::string, std::as_bytes(std::span{"aa", 2})},
+    };
+    const auto list_doc = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::string,
+        seq_vals, {1, 1, 1, 1, 1}, 64 * 1024, extra));
+    check_optional(list_doc, "preserve optional envelope in encode_sequence");
+
+    check_optional(std::get<std::vector<B>>(ddm::encode_standard_mixed(
+                       fixture, list_doc, 64 * 1024, {}, extra)),
+                   "preserve optional envelope in encode_standard_mixed");
+
+    constexpr std::array reg_record{B{1}, B{1}, B{1}, B{5}};
+    const std::array reg_vals{
+        ddm::RecordValueInput{ddm::ValueType::record, reg_record},
+    };
+    const auto reg_seq = std::get<std::vector<B>>(ddm::encode_registered_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::record,
+        reg_vals, defs, {1, 1, 1, 1, 1}, 64 * 1024, extra));
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(reg_seq));
+        check(!reader.validate_all() && reader.features().size() == 2 &&
+                  reader.features()[0].id == 1 && reader.features()[1].id == 600,
+              "preserve list registry and extra optional envelope together");
+    }
+
+    const std::array schema_defs{ddm::SchemaFieldInput{1, ddm::ValueType::unsigned_integer, 1, false, false}};
+    const std::array schema_row{std::optional{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, one}}};
+    const std::array schema_rows{ddm::RecordInput{schema_row}};
+    check_optional(std::get<std::vector<B>>(ddm::encode_schema_records(
+                       {11, 1}, schema_defs, schema_rows, ddm::SchemaLayout::inline_fields,
+                       {1, 1, 1, 1, 1}, 64 * 1024, extra)),
+                   "preserve optional envelope in encode_schema_records");
+
+    const std::array uint_vals{std::uint64_t{10}, std::uint64_t{20}};
+    const auto packed_uint = std::get<ddm::EncodedPackedUInt>(
+        ddm::encode_packed_uint(uint_vals, 64 * 1024, extra));
+    check_optional(packed_uint.bytes, "preserve optional envelope in encode_packed_uint");
+
+    const std::array chunks{ddm::BlobCodecChunk{one, ddm::CompressionCodec::none}};
+    check_optional(std::get<std::vector<B>>(ddm::encode_blob_with_codecs(chunks, 64 * 1024, extra)),
+                   "preserve optional envelope in encode_blob_with_codecs");
+
+    {
+        const ddm::Sha256Digest digest{B{1}};
+        const ddm::DeltaInfo dinfo{fixture.size(), fixture.size(), digest, digest};
+        check_optional(std::get<std::vector<B>>(ddm::encode_delta_document(dinfo, {}, 64 * 1024, extra)),
+                       "preserve optional envelope in encode_delta_document");
+    }
+
+    // Repack sequence preserves optional envelopes and list_registry_feature.
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(list_doc));
+        const auto repacked = std::get<std::vector<B>>(
+            ddm::repack_sequence(reader, ddm::Profile::packed, ddm::SequenceLayout::dictionary));
+        check_optional(repacked, "repack_sequence preserves optional envelope across profiles");
+    }
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(reg_seq));
+        const auto repacked = std::get<std::vector<B>>(
+            ddm::repack_sequence(reader, ddm::Profile::packed, ddm::SequenceLayout::fixed));
+        const auto packed_reader = std::get<DocumentReader>(DocumentReader::open_memory(repacked));
+        check(!packed_reader.validate_all() && packed_reader.features().size() == 2 &&
+                  packed_reader.features()[0].id == 1 && packed_reader.features()[1].id == 600,
+              "repack_sequence preserves list_registry_feature and extra optional envelope");
+    }
+    {
+        constexpr ddm::TypeRegistryIdentity catalog{{B{1}}, 1};
+        const std::array types{
+            ddm::TypeDefinition{0x0100, {B{2}}, 1, ddm::ValueType::unsigned_integer, "ns", "custom_u"}};
+        const auto type_reg = std::get<ddm::FeatureEnvelope>(ddm::encode_type_registry(catalog, types));
+        const std::array typed_feats{type_reg, extra[0]};
+        const std::array typed_vals{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, one}};
+        const auto typed_list = std::get<std::vector<B>>(ddm::encode_sequence(
+            ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::unsigned_integer,
+            typed_vals, {1, 2, 1, 1, 1}, 64 * 1024, typed_feats));
+        const auto typed_reader = std::get<DocumentReader>(DocumentReader::open_memory(typed_list));
+        const auto std_repack = ddm::repack_sequence(
+            typed_reader, ddm::Profile::standard, ddm::SequenceLayout::variable);
+        check(std::holds_alternative<std::vector<B>>(std_repack),
+              "repack_sequence keeps type_registry_feature within StandardDDM");
+        const auto bad_repack = ddm::repack_sequence(
+            typed_reader, ddm::Profile::packed, ddm::SequenceLayout::fixed);
+        check(std::get<DocumentError>(bad_repack).code == DocumentErrorCode::unsupported_feature,
+              "repack_sequence rejects type_registry_feature when targeting PackedDDM");
+    }
+
+    // Negative feature envelope checks.
+    const std::array zero_id{ddm::FeatureEnvelope{0, false, {}}};
+    check(std::get<DocumentError>(ddm::encode_container(sections, 64 * 1024, {}, zero_id)).code ==
+              DocumentErrorCode::invalid_structure,
+          "reject zero feature ID in container");
+    const std::array dup_id{extra[0], extra[0]};
+    check(std::get<DocumentError>(ddm::encode_packed_uint(uint_vals, 64 * 1024, dup_id)).code ==
+              DocumentErrorCode::invalid_structure,
+          "reject duplicate feature IDs");
+    const std::array reg_collision{ddm::FeatureEnvelope{1, false, {B{1}}}};
+    check(std::get<DocumentError>(ddm::encode_registered_sequence(
+                                      ddm::Profile::standard, ddm::SequenceLayout::variable,
+                                      ddm::ValueType::record, reg_vals, defs, {1, 1, 1, 1, 1},
+                                      64 * 1024, reg_collision))
+                  .code == DocumentErrorCode::invalid_structure,
+          "reject duplicate list_registry feature ID");
+    std::vector<B> oversized(65530, B{0x55});
+    const std::array too_big{ddm::FeatureEnvelope{601, false, oversized}};
+    check(std::get<DocumentError>(ddm::encode_container(sections, 128 * 1024, {}, too_big)).code ==
+              DocumentErrorCode::resource_limit,
+          "reject header exceeding 65535 bytes");
+}
+
 void test_persistent_type_registry() {
     constexpr ddm::TypeRegistryIdentity catalog{{B{1}}, 4};
     const auto make = [&](std::uint16_t id, std::string_view space, std::string_view name,
@@ -1344,6 +1480,7 @@ int main(int argc, char** argv) {
     test_nested_standard_edit();
     test_standard_width_reencoding();
     test_persistent_type_registry();
+    test_feature_envelopes_and_repack();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

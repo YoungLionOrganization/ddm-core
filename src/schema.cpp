@@ -171,11 +171,17 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
     const auto info = source.info();
     const auto current = source.schema_layout();
     if (info.profile != Profile::schema || !current || target.id != current->logical.id ||
-        target.revision <= current->logical.revision || !source.features().empty()) {
+        target.revision <= current->logical.revision) {
         return DocumentError{Code::unsupported_feature, 0, std::nullopt};
     }
     if (!detail::valid_widths(widths)) {
         return DocumentError{Code::invalid_width, 0, std::nullopt};
+    }
+    const bool same_context_check = detail::same_widths(info, widths);
+    for (const auto& feature : source.features()) {
+        if (feature.required || !same_context_check) {
+            return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+        }
     }
     if (const auto error = source.validate_all()) {
         return *error;
@@ -287,7 +293,7 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
         }
         input.push_back(std::span{encoded}.last(fields.size()));
     }
-    return encode_schema_records(target, fields, input, layout, widths, max_bytes);
+    return encode_schema_records(target, fields, input, layout, widths, max_bytes, source.features());
 }
 
 }  // namespace ddm
