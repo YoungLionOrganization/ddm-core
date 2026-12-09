@@ -1255,6 +1255,156 @@ void test_feature_envelopes_and_repack() {
           "reject header exceeding 65535 bytes");
 }
 
+void test_width_planning_and_boundaries() {
+    // Verify independent boundary transitions across 1..8 byte widths.
+    const std::array<std::pair<std::uint64_t, std::size_t>, 16> bounds{{
+        {0ULL, 1}, {1ULL, 1}, {255ULL, 1}, {256ULL, 2},
+        {65535ULL, 2}, {65536ULL, 3}, {16777215ULL, 3}, {16777216ULL, 4},
+        {4294967295ULL, 4}, {4294967296ULL, 5},
+        {(1ULL << 40) - 1, 5}, {1ULL << 40, 6},
+        {(1ULL << 48) - 1, 6}, {1ULL << 48, 7},
+        {(1ULL << 56) - 1, 7}, {std::numeric_limits<std::uint64_t>::max(), 8},
+    }};
+    for (const auto& [value, expected_width] : bounds) {
+        const auto w = ddm::plan_minimal_widths(ddm::MetadataMaxima{value, value, value, value, value, 0});
+        check(w.id == expected_width && w.type == expected_width && w.length == expected_width &&
+                  w.reference == expected_width && w.offset == expected_width,
+              "plan_minimal_widths matches exact byte boundary");
+        const auto count_only = ddm::plan_minimal_widths(ddm::MetadataMaxima{1, 1, 1, 1, 1, value});
+        check(count_only.id == 1 && count_only.length == expected_width,
+              "max_count governs length_width independently");
+    }
+
+    // StandardDDM field length boundary 255 -> 256 and 65535 -> 65536.
+    const std::array std_defs{
+        ddm::FieldDefinition{1, "text", ddm::ValueType::string},
+        ddm::FieldDefinition{2, "blob", ddm::ValueType::bytes},
+    };
+    constexpr std::array one_byte{B{0x41}};
+    const auto base_std = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        std_defs, std::array{ddm::FieldInput{1, one_byte}}, {1, 1, 1, 1, 1}));
+
+    const std::vector<B> str_255(255, B{'a'});
+    const std::array mut_255{ddm::FieldMutation{1, str_255}};
+    const auto plan_255 = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+        base_std, {}, {}, mut_255, ddm::WidthGrowthPolicy::reencode));
+    check(plan_255.action == ddm::WidthPlanAction::unchanged && !plan_255.length_widened &&
+              plan_255.planned_widths.length == 1,
+          "255-byte string stays unchanged at length_width=1");
+
+    const std::vector<B> str_256(256, B{'a'});
+    const std::array mut_256{ddm::FieldMutation{1, str_256}};
+    const auto plan_256 = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+        base_std, {}, {}, mut_256, ddm::WidthGrowthPolicy::reencode));
+    check(plan_256.action == ddm::WidthPlanAction::reencode && plan_256.length_widened &&
+              !plan_256.id_widened && !plan_256.type_widened && plan_256.planned_widths.length == 2,
+          "256-byte string triggers independent length_width=2 plan");
+    const auto reject_256 = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+        base_std, {}, {}, mut_256, ddm::WidthGrowthPolicy::reject));
+    check(reject_256.action == ddm::WidthPlanAction::reject && reject_256.reason &&
+              reject_256.reason->code == DocumentErrorCode::invalid_width,
+          "reject policy exposes WidthPlanAction::reject with invalid_width");
+
+    const std::vector<B> bytes_65536(65536, B{0x11});
+    const std::array mut_65536{ddm::FieldMutation{2, bytes_65536}};
+    const auto plan_65536 = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+        base_std, {}, {}, mut_65536, ddm::WidthGrowthPolicy::reencode));
+    check(plan_65536.action == ddm::WidthPlanAction::reencode && plan_65536.length_widened &&
+              plan_65536.planned_widths.length == 3,
+          "65536-byte payload plans length_width=3");
+
+    // Fixed-point nested cascade: widening id_width expands nested RECORD past 255 -> widens length_width.
+    {
+        const std::array cascade_defs{
+            ddm::FieldDefinition{1, "outer", ddm::ValueType::record},
+            ddm::FieldDefinition{2, "pad", ddm::ValueType::bytes},
+            ddm::FieldDefinition{3, "tag", ddm::ValueType::unsigned_integer},
+        };
+        // Record with 2 members: id=2 (len 248 -> 1+1+248=250) + id=3 (len 1 -> 1+1+1=3), count=1B => 254B total (fits 1B len!).
+        // Widening id_width 1->2 (via declaring field id 256) grows outer record by 2 bytes -> 256B -> forces length_width=2!
+        std::vector<B> rec{B{2}, B{2}, B{248}};
+        rec.insert(rec.end(), 248, B{0x55});
+        rec.insert(rec.end(), {B{3}, B{1}, B{9}});
+        check(rec.size() == 254, "construct 254-byte nested record");
+        const auto rec_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            cascade_defs, std::array{ddm::FieldInput{1, rec}}, {1, 1, 1, 1, 1}));
+        const std::array new_decl{ddm::FieldDefinition{256, "wide", ddm::ValueType::unsigned_integer}};
+        const auto cascade = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+            rec_doc, new_decl, {}, {}, ddm::WidthGrowthPolicy::reencode));
+        check(cascade.action == ddm::WidthPlanAction::reencode && cascade.id_widened &&
+                  cascade.length_widened && cascade.planned_widths.id == 2 &&
+                  cascade.planned_widths.length == 2,
+              "fixed-point iteration catches length overflow triggered by id widening");
+    }
+
+    // Opaque feature envelope or opaque value blocks widening in planner.
+    {
+        const std::array opaque_feat{ddm::FeatureEnvelope{620, false, {B{1}}}};
+        const auto feat_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            std_defs, std::array{ddm::FieldInput{1, one_byte}}, {1, 1, 1, 1, 1}, opaque_feat));
+        const auto blocked = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+            feat_doc, {}, {}, mut_256, ddm::WidthGrowthPolicy::reencode));
+        check(blocked.action == ddm::WidthPlanAction::reject && blocked.reason &&
+                  blocked.reason->code == DocumentErrorCode::unsupported_feature,
+              "planner rejects widening when opaque optional FeatureEnvelope exists");
+
+        const std::array opaque_defs{
+            ddm::FieldDefinition{1, "opaque", ddm::ValueType::opaque},
+            ddm::FieldDefinition{2, "text", ddm::ValueType::string},
+        };
+        const auto opq_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            opaque_defs, std::array{ddm::FieldInput{1, one_byte}}, {1, 1, 1, 1, 1}));
+        const auto opq_blocked = std::get<ddm::WidthPlanOutcome>(ddm::plan_standard_fields_widths(
+            opq_doc, {}, {}, std::array{ddm::FieldMutation{2, str_256}}, ddm::WidthGrowthPolicy::reencode));
+        check(opq_blocked.action == ddm::WidthPlanAction::reject && opq_blocked.reason &&
+                  opq_blocked.reason->code == DocumentErrorCode::unsupported_feature,
+              "planner rejects widening when ValueType::opaque exists");
+    }
+
+    // Container independent offset_width vs length_width vs id_width widening.
+    {
+        const std::vector<B> unit_sec(16, B{0xaa});
+        std::vector<ddm::ContainerSection> small_sections;
+        for (std::uint64_t i = 1; i <= 18; ++i) {
+            small_sections.push_back({i, 255, false, unit_sec});
+        }
+        const auto offset_plan = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_widths(
+            small_sections, {}, std::nullopt, ddm::WidthGrowthPolicy::reencode));
+        check(offset_plan.action == ddm::WidthPlanAction::reencode && offset_plan.offset_widened &&
+                  !offset_plan.length_widened && !offset_plan.id_widened &&
+                  offset_plan.planned_widths.offset == 2 && offset_plan.planned_widths.length == 1 &&
+                  !offset_plan.affected_sections.empty(),
+              "container widens offset_width=2 independently of length_width=1");
+        const auto encoded_dir = std::get<std::vector<B>>(ddm::encode_container(small_sections));
+        const auto dir_reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded_dir));
+        check(dir_reader.info().offset_width == 2 && dir_reader.info().length_width == 1 &&
+                  encoded_dir.size() == offset_plan.total_bytes,
+              "encode_container uses planned fixed-point widths and exact total bytes");
+
+        const std::vector<B> big_sec(65536, B{0xbb});
+        const std::array big_one{ddm::ContainerSection{256, 255, false, big_sec}};
+        const auto big_plan_one = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_widths(
+            big_one, {}, std::nullopt, ddm::WidthGrowthPolicy::reencode));
+        check(big_plan_one.planned_widths.id == 2 && big_plan_one.planned_widths.length == 3 &&
+                  big_plan_one.planned_widths.offset == 1,
+              "single large section keeps offset_width=1 while length_width=3");
+
+        const std::array big_two{ddm::ContainerSection{256, 255, false, big_sec},
+                                 ddm::ContainerSection{257, 255, false, unit_sec}};
+        const auto big_plan = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_widths(
+            big_two, {}, std::nullopt, ddm::WidthGrowthPolicy::reencode));
+        check(big_plan.planned_widths.id == 2 && big_plan.planned_widths.length == 3 &&
+                  big_plan.planned_widths.offset == 3,
+              "two-section container handles >65535 offset with id=2, len=3, offset=3");
+
+        const auto rejected_plan = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_widths(
+            big_two, {}, ddm::MetadataWidths{1, 1, 1, 1, 1}, ddm::WidthGrowthPolicy::reject));
+        check(rejected_plan.action == ddm::WidthPlanAction::reject && rejected_plan.reason &&
+                  rejected_plan.reason->code == DocumentErrorCode::invalid_width,
+              "container reject policy reports invalid_width when growth needed");
+    }
+}
+
 void test_persistent_type_registry() {
     constexpr ddm::TypeRegistryIdentity catalog{{B{1}}, 4};
     const auto make = [&](std::uint16_t id, std::string_view space, std::string_view name,
@@ -1481,6 +1631,7 @@ int main(int argc, char** argv) {
     test_standard_width_reencoding();
     test_persistent_type_registry();
     test_feature_envelopes_and_repack();
+    test_width_planning_and_boundaries();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);

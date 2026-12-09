@@ -189,6 +189,11 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 - Tests: `test_feature_envelopes_and_repack` in [tests/document.cpp](../tests/document.cpp); schema feature preservation and widening rejection in [tests/numeric.cpp](../tests/numeric.cpp).
 - Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed.
 
+### 2.1.7, 2.1.7.1–2.1.7.3, 2.1.8 — Centralized fixed-point metadata width planning and boundary tests
+- Implementation: [writer.hpp](../include/ddm/writer.hpp), [width_plan.hpp](../src/width_plan.hpp), [writer.cpp](../src/writer.cpp), [profile_writer.cpp](../src/profile_writer.cpp).
+- Tests: `test_width_planning_and_boundaries` in [tests/document.cpp](../tests/document.cpp) covering 1..8-byte boundaries (`255/256`, `65535/65536`, up to `UINT64_MAX`), fixed-point nested cascade, independent `offset`/`length`/`id` widening, and `reject` vs `reencode` outcomes.
+- Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux

@@ -102,6 +102,46 @@ struct FieldRename {
     std::span<const std::byte> replacement, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits limits = {});
 
+enum class WidthGrowthPolicy { reject, reencode };
+
+struct MetadataMaxima {
+    std::uint64_t max_id = 0;
+    std::uint64_t max_type = 0;
+    std::uint64_t max_length = 0;
+    std::uint64_t max_reference = 0;
+    std::uint64_t max_offset = 0;
+    std::uint64_t max_count = 0;
+};
+
+enum class WidthPlanAction { unchanged, reencode, reject };
+
+struct WidthPlanOutcome {
+    WidthPlanAction action = WidthPlanAction::unchanged;
+    MetadataWidths current_widths{};
+    MetadataWidths planned_widths{};
+    std::uint64_t header_bytes = 0;
+    std::uint64_t total_bytes = 0;
+    bool id_widened = false;
+    bool type_widened = false;
+    bool length_widened = false;
+    bool reference_widened = false;
+    bool offset_widened = false;
+    std::vector<std::uint64_t> affected_sections{};
+    std::optional<DocumentError> reason{};
+};
+
+// Compute minimum 1..8-byte widths independently for each observed metadata maximum.
+[[nodiscard]] MetadataWidths plan_minimal_widths(MetadataMaxima maxima) noexcept;
+
+// Plan metadata widths for editing a StandardDDM field root to a fixed point.
+[[nodiscard]] DocumentResult<WidthPlanOutcome> plan_standard_fields_widths(
+    std::span<const std::byte> source,
+    std::span<const FieldDefinition> declarations = {},
+    std::span<const FieldRename> renames = {},
+    std::span<const FieldMutation> changes = {},
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
@@ -143,6 +183,14 @@ struct BlobCodecChunk {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_container(
     std::span<const ContainerSection> sections, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits verification = {}, std::span<const FeatureEnvelope> features = {});
+
+// Plan directory and header metadata widths for a container to a fixed point.
+[[nodiscard]] DocumentResult<WidthPlanOutcome> plan_container_widths(
+    std::span<const ContainerSection> sections,
+    std::span<const FeatureEnvelope> features = {},
+    std::optional<MetadataWidths> current_widths = std::nullopt,
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
+    std::size_t max_output_bytes = 64 * 1024 * 1024);
 
 struct ContainerFieldSection {
     std::uint64_t id;

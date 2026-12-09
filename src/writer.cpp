@@ -5,6 +5,7 @@
 #include "reencode.hpp"
 #include "list_registry.hpp"
 #include "header.hpp"
+#include "width_plan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -385,6 +386,21 @@ DocumentResult<std::vector<std::byte>> edit_standard_fields(
     const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
     return encode_fields(std::span<const FieldDefinition>(registry), std::span<const FieldInput>(values),
                          reader.features(), reader.version().minor, max_output_bytes, widths);
+}
+
+DocumentResult<WidthPlanOutcome> plan_standard_fields_widths(
+    std::span<const std::byte> source,
+    std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames,
+    std::span<const FieldMutation> changes,
+    WidthGrowthPolicy policy,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    auto planned = detail::plan_standard_fields_edit(
+        source, declarations, renames, changes, policy, max_output_bytes, std::move(limits));
+    if (const auto* err = std::get_if<DocumentError>(&planned)) {
+        return *err;
+    }
+    return std::move(std::get<detail::PlannedStandardEdit>(planned).outcome);
 }
 
 namespace {

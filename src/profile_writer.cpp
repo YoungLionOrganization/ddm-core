@@ -9,6 +9,7 @@
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
 #include "header.hpp"
+#include "width_plan.hpp"
 
 #include <algorithm>
 #include <array>
@@ -120,13 +121,13 @@ DocumentResult<std::vector<std::byte>> encode_directory(
     std::size_t max_output_bytes, ReadLimits verification,
     std::span<const FeatureEnvelope> features = {}) {
     try {
-        ProfileOutput output(max_output_bytes);
-        std::uint64_t max_id = 0;
-        for (const auto& section : sections) {
-            max_id = std::max(max_id, section.id);
+        const auto plan = detail::plan_container_widths_impl(
+            sections, features, std::nullopt, WidthGrowthPolicy::reencode, max_output_bytes);
+        if (const auto* error = std::get_if<DocumentError>(&plan)) {
+            return *error;
         }
-        const auto bound_width = min_uint_width(max_output_bytes);
-        const MetadataWidths widths{min_uint_width(max_id), 1, bound_width, 1, bound_width};
+        const auto widths = std::get<WidthPlanOutcome>(plan).planned_widths;
+        ProfileOutput output(max_output_bytes);
         output.bootstrap(profile, root, widths);
         output.feature_envelopes(features);
         output.number(widths.length, sections.size());
@@ -159,6 +160,19 @@ DocumentResult<std::vector<std::byte>> encode_directory(
 }
 
 }  // namespace
+
+MetadataWidths plan_minimal_widths(MetadataMaxima maxima) noexcept {
+    return detail::minimal_widths(maxima);
+}
+
+DocumentResult<WidthPlanOutcome> plan_container_widths(
+    std::span<const ContainerSection> sections,
+    std::span<const FeatureEnvelope> features,
+    std::optional<MetadataWidths> current_widths,
+    WidthGrowthPolicy policy,
+    std::size_t max_output_bytes) {
+    return detail::plan_container_widths_impl(sections, features, current_widths, policy, max_output_bytes);
+}
 
 DocumentResult<std::vector<std::byte>> encode_container(
     std::span<const ContainerSection> sections, std::size_t max_output_bytes, ReadLimits verification,
