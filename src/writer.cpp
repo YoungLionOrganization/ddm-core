@@ -209,17 +209,12 @@ DocumentResult<std::vector<std::byte>> encode_container_with_fields(
     return encode_container(directory, max_output_bytes, std::move(verification), features);
 }
 
-DocumentResult<std::vector<std::byte>> reencode_standard_fields(
-    std::span<const std::byte> source, MetadataWidths widths, std::size_t max_output_bytes, ReadLimits limits) {
+namespace {
+
+DocumentResult<std::vector<std::byte>> reencode_standard_fields_reader(
+    const DocumentReader& reader, std::span<const std::byte> source, MetadataWidths widths,
+    std::size_t max_output_bytes, const ReadLimits& limits, FieldValidation validation) {
     using Code = DocumentErrorCode;
-    if (!detail::valid_widths(widths)) {
-        return DocumentError{Code::invalid_width, 8, std::nullopt};
-    }
-    const auto opened = DocumentReader::open_memory(source, limits);
-    if (const auto* error = std::get_if<DocumentError>(&opened)) {
-        return *error;
-    }
-    const auto& reader = std::get<DocumentReader>(opened);
     const auto info = reader.info();
     if (info.profile != Profile::standard || info.root != RootKind::fields) {
         return DocumentError{Code::unsupported_feature, 13, std::nullopt};
@@ -270,10 +265,10 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields(
             body.read_bytes(static_cast<std::size_t>(length), value) != BinaryError::none) {
             return DocumentError{Code::truncated_input, offset, id};
         }
-        const auto type = static_cast<ValueType>(reader.field_definition(id)->type_id);
+        const auto raw_type = reader.field_definition(id)->type_id;
         detail::ValueReencoder engine(reader, widths, std::min(remaining, limits.max_value_bytes),
                                       limits.max_value_depth);
-        auto result = engine.encode(type, value);
+        auto result = engine.encode_raw(raw_type, value);
         if (const auto* error = std::get_if<DocumentError>(&result)) {
             return DocumentError{error->code, offset, id};
         }
@@ -285,7 +280,79 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields(
         fields.push_back({id, saved});
     }
     return encode_fields(std::span<const FieldDefinition>(registry), std::span<const FieldInput>(fields),
-                         reader.features(), reader.version().minor, max_output_bytes, widths);
+                         reader.features(), reader.version().minor, max_output_bytes, widths, validation);
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> reencode_standard_fields(
+    std::span<const std::byte> source, MetadataWidths widths, std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    if (!detail::valid_widths(widths)) {
+        return DocumentError{Code::invalid_width, 8, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(source, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    return reencode_standard_fields_reader(
+        std::get<DocumentReader>(opened), source, widths, max_output_bytes, limits,
+        FieldValidation::standalone);
+}
+
+DocumentResult<std::vector<std::byte>> reencode_container_section(
+    std::span<const std::byte> container, std::uint64_t section_id,
+    MetadataWidths widths, std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    if (!detail::valid_widths(widths)) {
+        return DocumentError{Code::invalid_width, 8, std::nullopt};
+    }
+    const auto opened = DocumentReader::open_memory(container, limits);
+    if (const auto* error = std::get_if<DocumentError>(&opened)) {
+        return *error;
+    }
+    const auto& reader = std::get<DocumentReader>(opened);
+    if (reader.profile() != Profile::container) {
+        return DocumentError{Code::unsupported_feature, 6, std::nullopt};
+    }
+    if (const auto error = reader.validate_all()) {
+        return *error;
+    }
+    const SectionInfo* entry = nullptr;
+    for (const auto& candidate : reader.sections()) {
+        if (candidate.id == section_id) {
+            entry = &candidate;
+            break;
+        }
+    }
+    if (!entry) {
+        return DocumentError{Code::invalid_structure, 0, section_id};
+    }
+    if (entry->encrypted || entry->profile != static_cast<unsigned>(Profile::standard)) {
+        return DocumentError{Code::unsupported_feature, entry->offset, section_id};
+    }
+    const auto child = reader.section(section_id);
+    if (const auto* error = std::get_if<DocumentError>(&child)) {
+        return *error;
+    }
+    const auto& maybe_child = std::get<std::optional<DocumentReader>>(child);
+    if (!maybe_child) {
+        return DocumentError{Code::invalid_structure, entry->offset, section_id};
+    }
+    const auto slice = container.subspan(
+        static_cast<std::size_t>(entry->offset), static_cast<std::size_t>(entry->length));
+    auto reencoded = reencode_standard_fields_reader(
+        *maybe_child, slice, widths, max_output_bytes, limits, FieldValidation::container_child);
+    if (const auto* error = std::get_if<DocumentError>(&reencoded)) {
+        return *error;
+    }
+    const auto& child_bytes = std::get<std::vector<std::byte>>(reencoded);
+    const std::array mutation{
+        ContainerMutation{section_id,
+                          ContainerSection{section_id, static_cast<std::uint8_t>(Profile::standard),
+                                           entry->required, child_bytes, false}},
+    };
+    return mutate_container(container, mutation, {}, max_output_bytes, std::move(limits));
 }
 
 DocumentResult<std::vector<std::byte>> mutate_standard_fields(
@@ -401,6 +468,81 @@ DocumentResult<WidthPlanOutcome> plan_standard_fields_widths(
         return *err;
     }
     return std::move(std::get<detail::PlannedStandardEdit>(planned).outcome);
+}
+
+namespace {
+
+DocumentResult<std::vector<std::byte>> apply_planned_standard_edit(
+    detail::PlannedStandardEdit& edit, std::size_t max_output_bytes, const ReadLimits& limits,
+    std::span<const std::uint64_t> replace_path = {},
+    std::span<const std::byte> replacement_payload = {}) {
+    using Code = DocumentErrorCode;
+    if (edit.outcome.action == WidthPlanAction::reject) {
+        return *edit.outcome.reason;
+    }
+    const auto& reader = *edit.reader;
+    if (edit.outcome.action == WidthPlanAction::unchanged && replace_path.empty()) {
+        return encode_fields(std::span<const FieldDefinition>(edit.registry),
+                             std::span<const FieldInput>(edit.values),
+                             reader.features(), edit.minor, max_output_bytes,
+                             edit.outcome.current_widths);
+    }
+    const auto widths = edit.outcome.planned_widths;
+    const auto charge = sizeof(FieldInput) + sizeof(std::vector<std::byte>);
+    if (edit.values.size() > max_output_bytes / charge) {
+        return DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    auto remaining = max_output_bytes - edit.values.size() * charge;
+    std::vector<std::vector<std::byte>> payloads;
+    std::vector<FieldInput> fields;
+    payloads.reserve(edit.values.size());
+    fields.reserve(edit.values.size());
+    for (const auto& field : edit.values) {
+        const auto sub_path = (!replace_path.empty() && field.id == replace_path.front())
+                                  ? replace_path.subspan(1)
+                                  : std::span<const std::uint64_t>{};
+        detail::ValueReencoder engine(reader, widths, std::min(remaining, limits.max_value_bytes),
+                                      limits.max_value_depth);
+        auto result = engine.encode_raw(edit.type_by_id.at(field.id), field.bytes,
+                                        sub_path, replacement_payload, &edit.type_by_id);
+        if (const auto* error = std::get_if<DocumentError>(&result)) {
+            return DocumentError{error->code, 0,
+                                 error->field_id ? error->field_id : std::optional{field.id}};
+        }
+        const auto& saved = payloads.emplace_back(std::get<std::vector<std::byte>>(std::move(result)));
+        if (saved.capacity() > remaining) {
+            return DocumentError{Code::resource_limit, 0, field.id};
+        }
+        remaining -= saved.capacity();
+        fields.push_back({field.id, saved});
+    }
+    return encode_fields(std::span<const FieldDefinition>(edit.registry),
+                         std::span<const FieldInput>(fields),
+                         reader.features(), edit.minor, max_output_bytes, widths);
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> mutate_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldMutation> changes,
+    WidthGrowthPolicy policy, std::size_t max_output_bytes, ReadLimits limits) {
+    return edit_standard_fields(source, {}, {}, changes, policy, max_output_bytes, std::move(limits));
+}
+
+DocumentResult<std::vector<std::byte>> edit_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames, std::span<const FieldMutation> changes,
+    WidthGrowthPolicy policy, std::size_t max_output_bytes, ReadLimits limits) {
+    if (policy == WidthGrowthPolicy::reject) {
+        return edit_standard_fields(source, declarations, renames, changes, max_output_bytes, std::move(limits));
+    }
+    auto planned = detail::plan_standard_fields_edit(
+        source, declarations, renames, changes, policy, max_output_bytes, limits);
+    if (const auto* err = std::get_if<DocumentError>(&planned)) {
+        return *err;
+    }
+    return apply_planned_standard_edit(
+        std::get<detail::PlannedStandardEdit>(planned), max_output_bytes, limits);
 }
 
 namespace {
@@ -536,6 +678,28 @@ DocumentResult<std::vector<std::byte>> replace_standard_record_field(
     }
     const std::array change{FieldMutation{path.front(), std::span<const std::byte>(updated)}};
     return mutate_standard_fields(source, change, max_output_bytes, std::move(limits));
+}
+
+DocumentResult<std::vector<std::byte>> replace_standard_record_field(
+    std::span<const std::byte> source, std::span<const std::uint64_t> path,
+    std::span<const std::byte> replacement, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    if (policy == WidthGrowthPolicy::reject) {
+        return replace_standard_record_field(source, path, replacement, max_output_bytes, std::move(limits));
+    }
+    auto planned = detail::plan_standard_fields_edit(
+        source, {}, {}, {}, policy, max_output_bytes, limits, path, replacement);
+    if (const auto* err = std::get_if<DocumentError>(&planned)) {
+        return *err;
+    }
+    auto& edit = std::get<detail::PlannedStandardEdit>(planned);
+    if (edit.outcome.action == WidthPlanAction::reject) {
+        return *edit.outcome.reason;
+    }
+    if (edit.outcome.action == WidthPlanAction::unchanged) {
+        return replace_standard_record_field(source, path, replacement, max_output_bytes, std::move(limits));
+    }
+    return apply_planned_standard_edit(edit, max_output_bytes, limits, path, replacement);
 }
 
 DocumentResult<EncodedPackedUInt> encode_packed_uint(

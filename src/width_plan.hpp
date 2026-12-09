@@ -60,7 +60,8 @@ namespace ddm::detail {
     std::span<const std::byte> input, MetadataWidths target, std::size_t max_depth,
     std::size_t depth, std::uint64_t budget, MetadataMaxima& maxima, bool& saw_opaque,
     std::span<const std::uint64_t> replace_path = {},
-    std::span<const std::byte> replacement_payload = {}) {
+    std::span<const std::byte> replacement_payload = {},
+    const std::unordered_map<std::uint64_t, std::uint64_t>* field_types = nullptr) {
     using Code = DocumentErrorCode;
     const auto cap_depth = std::min<std::size_t>(max_depth, 256);
 
@@ -84,7 +85,7 @@ namespace ddm::detail {
         }
         const auto inner = measure_reencoded_value(
             source, info, actual, input.subspan(reader.position()), target, cap_depth, depth,
-            budget - target.type, maxima, saw_opaque, replace_path, replacement_payload);
+            budget - target.type, maxima, saw_opaque, replace_path, replacement_payload, field_types);
         if (const auto* err = std::get_if<DocumentError>(&inner)) {
             return *err;
         }
@@ -157,12 +158,23 @@ namespace ddm::detail {
                 if (reader.read_uint_le(info.id_width, child_id) != BinaryError::none) {
                     return DocumentError{Code::truncated_input, 0, std::nullopt};
                 }
-                const auto* def = source.field_definition(child_id);
-                if (!def) {
-                    return DocumentError{Code::invalid_structure, 0, child_id};
+                if (field_types) {
+                    const auto it = field_types->find(child_id);
+                    if (it != field_types->end()) {
+                        child_raw_type = it->second;
+                    } else if (const auto* def = source.field_definition(child_id)) {
+                        child_raw_type = def->type_id;
+                    } else {
+                        return DocumentError{Code::invalid_structure, 0, child_id};
+                    }
+                } else {
+                    const auto* def = source.field_definition(child_id);
+                    if (!def) {
+                        return DocumentError{Code::invalid_structure, 0, child_id};
+                    }
+                    child_raw_type = def->type_id;
                 }
                 maxima.max_id = std::max(maxima.max_id, child_id);
-                child_raw_type = def->type_id;
                 tag_width = target.id;
             } else {
                 if (reader.read_uint_le(info.type_width, child_raw_type) != BinaryError::none) {
@@ -194,7 +206,7 @@ namespace ddm::detail {
             }
             const auto child_measured = measure_reencoded_value(
                 source, info, child_raw_type, measure_bytes, target, cap_depth, depth + 1,
-                budget - total, maxima, saw_opaque, sub_path, replacement_payload);
+                budget - total, maxima, saw_opaque, sub_path, replacement_payload, field_types);
             if (const auto* err = std::get_if<DocumentError>(&child_measured)) {
                 return *err;
             }
@@ -245,6 +257,8 @@ struct PlannedStandardEdit {
     std::vector<FieldInput> values;
     WidthPlanOutcome outcome;
     std::uint8_t minor = 1;
+    std::optional<DocumentReader> reader;
+    std::unordered_map<std::uint64_t, std::uint64_t> type_by_id;
 };
 
 [[nodiscard]] inline DocumentResult<PlannedStandardEdit> plan_standard_fields_edit(
@@ -262,11 +276,11 @@ struct PlannedStandardEdit {
         renames.size() > limits.max_fields) {
         return DocumentError{Code::resource_limit, 0, std::nullopt};
     }
-    const auto opened = DocumentReader::open_memory(source, limits);
+    auto opened = DocumentReader::open_memory(source, limits);
     if (const auto* err = std::get_if<DocumentError>(&opened)) {
         return *err;
     }
-    const auto& reader = std::get<DocumentReader>(opened);
+    auto reader = std::get<DocumentReader>(std::move(opened));
     if (reader.profile() != Profile::standard || reader.root_kind() != RootKind::fields) {
         return DocumentError{Code::unsupported_feature, 13, std::nullopt};
     }
@@ -425,7 +439,7 @@ struct PlannedStandardEdit {
             const auto measured = measure_reencoded_value(
                 reader, info, type_by_id.at(field.id), field.bytes, candidate,
                 limits.max_value_depth, 0, static_cast<std::uint64_t>(max_output_bytes) - total_bytes,
-                maxima, saw_opaque, path, replacement_payload);
+                maxima, saw_opaque, path, replacement_payload, &type_by_id);
             if (const auto* err = std::get_if<DocumentError>(&measured)) {
                 return DocumentError{err->code, err->offset, err->field_id ? err->field_id : std::optional{field.id}};
             }
@@ -461,8 +475,9 @@ struct PlannedStandardEdit {
             } else {
                 outcome.action = WidthPlanAction::reencode;
             }
+            const auto minor = reader.version().minor;
             return PlannedStandardEdit{std::move(registry), std::move(values), std::move(outcome),
-                                       reader.version().minor};
+                                       minor, std::move(reader), std::move(type_by_id)};
         }
         candidate = next;
     }

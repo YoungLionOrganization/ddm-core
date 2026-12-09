@@ -194,6 +194,11 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 - Tests: `test_width_planning_and_boundaries` in [tests/document.cpp](../tests/document.cpp) covering 1..8-byte boundaries (`255/256`, `65535/65536`, up to `UINT64_MAX`), fixed-point nested cascade, independent `offset`/`length`/`id` widening, and `reject` vs `reencode` outcomes.
 - Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed.
 
+### 6.1.6, 6.1.6.1–6.1.6.4 — Automatic width growth and complete nested re-encoding
+- Implementation: [writer.hpp](../include/ddm/writer.hpp), [reencode.hpp](../src/reencode.hpp), [width_plan.hpp](../src/width_plan.hpp), [writer.cpp](../src/writer.cpp).
+- Tests: `test_automatic_width_growth` in [tests/document.cpp](../tests/document.cpp) covering 255->256 LEN transitions, independent ID/TYPE/REFERENCE widening across RECORD/LIST/MAP/SET/TUPLE/UNION/DECIMAL/DYNAMIC/CUSTOM_TYPE, `reencode_container_section` REFERENCE migration, opaque rejection under `reencode`, and atomic rejection under `reject` policy and output budget overflow.
+- Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed (0.88s); CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed (0.88s); CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed (3.65s).
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux

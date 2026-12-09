@@ -1405,6 +1405,215 @@ void test_width_planning_and_boundaries() {
     }
 }
 
+void test_automatic_width_growth(const std::filesystem::path& path) {
+    // 6.1.6.1: Automatic 255->256 and 65535->65536 LEN growth via mutate_standard_fields.
+    const std::array defs{
+        ddm::FieldDefinition{1, "text", ddm::ValueType::string},
+        ddm::FieldDefinition{2, "rec", ddm::ValueType::record},
+        ddm::FieldDefinition{3, "lst", ddm::ValueType::list},
+        ddm::FieldDefinition{4, "tup", ddm::ValueType::tuple},
+        ddm::FieldDefinition{5, "st", ddm::ValueType::set},
+        ddm::FieldDefinition{6, "mp", ddm::ValueType::map},
+        ddm::FieldDefinition{7, "uni", ddm::ValueType::union_value},
+        ddm::FieldDefinition{8, "dyn", ddm::ValueType::dynamic},
+        ddm::FieldDefinition{9, "dec", ddm::ValueType::decimal},
+        ddm::FieldDefinition{10, "tag", ddm::ValueType::unsigned_integer},
+    };
+    constexpr std::array dec_bytes{B{1}, B{5}, B{1}, B{0xfe}};
+    constexpr std::array lst_bytes{B{1}, B{3}, B{1}, B{42}};
+    constexpr std::array tup_bytes{B{2}, B{3}, B{1}, B{7}, B{5}, B{1}, B{'a'}};
+    constexpr std::array set_bytes{B{1}, B{3}, B{1}, B{9}};
+    constexpr std::array map_bytes{B{1}, B{5}, B{1}, B{'k'}, B{3}, B{1}, B{12}};
+    constexpr std::array uni_bytes{B{3}, B{1}, B{99}};
+    constexpr std::array dyn_bytes{B{7}, B{1}, B{5}, B{1}, B{0xfe}};
+    constexpr std::array nested_rec{
+        B{1}, B{2}, B{8}, B{2}, B{1}, B{2}, B{'h'}, B{'i'}, B{10}, B{1}, B{42},
+    };
+    constexpr std::array init_text{B{'o'}, B{'k'}};
+    const std::array initial_fields{
+        ddm::FieldInput{1, init_text},
+        ddm::FieldInput{2, nested_rec},
+        ddm::FieldInput{3, lst_bytes},
+        ddm::FieldInput{4, tup_bytes},
+        ddm::FieldInput{5, set_bytes},
+        ddm::FieldInput{6, map_bytes},
+        ddm::FieldInput{7, uni_bytes},
+        ddm::FieldInput{8, dyn_bytes},
+        ddm::FieldInput{9, dec_bytes},
+    };
+    const auto base = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        defs, initial_fields, {1, 1, 1, 1, 1}));
+
+    // Mutate to 255 bytes keeps length_width=1.
+    const std::vector<B> text_255(255, B{'a'});
+    const auto kept = std::get<std::vector<B>>(ddm::mutate_standard_fields(
+        base, std::array{ddm::FieldMutation{1, text_255}}, ddm::WidthGrowthPolicy::reencode));
+    check(std::get<DocumentReader>(DocumentReader::open_memory(kept)).info().length_width == 1,
+          "255-byte mutation keeps length_width=1 under reencode policy");
+
+    // Mutate to 256 bytes rejects under reject policy, auto-widens to length_width=2 under reencode.
+    const std::vector<B> text_256(256, B{'b'});
+    const std::array mut_256{ddm::FieldMutation{1, text_256}};
+    check(std::get<DocumentError>(ddm::mutate_standard_fields(
+                                      base, mut_256, ddm::WidthGrowthPolicy::reject))
+                  .code == DocumentErrorCode::invalid_width,
+          "reject policy blocks 255->256 transition");
+    const auto grown_256 = std::get<std::vector<B>>(ddm::mutate_standard_fields(
+        base, mut_256, ddm::WidthGrowthPolicy::reencode));
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(grown_256));
+        check(!reader.validate_all() && reader.info().length_width == 2 && reader.info().id_width == 1,
+              "auto-growth widens length_width=2 at 256 bytes and passes full validation");
+        const auto txt = std::get<std::optional<ddm::FieldValue>>(reader.field(1));
+        check(txt && txt->bytes == text_256, "256-byte string preserved verbatim");
+        const auto dec = std::get<std::optional<ddm::FieldValue>>(reader.field(9));
+        check(dec && dec->bytes.size() == 6, "DECIMAL byte length widened");
+        const auto dec_parts = std::get<ddm::DecimalParts>(reader.decimal_parts(*dec));
+        check(std::ranges::equal(dec_parts.coefficient, std::array{B{5}}) &&
+                  std::ranges::equal(dec_parts.exponent, std::array{B{0xfe}}),
+              "DECIMAL metadata re-encoded cleanly during automatic width growth");
+        const auto dyn = std::get<std::optional<ddm::FieldValue>>(reader.field(8));
+        check(dyn && dyn->type == ddm::ValueType::decimal, "DYNAMIC unwraps to DECIMAL");
+        const auto dyn_parts = std::get<ddm::DecimalParts>(reader.decimal_parts(*dyn));
+        check(std::ranges::equal(dyn_parts.coefficient, std::array{B{5}}) &&
+                  std::ranges::equal(dyn_parts.exponent, std::array{B{0xfe}}),
+              "DYNAMIC wrapping DECIMAL re-encoded cleanly");
+        const auto mp = std::get<std::optional<ddm::FieldValue>>(reader.field(6));
+        const auto entry = std::get<std::optional<ddm::MapEntry>>(reader.map_entry(*mp, 0));
+        check(entry && entry->key.type == ddm::ValueType::string && entry->value.bytes == std::vector{B{12}},
+              "MAP composite migrated cleanly");
+        const auto lst = std::get<std::optional<ddm::FieldValue>>(reader.field(3));
+        const auto elem = std::get<std::optional<ddm::FieldValue>>(reader.nested_at(*lst, 0));
+        check(elem && elem->bytes == std::vector{B{42}}, "LIST composite migrated cleanly");
+        const auto tup = std::get<std::optional<ddm::FieldValue>>(reader.field(4));
+        const auto t1 = std::get<std::optional<ddm::FieldValue>>(reader.nested_at(*tup, 1));
+        check(t1 && t1->type == ddm::ValueType::string && t1->bytes == std::vector{B{'a'}},
+              "TUPLE composite migrated cleanly");
+    }
+
+    // Mutate to 65536 bytes auto-widens to length_width=3.
+    const std::vector<B> text_65536(65536, B{'c'});
+    const auto grown_65536 = std::get<std::vector<B>>(ddm::mutate_standard_fields(
+        base, std::array{ddm::FieldMutation{1, text_65536}}, ddm::WidthGrowthPolicy::reencode));
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(grown_65536));
+        check(!reader.validate_all() && reader.info().length_width == 3,
+              "auto-growth widens length_width=3 at 65536 bytes");
+    }
+
+    // 6.1.6.2 & 6.1.6.3.1: Nested replace_standard_record_field triggering width growth + ID widening.
+    {
+        const std::vector<B> nested_253(253, B{'z'});
+        constexpr std::array<std::uint64_t, 3> rec_path{2, 2, 1};
+        check(std::get<DocumentError>(ddm::replace_standard_record_field(
+                                          base, rec_path, nested_253, ddm::WidthGrowthPolicy::reject))
+                      .code == DocumentErrorCode::invalid_width,
+              "nested replace reject policy refuses length overflow");
+        const auto nested_grown = std::get<std::vector<B>>(ddm::replace_standard_record_field(
+            base, rec_path, nested_253, ddm::WidthGrowthPolicy::reencode));
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(nested_grown));
+        check(!reader.validate_all() && reader.info().length_width == 2,
+              "nested replace auto-widens length_width=2 and migrates outer RECORD framing");
+        const auto f2 = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
+        const auto sub2 = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(*f2, 2));
+        const auto sub1 = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(*sub2, 1));
+        const auto sib = std::get<std::optional<ddm::FieldValue>>(reader.nested_field(*sub2, 10));
+        check(sub1 && sub1->bytes == nested_253 && sib && sib->bytes == std::vector{B{42}},
+              "nested RECORD replacement preserves untouched sibling and updates ancestor lengths");
+
+        // Independent ID widening via declaring ID 256 alongside renames/mutations.
+        constexpr std::array wide_u{B{17}};
+        const std::array new_decl{ddm::FieldDefinition{256, "wide_id", ddm::ValueType::unsigned_integer}};
+        const std::array rename_ten{ddm::FieldRename{10, "renamed_tag"}};
+        const std::array set_wide{ddm::FieldMutation{256, wide_u}};
+        const auto id_grown = std::get<std::vector<B>>(ddm::edit_standard_fields(
+            base, new_decl, rename_ten, set_wide, ddm::WidthGrowthPolicy::reencode));
+        const auto id_reader = std::get<DocumentReader>(DocumentReader::open_memory(id_grown));
+        check(!id_reader.validate_all() && id_reader.info().id_width == 2 &&
+                  id_reader.info().length_width == 1 && id_reader.info().type_width == 1 &&
+                  id_reader.field_definition(10)->name == "renamed_tag" &&
+                  std::get<std::optional<ddm::FieldValue>>(id_reader.field(256))->bytes == std::vector{B{17}},
+              "edit_standard_fields independently widens id_width=2 while preserving composites");
+
+        // Custom type > 255 preserved while id_width widens independently.
+        constexpr ddm::TypeRegistryIdentity catalog{{B{1}}, 1};
+        const std::array custom_types{
+            ddm::TypeDefinition{0x0100, {B{2}}, 1, ddm::ValueType::unsigned_integer, "ns", "cu"}};
+        const auto type_env = std::get<ddm::FeatureEnvelope>(ddm::encode_type_registry(catalog, custom_types));
+        const std::array type_feats{type_env};
+        const std::array custom_defs{ddm::FieldDefinition{1, "c", static_cast<ddm::ValueType>(0x0100)}};
+        const auto custom_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            custom_defs, std::array{ddm::FieldInput{1, wide_u}}, {1, 2, 1, 1, 1}, type_feats));
+        const std::array decl_custom_257{ddm::FieldDefinition{257, "c2", static_cast<ddm::ValueType>(0x0100)}};
+        const auto custom_widened = std::get<std::vector<B>>(ddm::edit_standard_fields(
+            custom_doc, decl_custom_257, {}, std::array{ddm::FieldMutation{257, wide_u}},
+            ddm::WidthGrowthPolicy::reencode));
+        const auto cw_reader = std::get<DocumentReader>(DocumentReader::open_memory(custom_widened));
+        check(!cw_reader.validate_all() && cw_reader.info().id_width == 2 &&
+                  cw_reader.info().type_width == 2 &&
+                  std::get<std::optional<ddm::FieldValue>>(cw_reader.field(257))->bytes == std::vector{B{17}},
+              "custom type definitions >255 survive automatic id_width growth");
+    }
+
+    // 6.1.6.3.2: REFERENCE width migration via reencode_container_section.
+    {
+        constexpr std::array ref_payload{B{9}};
+        const std::array ref_defs{ddm::FieldDefinition{1, "target_sec", ddm::ValueType::reference}};
+        const std::array ref_vals{ddm::FieldInput{1, ref_payload}};
+        const std::array ref_sections{ddm::ContainerFieldSection{7, true, ref_defs, ref_vals, {1, 1, 1, 1, 1}}};
+        const std::array target_sections{ddm::ContainerSection{9, 1, true, fixture}};
+        const auto container = std::get<std::vector<B>>(
+            ddm::encode_container_with_fields(target_sections, ref_sections));
+
+        const auto widened_container = std::get<std::vector<B>>(
+            ddm::reencode_container_section(container, 7, {2, 1, 1, 2, 1}));
+        const auto cr = std::get<DocumentReader>(DocumentReader::open_memory(widened_container));
+        check(!cr.validate_all(), "reencoded REFERENCE container validates completely");
+        const auto sec7 = std::get<std::optional<DocumentReader>>(cr.section(7));
+        check(sec7 && sec7->info().ref_width == 2 && sec7->info().id_width == 2,
+              "section 7 migrated to id_width=2, ref_width=2");
+        const auto rval = std::get<std::optional<ddm::FieldValue>>(sec7->field(1));
+        check(rval && rval->type == ddm::ValueType::reference &&
+                  rval->bytes == std::vector{B{9}, B{0}},
+              "REFERENCE ID bytes re-encoded cleanly from 1 byte to 2 bytes");
+        const auto resolved = std::get<DocumentReader>(sec7->resolve_reference(*rval));
+        check_document(resolved);
+
+        check(std::get<DocumentError>(ddm::reencode_container_section(container, 999, {2, 1, 1, 2, 1})).code ==
+                  DocumentErrorCode::invalid_structure,
+              "reencode_container_section rejects absent section");
+    }
+
+    // 6.1.6.3.3 & 6.1.6.4: Reject unknown context-dependent framing and preserve existing file on failure.
+    {
+        const std::array opq_defs{
+            ddm::FieldDefinition{1, "opq", ddm::ValueType::opaque},
+            ddm::FieldDefinition{2, "s", ddm::ValueType::string},
+        };
+        const auto opq_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            opq_defs, std::array{ddm::FieldInput{1, init_text}}, {1, 1, 1, 1, 1}));
+        check(std::get<DocumentError>(ddm::mutate_standard_fields(
+                                          opq_doc, std::array{ddm::FieldMutation{2, text_256}},
+                                          ddm::WidthGrowthPolicy::reencode))
+                      .code == DocumentErrorCode::unsupported_feature,
+              "auto-growth rejects widening when ValueType::opaque exists");
+
+        const auto dest = path.parent_path() / "ddm-auto-growth-atomic.ddm";
+        std::filesystem::remove(dest);
+        check(!ddm::publish_document(dest, base), "publish baseline standard document");
+        const auto failed = ddm::mutate_standard_fields(
+            base, mut_256, ddm::WidthGrowthPolicy::reject);
+        check(std::holds_alternative<DocumentError>(failed), "rejected growth returns error");
+        std::ifstream verify(dest, std::ios::binary);
+        const std::vector<char> chars{std::istreambuf_iterator<char>(verify), std::istreambuf_iterator<char>()};
+        verify.close();
+        const auto disk_bytes = std::as_bytes(std::span{chars});
+        check(std::ranges::equal(disk_bytes, base),
+              "rejected or failed auto-growth leaves published destination file intact");
+        std::filesystem::remove(dest);
+    }
+}
+
 void test_persistent_type_registry() {
     constexpr ddm::TypeRegistryIdentity catalog{{B{1}}, 4};
     const auto make = [&](std::uint16_t id, std::string_view space, std::string_view name,
@@ -1636,6 +1845,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path path(argv[1]);
     test_atomic_publication(path);
     test_durable_publication(path);
+    test_automatic_width_growth(path);
 #ifndef _WIN32
     test_interrupted_staging(path);
 #endif

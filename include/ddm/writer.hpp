@@ -142,6 +142,21 @@ struct WidthPlanOutcome {
     WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Width-policy-aware overloads that automatically re-encode widths when policy == reencode.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldMutation> changes,
+    WidthGrowthPolicy policy, std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> edit_standard_fields(
+    std::span<const std::byte> source, std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames, std::span<const FieldMutation> changes,
+    WidthGrowthPolicy policy, std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> replace_standard_record_field(
+    std::span<const std::byte> source, std::span<const std::uint64_t> path,
+    std::span<const std::byte> replacement, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
@@ -191,6 +206,13 @@ struct BlobCodecChunk {
     std::optional<MetadataWidths> current_widths = std::nullopt,
     WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
     std::size_t max_output_bytes = 64 * 1024 * 1024);
+
+// Re-encode one StandardDDM field section inside a container (supporting
+// REFERENCE width migration) and rebuild the enclosing container directory.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> reencode_container_section(
+    std::span<const std::byte> container, std::uint64_t section_id,
+    MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
 
 struct ContainerFieldSection {
     std::uint64_t id;

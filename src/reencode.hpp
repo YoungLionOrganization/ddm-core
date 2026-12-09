@@ -7,6 +7,7 @@
 #include "header.hpp"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace ddm::detail {
 
@@ -22,8 +23,19 @@ public:
 
     [[nodiscard]] DocumentResult<std::vector<std::byte>> encode(
         ValueType type, std::span<const std::byte> input) {
+        return encode_raw(static_cast<std::uint64_t>(type), input);
+    }
+
+    [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_raw(
+        std::uint64_t raw_type, std::span<const std::byte> input,
+        std::span<const std::uint64_t> replace_path = {},
+        std::span<const std::byte> replacement_payload = {},
+        const std::unordered_map<std::uint64_t, std::uint64_t>* field_types = nullptr) {
         try {
-            value(type, input, 0);
+            output_.clear();
+            replacement_payload_ = replacement_payload;
+            field_types_ = field_types;
+            value(raw_type, input, 0, replace_path);
             return std::move(output_);
         } catch (const DocumentError& error) {
             return error;
@@ -33,8 +45,8 @@ public:
 private:
     using Code = DocumentErrorCode;
 
-    [[noreturn]] void fail(Code code) const {
-        throw DocumentError{code, output_.size(), std::nullopt};
+    [[noreturn]] void fail(Code code, std::optional<std::uint64_t> field_id = std::nullopt) const {
+        throw DocumentError{code, output_.size(), field_id};
     }
 
     std::span<std::byte> append(std::size_t size) {
@@ -83,9 +95,27 @@ private:
                type == ValueType::set || type == ValueType::map || type == ValueType::union_value;
     }
 
-    void children(ValueType type, std::span<const std::byte> input, std::size_t depth) {
+    std::uint64_t resolve_member_type(std::uint64_t id) const {
+        if (field_types_) {
+            const auto it = field_types_->find(id);
+            if (it != field_types_->end()) {
+                return it->second;
+            }
+        }
+        const auto* field = source_.field_definition(id);
+        if (!field) {
+            fail(Code::invalid_structure, id);
+        }
+        return field->type_id;
+    }
+
+    void children(ValueType type, std::span<const std::byte> input, std::size_t depth,
+                  std::span<const std::uint64_t> replace_path) {
         if (depth >= max_depth_) {
             fail(Code::resource_limit);
+        }
+        if (!replace_path.empty() && type != ValueType::record) {
+            fail(Code::invalid_structure, replace_path.front());
         }
         BinaryReader reader(input);
         auto count = std::uint64_t{1};
@@ -99,24 +129,32 @@ private:
                 fail(Code::invalid_structure);
             }
         }
+        bool replaced_member = false;
         for (std::uint64_t i = 0; i < count; ++i) {
-            std::uint64_t raw_type;
+            std::uint64_t child_id = 0;
+            std::uint64_t raw_type = 0;
             if (type == ValueType::record) {
-                const auto id = get(reader, info_.id_width);
-                const auto* field = source_.field_definition(id);
-                if (!field) {
-                    fail(Code::invalid_structure);
-                }
-                put(widths_.id, id);
-                raw_type = field->type_id;
+                child_id = get(reader, info_.id_width);
+                put(widths_.id, child_id);
+                raw_type = resolve_member_type(child_id);
             } else {
                 raw_type = get(reader, info_.type_width);
                 put(widths_.type, raw_type);
             }
             const auto payload = extent(reader, info_.length_width);
+            std::span<const std::uint64_t> sub_path{};
+            auto target_payload = payload;
+            if (type == ValueType::record && !replace_path.empty() && child_id == replace_path.front()) {
+                replaced_member = true;
+                if (replace_path.size() == 1) {
+                    target_payload = replacement_payload_;
+                } else {
+                    sub_path = replace_path.subspan(1);
+                }
+            }
             const auto length = output_.size();
             static_cast<void>(append(widths_.length));
-            value(as_type(raw_type), payload, depth + 1);
+            value(raw_type, target_payload, depth + 1, sub_path);
             BinaryWriter patch(std::span{output_}.subspan(length, widths_.length));
             if (patch.write_uint_le(widths_.length, output_.size() - length - widths_.length) != BinaryError::none) {
                 fail(Code::invalid_width);
@@ -125,19 +163,24 @@ private:
         if (reader.position() != input.size()) {
             fail(Code::invalid_structure);
         }
+        if (type == ValueType::record && !replace_path.empty() && !replaced_member) {
+            fail(Code::invalid_structure, replace_path.front());
+        }
     }
 
-    ValueType as_type(std::uint64_t number) const {
-        if (number > 0xff && !source_.type_definition(number)) {
+    ValueType resolve_type(std::uint64_t raw_type) const {
+        if (const auto* custom = source_.type_definition(raw_type)) {
+            return custom->base;
+        }
+        if (raw_type > 0xff) {
             fail(Code::unsupported_feature);
         }
-        return static_cast<ValueType>(number);
+        return static_cast<ValueType>(raw_type);
     }
 
-    void value(ValueType type, std::span<const std::byte> input, std::size_t depth) {
-        if (const auto* custom = source_.type_definition(static_cast<unsigned>(type))) {
-            type = custom->base;
-        }
+    void value(std::uint64_t raw_type, std::span<const std::byte> input, std::size_t depth,
+               std::span<const std::uint64_t> replace_path) {
+        const auto type = resolve_type(raw_type);
         if (type == ValueType::dynamic) {
             BinaryReader reader(input);
             const auto actual = get(reader, info_.type_width);
@@ -145,8 +188,11 @@ private:
                 fail(Code::invalid_structure);
             }
             put(widths_.type, actual);
-            value(as_type(actual), input.subspan(reader.position()), depth);
+            value(actual, input.subspan(reader.position()), depth, replace_path);
         } else if (type == ValueType::decimal) {
+            if (!replace_path.empty()) {
+                fail(Code::invalid_structure, replace_path.front());
+            }
             BinaryReader reader(input);
             for (int i = 0; i < 2; ++i) {
                 const auto component = extent(reader, info_.length_width);
@@ -157,9 +203,21 @@ private:
                 fail(Code::invalid_structure);
             }
         } else if (compound(type)) {
-            children(type, input, depth);
+            children(type, input, depth, replace_path);
         } else {
-            if ((type == ValueType::opaque || type == ValueType::reference) && !same_widths(info_, widths_)) {
+            if (!replace_path.empty()) {
+                fail(Code::invalid_structure, replace_path.front());
+            }
+            if (type == ValueType::reference) {
+                if (input.size() != info_.ref_width) {
+                    fail(Code::invalid_structure);
+                }
+                BinaryReader reader(input);
+                const auto ref_id = get(reader, info_.ref_width);
+                put(widths_.reference, ref_id);
+                return;
+            }
+            if (type == ValueType::opaque && !same_widths(info_, widths_)) {
                 fail(Code::unsupported_feature);
             }
             std::ranges::copy(input, append(input.size()).begin());
@@ -172,6 +230,8 @@ private:
     std::size_t limit_;
     std::size_t max_depth_;
     std::vector<std::byte> output_;
+    std::span<const std::byte> replacement_payload_{};
+    const std::unordered_map<std::uint64_t, std::uint64_t>* field_types_ = nullptr;
 };
 
 }  // namespace ddm::detail
