@@ -21,9 +21,45 @@ BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& 
     return BinaryReader(magnitude).read_uint_le(magnitude.size(), value);
 }
 
+BinaryError narrow_uint_le_size(std::span<const std::byte> magnitude, std::size_t& value) noexcept {
+    std::uint64_t wide = 0;
+    if (const auto error = narrow_uint_le(magnitude, wide); error != BinaryError::none) {
+        return error;
+    }
+    return narrow_to_size(wide, value);
+}
+
+BinaryError BinaryReader::checked_absolute_position(std::uint64_t& out) const noexcept {
+    return checked_add<std::uint64_t>(origin_, static_cast<std::uint64_t>(position_), out);
+}
+
+std::uint64_t BinaryReader::absolute_position() const noexcept {
+    std::uint64_t out = 0;
+    if (checked_absolute_position(out) != BinaryError::none) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    return out;
+}
+
+BinaryError BinaryReader::seek(std::size_t offset) noexcept {
+    if (offset > input_.size()) {
+        return BinaryError::truncated_input;
+    }
+    position_ = offset;
+    return BinaryError::none;
+}
+
+BinaryError BinaryReader::skip(std::size_t count) noexcept {
+    if (count > remaining()) {
+        return BinaryError::truncated_input;
+    }
+    position_ += count;
+    return BinaryError::none;
+}
+
 BinaryError BinaryReader::read_bytes(
     std::size_t count, std::span<const std::byte>& value) noexcept {
-    if (count > input_.size() - position_) {
+    if (count > remaining()) {
         return BinaryError::truncated_input;
     }
     value = input_.subspan(position_, count);
@@ -51,8 +87,42 @@ BinaryError BinaryReader::read_uint_magnitude(
     return width == 0 ? BinaryError::invalid_width : read_bytes(width, value);
 }
 
+BinaryError BinaryReader::subreader(
+    std::uint64_t offset, std::uint64_t length, BinaryReader& child) const noexcept {
+    std::span<const std::byte> slice;
+    if (const auto error = checked_subspan(input_, offset, length, slice); error != BinaryError::none) {
+        return error;
+    }
+    std::uint64_t child_origin = 0;
+    std::uint64_t child_end = 0;
+    if (checked_add(origin_, offset, child_origin) != BinaryError::none ||
+        checked_add(child_origin, length, child_end) != BinaryError::none) {
+        return BinaryError::integer_overflow;
+    }
+    child = BinaryReader(slice, child_origin);
+    return BinaryError::none;
+}
+
+BinaryError BinaryReader::read_subreader(std::uint64_t length, BinaryReader& child) noexcept {
+    BinaryReader next(std::span<const std::byte>{});
+    if (const auto error = subreader(position_, length, next); error != BinaryError::none) {
+        return error;
+    }
+    position_ += next.size();
+    child = next;
+    return BinaryError::none;
+}
+
+BinaryError BinaryWriter::seek(std::size_t offset) noexcept {
+    if (offset > output_.size()) {
+        return BinaryError::insufficient_output;
+    }
+    position_ = offset;
+    return BinaryError::none;
+}
+
 BinaryError BinaryWriter::write_bytes(std::span<const std::byte> value) noexcept {
-    if (value.size() > output_.size() - position_) {
+    if (value.size() > remaining()) {
         return BinaryError::insufficient_output;
     }
     if (!value.empty()) {
@@ -82,7 +152,7 @@ BinaryError BinaryWriter::write_uint_magnitude(
     if (width == 0 || value.empty()) {
         return BinaryError::invalid_width;
     }
-    if (width > output_.size() - position_) {
+    if (width > remaining()) {
         return BinaryError::insufficient_output;
     }
     if (value.size() > width) {
@@ -95,6 +165,16 @@ BinaryError BinaryWriter::write_uint_magnitude(
     std::memmove(destination.data(), value.data(), value.size());
     std::ranges::fill(destination.subspan(value.size()), std::byte{0});
     position_ += width;
+    return BinaryError::none;
+}
+
+BinaryError BinaryWriter::subwriter(
+    std::uint64_t offset, std::uint64_t length, BinaryWriter& child) noexcept {
+    std::span<std::byte> slice;
+    if (const auto error = checked_subspan(output_, offset, length, slice); error != BinaryError::none) {
+        return error;
+    }
+    child = BinaryWriter(slice);
     return BinaryError::none;
 }
 

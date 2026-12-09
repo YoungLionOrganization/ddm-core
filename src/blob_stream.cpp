@@ -78,27 +78,35 @@ std::optional<DocumentError> write_stream(
         }
 
         const auto max_chunk = std::min<std::uint64_t>(chunk_size, logical_size);
-        const auto chunk_count = logical_size / chunk_size + (logical_size % chunk_size != 0);
-        const auto length_bits = static_cast<std::size_t>(std::bit_width(std::max(max_chunk, chunk_count)));
+        std::uint64_t chunk_count = 0;
+        if (checked_ceil_div<std::uint64_t>(logical_size, chunk_size, chunk_count) != BinaryError::none) {
+            fail(Code::invalid_structure, 0);
+        }
         // A compressed frame may be larger than its logical chunk.
         const auto length_width = compressed && chunk_count != 0 ? std::size_t{8}
-            : std::max<std::size_t>(1, (length_bits + 7) / 8);
+            : min_uint_width(std::max(max_chunk, chunk_count));
         const auto blob_metadata_size = seal ? seal->identity.size() + sizeof(seal->key_id) : 0;
         const auto prefix_size = 17 + 2 * length_width + blob_metadata_size;
         const auto chunk_header_size = 5 + 2 * length_width;
         const auto chunk_overhead = chunk_header_size + (seal ? detail::blob_auth_overhead : 0);
         const auto minimum_payload = compressed ? chunk_count : logical_size;
-        if (prefix_size > max_output_bytes || minimum_payload > max_output_bytes - prefix_size ||
-            chunk_count > (max_output_bytes - prefix_size - minimum_payload) / chunk_overhead) {
+        std::uint64_t chunk_min_total = 0;
+        std::uint64_t total_min = 0;
+        if (checked_mul<std::uint64_t>(chunk_count, chunk_overhead, chunk_min_total) != BinaryError::none ||
+            checked_add<std::uint64_t>(prefix_size, minimum_payload, total_min) != BinaryError::none ||
+            checked_add<std::uint64_t>(total_min, chunk_min_total, total_min) != BinaryError::none ||
+            total_min > max_output_bytes) {
             fail(Code::resource_limit, 0);
         }
 
         std::vector<std::byte> chunk;
-        if (max_chunk > max_stream_transfer || max_chunk > chunk.max_size() ||
+        std::size_t chunk_alloc = 0;
+        if (max_chunk > max_stream_transfer || narrow_to_size(max_chunk, chunk_alloc) != BinaryError::none ||
+            chunk_alloc > chunk.max_size() ||
             (seal && !compressed && max_chunk > static_cast<unsigned>(std::numeric_limits<int>::max()))) {
             fail(Code::resource_limit, 0);
         }
-        chunk.resize(static_cast<std::size_t>(max_chunk));
+        chunk.resize(chunk_alloc);
         if (chunk.empty()) {
             require_eof(input, 0);
         }

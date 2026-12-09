@@ -182,23 +182,29 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
     }
     constexpr auto cell_bytes = sizeof(std::optional<FieldValue>) + sizeof(std::optional<RecordValueInput>);
     constexpr auto row_bytes = sizeof(RecordInput);
-    if (fields.empty() || fields.size() > max_bytes / cell_bytes || info.entry_count > max_bytes / row_bytes) {
+    std::size_t rows = 0;
+    std::size_t row_alloc = 0;
+    std::size_t cells = 0;
+    std::size_t cells_alloc = 0;
+    if (fields.empty() || narrow_to_size(info.entry_count, rows) != BinaryError::none ||
+        checked_mul(rows, row_bytes, row_alloc) != BinaryError::none || row_alloc > max_bytes ||
+        checked_mul(rows, fields.size(), cells) != BinaryError::none ||
+        checked_mul(cells, cell_bytes, cells_alloc) != BinaryError::none ||
+        cells_alloc > max_bytes - row_alloc) {
         return DocumentError{Code::resource_limit, 0, std::nullopt};
     }
-    auto remaining = max_bytes - static_cast<std::size_t>(info.entry_count) * row_bytes;
-    if (info.entry_count > remaining / (fields.size() * cell_bytes)) {
-        return DocumentError{Code::resource_limit, 0, std::nullopt};
-    }
-    const auto rows = static_cast<std::size_t>(info.entry_count);
+    auto remaining = max_bytes - row_alloc - cells_alloc;
     const bool variable = current->mode != 5 ||
         std::ranges::any_of(current->fields, [](const auto& field) { return field.width == 0; });
     // Variable-record lookups traverse preceding frames. Bound that work
     // independently of the bytes ultimately retained by the migration.
-    if (variable && rows != 0 && rows > max_bytes / rows / fields.size()) {
+    std::size_t scan_work = 0;
+    if (variable && rows != 0 &&
+        (checked_mul(rows, rows, scan_work) != BinaryError::none ||
+         checked_mul(scan_work, fields.size(), scan_work) != BinaryError::none ||
+         scan_work > max_bytes)) {
         return DocumentError{Code::resource_limit, 0, std::nullopt};
     }
-    const auto cells = rows * fields.size();
-    remaining -= cells * cell_bytes;
     const bool same_context = detail::same_widths(info, widths);
     std::unordered_map<std::uint64_t, const SchemaFieldInput*> by_id;
     for (const auto& field : fields) {

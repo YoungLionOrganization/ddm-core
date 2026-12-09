@@ -254,6 +254,47 @@ void large_blob_framing() {
 
 }  // namespace
 
+#include "../src/stream_io.hpp"
+
+namespace {
+
+void stream_cursor_contract() {
+    std::istringstream input("ABC");
+    ddm::detail::StreamReadCursor reader(input, 10);
+    std::array<std::byte, 5> scratch{};
+    scratch.fill(std::byte{0x7f});
+    const auto truncated = reader.read_bytes(scratch);
+    check(truncated && truncated->code == DocumentErrorCode::truncated_input &&
+          truncated->offset == 13 && reader.position() == 10 && reader.last_transferred() == 3,
+          "failed stream read preserves cursor position and reports partial external I/O count");
+
+    std::istringstream seekable("ABCDEF");
+    ddm::detail::StreamReadCursor cursor(seekable);
+    std::uint64_t num = 99;
+    check(cursor.read_uint_le(0, num) && num == 99 && cursor.position() == 0,
+          "invalid stream uint width preserves value and position");
+    check(cursor.seek(2) == std::nullopt && cursor.position() == 2 &&
+          !cursor.read_uint_le(2, num) && num == 0x4443 && cursor.position() == 4,
+          "stream read cursor tracks seek and little-endian reads");
+
+    std::ostringstream out_buf;
+    ddm::detail::StreamWriteCursor writer(out_buf, 100);
+    const auto bad_width = writer.write_uint_le(9, 1);
+    check(bad_width && bad_width->code == DocumentErrorCode::invalid_width &&
+          writer.position() == 100 && out_buf.str().empty(),
+          "failed write_uint_le preserves stream and cursor position");
+
+    RejectingOutput rejecting;
+    std::ostream bad_stream(&rejecting);
+    ddm::detail::StreamWriteCursor failing_writer(bad_stream, 50);
+    const auto io_err = failing_writer.write_bytes(bytes("hi"));
+    check(io_err && io_err->code == DocumentErrorCode::io_error && io_err->offset == 50 &&
+          failing_writer.position() == 50 && failing_writer.last_transferred() == 0,
+          "failed stream write preserves cursor position and reports written byte count");
+}
+
+}  // namespace
+
 int main() {
     raw_round_trip();
     compressed_round_trip();
@@ -261,4 +302,5 @@ int main() {
     authenticated_round_trips();
     invalid_streams();
     large_blob_framing();
+    stream_cursor_contract();
 }

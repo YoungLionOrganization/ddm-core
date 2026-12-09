@@ -82,9 +82,10 @@ private:
 
     std::span<const std::byte> extent(BinaryReader& reader, std::size_t length_width) const {
         const auto length = get(reader, length_width);
+        std::size_t length_size = 0;
         std::span<const std::byte> payload;
-        if (length > std::numeric_limits<std::size_t>::max() ||
-            reader.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
+        if (narrow_to_size(length, length_size) != BinaryError::none ||
+            reader.read_bytes(length_size, payload) != BinaryError::none) {
             fail(Code::truncated_input);
         }
         return payload;
@@ -106,10 +107,10 @@ private:
             put(widths_.length, count);
         }
         if (type == ValueType::map) {
-            if (count > input.size() / 2) {
+            if (count > input.size() / 2 ||
+                checked_mul<std::uint64_t>(count, 2, count) != BinaryError::none) {
                 fail(Code::invalid_structure);
             }
-            count *= 2;
         }
         for (std::uint64_t i = 0; i < count; ++i) {
             std::uint64_t raw_type;

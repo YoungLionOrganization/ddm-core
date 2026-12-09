@@ -15,10 +15,6 @@
 namespace ddm {
 namespace {
 
-std::size_t metadata_width(std::uint64_t value) {
-    return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
-}
-
 enum class FieldValidation { standalone, container_child };
 
 template<class Definition, class StoredValue>
@@ -45,8 +41,8 @@ DocumentResult<std::vector<std::byte>> encode_fields(
         max_id = std::max(max_id, field.id);
         max_length = std::max<std::uint64_t>(max_length, field.bytes.size());
     }
-    const auto natural_id = metadata_width(max_id);
-    const auto natural_length = metadata_width(max_length);
+    const auto natural_id = min_uint_width(max_id);
+    const auto natural_length = min_uint_width(max_length);
     const auto widths = requested.value_or(MetadataWidths{natural_id, 1, natural_length,
                                                            natural_id, natural_length});
     const auto valid = [](std::size_t width) { return width >= 1 && width <= 8; };
@@ -494,7 +490,7 @@ DocumentResult<std::vector<std::byte>> replace_standard_record_field(
         return DocumentError{Code::resource_limit, 0, path.back()};
     }
     const auto new_size = prefix_bytes + retained + replacement.size();
-    if (metadata_width(new_size) > info.length_width) {
+    if (min_uint_width(new_size) > info.length_width) {
         return DocumentError{Code::invalid_width, 0, path.front()};
     }
     std::vector<std::byte> updated;
@@ -527,22 +523,27 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes) {
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
     const auto sum = [](std::size_t left, std::size_t right) {
-        return right > overflow - left ? overflow : left + right;
+        std::size_t result = overflow;
+        return checked_add(left, right, result) == BinaryError::none ? result : overflow;
     };
     const auto product = [](std::size_t left, std::size_t right) {
-        return right != 0 && left > overflow / right ? overflow : left * right;
+        std::size_t result = overflow;
+        return checked_mul(left, right, result) == BinaryError::none ? result : overflow;
     };
-    const auto count_width = metadata_width(values.size());
+    const auto count_width = min_uint_width(values.size());
     const auto largest = values.empty() ? std::uint64_t{0} : *std::ranges::max_element(values);
-    const auto byte_width = metadata_width(largest);
+    const auto byte_width = min_uint_width(largest);
     const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
     const auto header = 16 + count_width;  // Empty registry.
     const auto descriptor = header + 2 + count_width;
     const auto fixed_bytes = sum(descriptor + count_width, product(values.size(), byte_width));
     const auto packed_prefix = descriptor + 1;
     const auto bit_count = product(values.size(), bits);
-    const auto packed_bytes = bit_count == overflow ? overflow
-        : sum(packed_prefix, bit_count / 8 + (bit_count % 8 != 0));
+    std::size_t packed_payload = overflow;
+    if (bit_count != overflow) {
+        static_cast<void>(checked_ceil_div<std::size_t>(bit_count, 8, packed_payload));
+    }
+    const auto packed_bytes = packed_payload == overflow ? overflow : sum(packed_prefix, packed_payload);
     auto rle_bytes = descriptor + count_width;
     std::size_t runs = 0;
     const auto each_run = [&](auto visit) {
@@ -557,7 +558,7 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
     };
     each_run([&](std::size_t, std::uint64_t value) {
         ++runs;
-        rle_bytes = sum(rle_bytes, 2 * count_width + metadata_width(value));
+        rle_bytes = sum(rle_bytes, 2 * count_width + min_uint_width(value));
     });
 
     PackedUIntPlan plan{PackedUIntLayout::fixed, fixed_bytes, rle_bytes, packed_bytes};
@@ -607,7 +608,7 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
         case PackedUIntLayout::run_length: {
             auto ok = put(count_width, runs);
             each_run([&](std::size_t count, std::uint64_t value) {
-                const auto width = metadata_width(value);
+                const auto width = min_uint_width(value);
                 ok = ok && put(count_width, count) && put(count_width, width) && put(width, value);
             });
             if (!ok) {

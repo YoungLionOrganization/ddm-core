@@ -20,10 +20,6 @@
 namespace ddm {
 namespace {
 
-std::size_t width_for(std::uint64_t value) {
-    return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
-}
-
 class ProfileOutput {
 public:
     explicit ProfileOutput(std::size_t limit) : limit_(std::min(limit, bytes_.max_size())) {}
@@ -115,8 +111,8 @@ DocumentResult<std::vector<std::byte>> encode_directory(
         for (const auto& section : sections) {
             max_id = std::max(max_id, section.id);
         }
-        const auto bound_width = width_for(max_output_bytes);
-        const MetadataWidths widths{width_for(max_id), 1, bound_width, 1, bound_width};
+        const auto bound_width = min_uint_width(max_output_bytes);
+        const MetadataWidths widths{min_uint_width(max_id), 1, bound_width, 1, bound_width};
         output.bootstrap(profile, root, widths);
         for (const auto& feature : features) {
             output.number(2, feature.id);
@@ -284,7 +280,7 @@ DocumentResult<std::vector<std::byte>> encode_blob_chunks(
     const detail::BlobSeal* seal = nullptr) {
     try {
         ProfileOutput output(max_output_bytes);
-        const auto length = width_for(max_output_bytes);
+        const auto length = min_uint_width(max_output_bytes);
         output.bootstrap(Profile::blob, RootKind::list, MetadataWidths{1, 1, length, 1, 1});
         output.number(1, seal ? 13 : 10);
         output.number(length, chunks.size());
@@ -443,7 +439,10 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             }
         }
 
-        const auto bitmap_size = fields.size() / 8 + (fields.size() % 8 != 0);
+        std::size_t bitmap_size = 0;
+        if (checked_ceil_div<std::size_t>(fields.size(), 8, bitmap_size) != BinaryError::none) {
+            output.fail(DocumentErrorCode::resource_limit);
+        }
         for (const auto record : records) {
             if (record.size() != fields.size()) {
                 output.fail(DocumentErrorCode::invalid_structure);
@@ -696,10 +695,9 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                 std::size_t offset = 0;
                 output.number(widths.offset, 0);
                 for (const auto& value : values) {
-                    if (value.bytes.size() > std::numeric_limits<std::size_t>::max() - offset) {
+                    if (checked_add(offset, value.bytes.size(), offset) != BinaryError::none) {
                         output.fail(DocumentErrorCode::resource_limit);
                     }
-                    offset += value.bytes.size();
                     output.number(widths.offset, offset);
                 }
                 for (const auto& value : values) {
@@ -756,8 +754,8 @@ DocumentResult<std::vector<std::byte>> encode_delta_document(
     DeltaInfo info, std::span<const DeltaEdit> edits, std::size_t max_output_bytes) {
     try {
         ProfileOutput output(max_output_bytes);
-        const auto length_width = width_for(max_output_bytes);
-        const auto offset_width = width_for(std::max(info.base_bytes, info.target_bytes));
+        const auto length_width = min_uint_width(max_output_bytes);
+        const auto offset_width = min_uint_width(std::max(info.base_bytes, info.target_bytes));
         output.bootstrap(Profile::delta, RootKind::list,
                          MetadataWidths{1, 1, length_width, 1, offset_width});
         output.number(1, 11);

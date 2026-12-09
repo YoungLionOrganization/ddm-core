@@ -98,8 +98,8 @@ bool nonzero_identity(const StableTypeIdentity& id) {
 template<class Charge, class Accept>
 TypeRegistryIdentity parse_type_registry(std::span<const Byte> payload, std::uint64_t base,
                                          std::uint64_t max_fields, Charge charge, Accept accept) {
-    BinaryReader reader(payload);
-    const auto offset = [&] { return base + reader.position(); };
+    BinaryReader reader(payload, base);
+    const auto offset = [&] { return reader.absolute_position(); };
     const auto number = [&](std::size_t width) {
         std::uint64_t result = 0;
         const auto start = offset();
@@ -165,7 +165,7 @@ TypeRegistryIdentity parse_type_registry(std::span<const Byte> payload, std::uin
                               static_cast<ValueType>(type), name_space, name}, start);
         previous = id;
     }
-    if (reader.position() != payload.size()) {
+    if (!reader.at_end()) {
         fail(Code::invalid_structure, offset());
     }
     return registry;
@@ -419,7 +419,8 @@ struct DocumentReader::State {
     std::optional<DocumentError> descriptor_error;
 
     void check_range(std::uint64_t offset, std::uint64_t count) const {
-        if (offset > size || count > size - offset) {
+        std::uint64_t end = 0;
+        if (offset > size || checked_add(offset, count, end) != BinaryError::none || end > size) {
             fail(Code::truncated_input, offset);
         }
     }
@@ -569,9 +570,9 @@ struct DocumentReader::State {
     template<class Visitor>
     void visit_children(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
                         Visitor visit, ValidationBudget* budget = nullptr) const {
-        BinaryReader cursor(bytes);
+        BinaryReader cursor(bytes, offset);
         const auto next = [&](std::size_t width) {
-            const auto start = offset + cursor.position();
+            const auto start = cursor.absolute_position();
             std::uint64_t value{};
             if (cursor.read_uint_le(width, value) != BinaryError::none) {
                 fail(Code::truncated_input, start);
@@ -580,17 +581,17 @@ struct DocumentReader::State {
         };
         auto count = type == ValueType::union_value ? 1 : next(length_width);
         if (type == ValueType::map) {
-            if (count > limits.max_fields / 2) {
+            if (count > limits.max_fields / 2 ||
+                checked_mul<std::uint64_t>(count, 2, count) != BinaryError::none) {
                 fail(Code::resource_limit, offset);
             }
-            count *= 2;
         }
         if (count > limits.max_fields) {
             fail(Code::resource_limit, offset);
         }
         std::unordered_set<std::uint64_t> seen;
         for (std::uint64_t i = 0; i < count; ++i) {
-            const auto start = offset + cursor.position();
+            const auto start = cursor.absolute_position();
             auto key = i;
             std::uint64_t raw_type;
             if (type == ValueType::record) {
@@ -607,46 +608,45 @@ struct DocumentReader::State {
                 raw_type = next(type_width);
             }
             const auto length = next(length_width);
-            const auto payload_offset = offset + cursor.position();
-            std::span<const Byte> payload;
-            if (length > bytes.size() - cursor.position() ||
-                cursor.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
+            const auto payload_offset = cursor.absolute_position();
+            BinaryReader payload_cursor(std::span<const Byte>{});
+            if (cursor.read_subreader(length, payload_cursor) != BinaryError::none) {
                 fail(Code::truncated_input, payload_offset);
             }
             if (!admitted_type_number(raw_type)) {
                 fail(Code::unsupported_feature, payload_offset);
             }
-            const auto child = ChildValue{key, static_cast<ValueType>(raw_type), payload_offset, payload};
+            const auto child = ChildValue{key, static_cast<ValueType>(raw_type),
+                                          payload_cursor.origin(), payload_cursor.bytes()};
             visit(unwrap_dynamic(child));
         }
-        if (cursor.position() != bytes.size()) {
-            fail(Code::invalid_structure, offset + cursor.position());
+        if (!cursor.at_end()) {
+            fail(Code::invalid_structure, cursor.absolute_position());
         }
     }
 
     DecimalParts split_decimal(std::span<const Byte> bytes, std::uint64_t offset) const {
-        BinaryReader reader(bytes);
+        BinaryReader reader(bytes, offset);
         const auto component = [&]() {
-            const auto start = offset + reader.position();
+            const auto start = reader.absolute_position();
             std::uint64_t length = 0;
             if (reader.read_uint_le(length_width, length) != BinaryError::none) {
                 fail(Code::truncated_input, start);
             }
-            const auto payload = offset + reader.position();
-            std::span<const Byte> value;
+            const auto payload = reader.absolute_position();
             if (length == 0) {
                 fail(Code::invalid_structure, payload);
             }
-            if (length > bytes.size() - reader.position() ||
-                reader.read_bytes(static_cast<std::size_t>(length), value) != BinaryError::none) {
+            BinaryReader value_cursor(std::span<const Byte>{});
+            if (reader.read_subreader(length, value_cursor) != BinaryError::none) {
                 fail(Code::truncated_input, payload);
             }
-            return value;
+            return value_cursor.bytes();
         };
         const auto coefficient = component();
         const auto exponent = component();
-        if (reader.position() != bytes.size()) {
-            fail(Code::invalid_structure, offset + reader.position());
+        if (!reader.at_end()) {
+            fail(Code::invalid_structure, reader.absolute_position());
         }
         return {coefficient, exponent};
     }
@@ -1023,13 +1023,15 @@ struct DocumentReader::State {
             if (count == 0 || width == 0 || count > field_count - first) {
                 fail(Code::invalid_structure, descriptor);
             }
-            if (count > (size - body) / width) {
+            std::uint64_t block_bytes = 0;
+            if (checked_mul<std::uint64_t>(count, width, block_bytes) != BinaryError::none ||
+                block_bytes > size - body) {
                 fail(Code::truncated_input, body);
             }
             budget.grow(blocks, descriptor);
             blocks.push_back(Block{first, body, width});
             first += count;
-            body += count * width;
+            body += block_bytes;
         }
         if (first != field_count || body != size) {
             fail(Code::invalid_structure, body);
@@ -1108,15 +1110,22 @@ struct DocumentReader::State {
         nullable = flag == 1;
         bitmap = body;
         if (nullable) {
-            const auto length = field_count / 8 + (field_count % 8 != 0);
+            std::uint64_t length = 0;
+            if (checked_ceil_div<std::uint64_t>(field_count, 8, length) != BinaryError::none) {
+                fail(Code::resource_limit, body);
+            }
             check_range(body, length);
             body += length;
         }
         offsets = body;
-        if (field_count >= (size - offsets) / offset_width) {
+        std::uint64_t offset_count = 0;
+        std::uint64_t table_bytes = 0;
+        if (checked_add<std::uint64_t>(field_count, 1, offset_count) != BinaryError::none ||
+            checked_mul<std::uint64_t>(offset_count, offset_width, table_bytes) != BinaryError::none ||
+            table_bytes > size - offsets) {
             fail(Code::truncated_input, offsets);
         }
-        body += (field_count + 1) * offset_width;
+        body += table_bytes;
         auto cursor = offsets;
         auto previous = read_uint(cursor, offset_width);
         if (previous != 0) {
@@ -1259,10 +1268,11 @@ struct DocumentReader::State {
 
     void check_fixed_extent() const {
         const auto remaining = size - body;
-        if (field_count > remaining / stride) {
+        std::uint64_t payload = 0;
+        if (checked_mul<std::uint64_t>(field_count, stride, payload) != BinaryError::none ||
+            payload > remaining) {
             fail(Code::truncated_input, body);
         }
-        const auto payload = field_count * stride;
         if (payload != remaining) {
             fail(Code::invalid_structure, body + payload);
         }
@@ -1275,8 +1285,10 @@ struct DocumentReader::State {
         if (count == 0) {
             fail(Code::invalid_structure, body - length_width);
         }
+        std::uint64_t total_cells = 0;
         if (count > limits.max_fields ||
-            field_count > limits.max_fields / count) {
+            checked_mul<std::uint64_t>(field_count, count, total_cells) != BinaryError::none ||
+            total_cells > limits.max_fields) {
             fail(Code::resource_limit, body - length_width);
         }
         variable_record = uses_presence() || mode == 8 || uses_capacity();
@@ -1293,8 +1305,9 @@ struct DocumentReader::State {
                 fail(Code::invalid_structure, start);
             }
             const auto overhead = uses_capacity() ? 1 + length_width + offset_width : 0;
-            if (width > std::numeric_limits<std::uint64_t>::max() - stride ||
-                overhead > std::numeric_limits<std::uint64_t>::max() - stride - width) {
+            std::uint64_t next_stride = 0;
+            if (checked_add<std::uint64_t>(stride, width, next_stride) != BinaryError::none ||
+                checked_add<std::uint64_t>(next_stride, overhead, next_stride) != BinaryError::none) {
                 fail(Code::invalid_structure, start);
             }
             const auto flags = uses_presence() || uses_capacity() ? read_uint(body, 1) : 0;
@@ -1314,7 +1327,7 @@ struct DocumentReader::State {
             }
             budget.grow(schema, start);
             schema.push_back(SchemaFieldLayout{id, type, width, flags, std::move(fallback)});
-            stride += width + overhead;
+            stride = next_stride;
             variable_record |= width == 0;
             variable_fields += width == 0;
         }
@@ -1333,10 +1346,14 @@ struct DocumentReader::State {
             fail(Code::truncated_input, first);
         }
         auto table = first + stride;
-        if (variable_fields >= (end - table) / offset_width) {
+        std::uint64_t offset_count = 0;
+        std::uint64_t table_bytes = 0;
+        if (checked_add<std::uint64_t>(variable_fields, 1, offset_count) != BinaryError::none ||
+            checked_mul<std::uint64_t>(offset_count, offset_width, table_bytes) != BinaryError::none ||
+            table_bytes > end - table) {
             fail(Code::truncated_input, table);
         }
-        const auto data = table + (variable_fields + 1) * offset_width;
+        const auto data = table + table_bytes;
         auto previous = read_uint(table, offset_width);
         if (previous != 0) {
             fail(Code::invalid_structure, table - offset_width);
@@ -1502,8 +1519,9 @@ struct DocumentReader::State {
             std::vector<Byte> presence;
             std::vector<Byte> validity;
             if (uses_presence()) {
-                const auto bitmap_size = schema.size() / 8 + (schema.size() % 8 != 0);
-                if (bitmap_size > (end - offset) / 2) {
+                std::size_t bitmap_size = 0;
+                if (checked_ceil_div<std::size_t>(schema.size(), 8, bitmap_size) != BinaryError::none ||
+                    bitmap_size > (end - offset) / 2) {
                     fail(Code::truncated_input, offset);
                 }
                 if (budget) {
@@ -1603,12 +1621,13 @@ struct DocumentReader::State {
         if (bit_width == 0 || bit_width > 64) {
             fail(Code::invalid_width, body - 1);
         }
-        if (field_count > std::numeric_limits<std::uint64_t>::max() / bit_width) {
+        std::uint64_t bits = 0;
+        std::uint64_t length = 0;
+        if (checked_mul<std::uint64_t>(field_count, bit_width, bits) != BinaryError::none ||
+            checked_ceil_div<std::uint64_t>(bits, 8, length) != BinaryError::none) {
             fail(Code::resource_limit, body);
         }
-        const auto bits = field_count * bit_width;
         const auto extra = bits % 8;
-        const auto length = bits / 8 + (extra != 0);
         check_range(body, length);
         if (length != size - body) {
             fail(Code::invalid_structure, body + length);
@@ -1626,7 +1645,9 @@ struct DocumentReader::State {
                          ValidationBudget* validation = nullptr) const {
         const auto start = index * bit_width;
         const auto shift = start % 8;
-        const auto width = static_cast<std::size_t>((shift + bit_width + 7) / 8);
+        std::uint64_t width_u64 = 0;
+        static_cast<void>(checked_ceil_div<std::uint64_t>(shift + bit_width, 8, width_u64));
+        const auto width = static_cast<std::size_t>(width_u64);
         std::array<Byte, 9> input{};
         read(body + start / 8, std::span{input}.first(width));
         std::uint64_t value{};
@@ -1635,8 +1656,7 @@ struct DocumentReader::State {
             const auto byte = std::to_integer<std::uint64_t>(input[static_cast<std::size_t>(bit / 8)]);
             value |= ((byte >> (bit % 8)) & 1) << i;
         }
-        const auto count = std::max<std::size_t>(1,
-            (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
+        const auto count = min_uint_width(value);
         if (count > std::min(budget, limits.max_value_bytes)) {
             fail(Code::resource_limit, body + start / 8);
         }
@@ -1664,11 +1684,13 @@ struct DocumentReader::State {
             body += length;
         }
         const auto remaining = size - body;
-        if (field_count > remaining / id_width) {
+        std::uint64_t index_bytes = 0;
+        if (checked_mul<std::uint64_t>(field_count, id_width, index_bytes) != BinaryError::none ||
+            index_bytes > remaining) {
             fail(Code::truncated_input, body);
         }
-        if (field_count * id_width != remaining) {
-            fail(Code::invalid_structure, body + field_count * id_width);
+        if (index_bytes != remaining) {
+            fail(Code::invalid_structure, body + index_bytes);
         }
     }
 
@@ -2122,33 +2144,34 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         auto& registry = state->registry_bytes;
         registry.resize(header - prefix.size());
         state->read(prefix.size(), registry);
-        BinaryReader cursor(registry);
-        const auto number = [](BinaryReader& source, std::uint64_t base, std::size_t width) {
-            const auto start = base + source.position();
+        BinaryReader cursor(registry, prefix.size());
+        const auto number = [](BinaryReader& source, std::size_t width) {
+            const auto start = source.absolute_position();
             std::uint64_t value = 0;
             if (source.read_uint_le(width, value) != BinaryError::none) {
                 fail(Code::truncated_input, start);
             }
             return value;
         };
-        const auto next = [&](std::size_t width) { return number(cursor, prefix.size(), width); };
-        const auto declarations = [&](BinaryReader& source, std::uint64_t base, std::uint64_t entries) {
+        const auto next = [&](std::size_t width) { return number(cursor, width); };
+        const auto declarations = [&](BinaryReader& source, std::uint64_t entries) {
             if (entries > state->limits.max_fields) {
-                fail(Code::resource_limit, base);
+                fail(Code::resource_limit, source.origin());
             }
             for (std::uint64_t i = 0; i < entries; ++i) {
-                const auto entry = base + source.position();
-                const auto id = number(source, base, state->id_width);
-                const auto type_offset = base + source.position();
-                const auto type = number(source, base, state->type_width);
+                const auto entry = source.absolute_position();
+                const auto id = number(source, state->id_width);
+                const auto type_offset = source.absolute_position();
+                const auto type = number(source, state->type_width);
                 if (!custom_type_id(type)) {
                     state->observe_descriptor(type, type_offset, id);
                 }
-                const auto name_length = number(source, base, state->length_width);
-                const auto name_offset = base + source.position();
+                const auto name_length = number(source, state->length_width);
+                const auto name_offset = source.absolute_position();
+                std::size_t name_size = 0;
                 std::span<const Byte> name;
-                if (name_length > std::numeric_limits<std::size_t>::max() ||
-                    source.read_bytes(static_cast<std::size_t>(name_length), name) != BinaryError::none) {
+                if (narrow_to_size(name_length, name_size) != BinaryError::none ||
+                    source.read_bytes(name_size, name) != BinaryError::none) {
                     fail(Code::truncated_input, name_offset);
                 }
                 validate_utf8(name, name_offset);
@@ -2170,20 +2193,20 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->root != RootKind::fields && entries != 0) {
             fail(Code::invalid_structure, prefix.size());
         }
-        declarations(cursor, prefix.size(), entries);
+        declarations(cursor, entries);
         if (state->version.minor == 1) {
             std::unordered_set<std::uint64_t> ids;
-            while (cursor.position() < registry.size()) {
-                const auto start = prefix.size() + cursor.position();
+            while (!cursor.at_end()) {
+                const auto start = cursor.absolute_position();
                 const auto id = next(2);
                 const auto flags = next(1);
                 const auto length = next(4);
-                const auto payload_offset = prefix.size() + cursor.position();
-                std::span<const Byte> payload;
-                if (length > registry.size() - cursor.position() ||
-                    cursor.read_bytes(static_cast<std::size_t>(length), payload) != BinaryError::none) {
+                const auto payload_offset = cursor.absolute_position();
+                BinaryReader payload_cursor(std::span<const Byte>{});
+                if (cursor.read_subreader(length, payload_cursor) != BinaryError::none) {
                     fail(Code::truncated_input, payload_offset);
                 }
+                const auto payload = payload_cursor.bytes();
                 budget.index_entry(start);
                 if (id == 0 || !ids.insert(id).second) {
                     fail(Code::invalid_structure, start);
@@ -2193,7 +2216,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                         (state->root != RootKind::fields && state->root != RootKind::list)) {
                         fail(Code::unsupported_feature, start);
                     }
-                    state->type_catalog = parse_type_registry(payload, payload_offset, state->limits.max_fields,
+                    state->type_catalog = parse_type_registry(payload, payload_cursor.origin(), state->limits.max_fields,
                         [&](auto entry) { budget.index_entry(entry); }, [&](const auto& definition, auto entry) {
                             if (state->type_width < 2) {
                                 fail(Code::invalid_width, entry);
@@ -2206,17 +2229,17 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                         (state->profile != Profile::standard && state->profile != Profile::packed)) {
                         fail(Code::invalid_structure, start);
                     }
-                    BinaryReader descriptor(payload);
-                    if (number(descriptor, payload_offset, 1) != detail::list_registry_version) {
-                        fail(Code::unsupported_feature, payload_offset);
+                    BinaryReader descriptor = payload_cursor;
+                    if (number(descriptor, 1) != detail::list_registry_version) {
+                        fail(Code::unsupported_feature, descriptor.origin());
                     }
-                    const auto count = number(descriptor, payload_offset, state->length_width);
+                    const auto count = number(descriptor, state->length_width);
                     if (count == 0) {
-                        fail(Code::invalid_structure, payload_offset + 1);
+                        fail(Code::invalid_structure, descriptor.origin() + 1);
                     }
-                    declarations(descriptor, payload_offset, count);
-                    if (descriptor.position() != payload.size()) {
-                        fail(Code::invalid_structure, payload_offset + descriptor.position());
+                    declarations(descriptor, count);
+                    if (!descriptor.at_end()) {
+                        fail(Code::invalid_structure, descriptor.absolute_position());
                     }
                 } else if (flags != 0) {
                     fail(Code::unsupported_feature, start);
@@ -2227,8 +2250,8 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
                     static_cast<std::uint16_t>(id), flags == 1, {payload.begin(), payload.end()}});
             }
         }
-        if (prefix.size() + cursor.position() != header) {
-            fail(Code::invalid_structure, prefix.size() + cursor.position());
+        if (!cursor.at_end()) {
+            fail(Code::invalid_structure, cursor.absolute_position());
         }
         for (const auto& field : state->definitions) {
             if (custom_type_id(field.type_id) && !state->type_definition(field.type_id)) {

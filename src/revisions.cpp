@@ -2,10 +2,10 @@
 
 #include "ddm/revisions.hpp"
 
+#include "ddm/binary.hpp"
 #include "ddm/storage.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <fstream>
 #include <limits>
 
@@ -65,10 +65,6 @@ DocumentResult<Sha256Digest> document_digest(std::span<const std::byte> bytes) {
     return std::get<Sha256Digest>(digest);
 }
 
-std::size_t metadata_width(std::uint64_t value) {
-    return std::max<std::size_t>(1, (static_cast<std::size_t>(std::bit_width(value)) + 7) / 8);
-}
-
 DocumentResult<std::vector<DeltaEdit>> plan_delta(
     std::span<const std::byte> base, std::span<const std::byte> revised,
     std::size_t file_budget, const ReadLimits& limits) {
@@ -96,7 +92,7 @@ DocumentResult<std::vector<DeltaEdit>> plan_delta(
     }
     // A gap cheaper than another entry is kept in the insertion. Entry
     // widths mirror the existing persistent delta writer's framing.
-    const auto overhead = metadata_width(file_budget) + 2 * metadata_width(base.size());
+    const auto overhead = min_uint_width(file_budget) + 2 * min_uint_width(base.size());
     std::vector<DeltaEdit> edits;
     const auto end = base.size() - suffix;
     for (auto cursor = prefix; cursor < end;) {

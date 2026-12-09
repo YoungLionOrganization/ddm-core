@@ -177,6 +177,13 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 | 10 | Missing reusable encoders and transforms restrict profile parity and optimization. Current planner minimizes three machine-width UINT encodings; metadata, nested types, compression and random-access cost are outside the comparison. | Grow shared encoding descriptors, version negotiation, codec provider integration and schema-aware conversion before adding a general planner. Couple each wire addition with an assigned identifier, malformed tests and an independent vector. Add comparable workload measurements before claiming performance. |
 | 11 | No published interoperability result closes the release gate. A documentation vector, same-core round trip, candidate archive and green CI build each supply different evidence. | Turn the companion vectors into a reviewed runnable corpus with exact revision pins. Record positive, negative, version and legacy-producer cases per layout, and record results for StandardDDM, SchemaDDM, PackedDDM and ContainerDDM in the manifest's reviewed report. |
 
+## Incremental verification log
+
+### 2.1.5, 2.1.5.1–2.1.5.3, 2.1.6 — Checked arithmetic, narrowing, stream cursors & bounded sub-cursors
+- Implementation: [binary.hpp](../include/ddm/binary.hpp), [binary.cpp](../src/binary.cpp), [stream_io.hpp](../src/stream_io.hpp), [document.cpp](../src/document.cpp), [writer.cpp](../src/writer.cpp), [profile_writer.cpp](../src/profile_writer.cpp), [revisions.cpp](../src/revisions.cpp), [blob_stream.cpp](../src/blob_stream.cpp), [reencode.hpp](../src/reencode.hpp), [schema.cpp](../src/schema.cpp).
+- Tests: `test_checked_arithmetic_and_narrowing` and `test_bounded_subcursors` in [tests/binary.cpp](../tests/binary.cpp), `stream_cursor_contract` in [tests/blob_stream.cpp](../tests/blob_stream.cpp).
+- Observed verification: CMake GCC (`g++` 13.3.0 `-O2 -Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake Clang (`clang++` 18.1.3 `-Wall -Wextra -Wconversion -Werror`) 12/12 passed; CMake GCC ASan/UBSan (`g++` 13.3.0 `-DDDM_ENABLE_SANITIZERS=ON -O1 -g -Wall -Wextra -Wconversion -Werror`) 12/12 passed.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux

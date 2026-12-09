@@ -107,6 +107,104 @@ void test_overlapping_write() {
     check(bytes == std::array{B{1}, B{1}, B{2}, B{3}}, "overlapping write contents");
 }
 
+void test_checked_arithmetic_and_narrowing() {
+    constexpr auto u64_max = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t out64 = 77;
+    check(ddm::checked_add<std::uint64_t>(u64_max - 5, 5, out64) == none && out64 == u64_max,
+          "checked_add exact boundary");
+    check(ddm::checked_add<std::uint64_t>(u64_max, 1, out64) == integer_overflow && out64 == u64_max,
+          "checked_add count+1 overflow preserves output");
+
+    out64 = 99;
+    check(ddm::checked_sub<std::uint64_t>(10, 4, out64) == none && out64 == 6, "checked_sub");
+    check(ddm::checked_sub<std::uint64_t>(4, 5, out64) == integer_overflow && out64 == 6,
+          "checked_sub underflow preserves output");
+
+    check(ddm::checked_mul<std::uint64_t>(u64_max / 3, 3, out64) == none, "checked_mul exact");
+    const auto saved = out64;
+    check(ddm::checked_mul<std::uint64_t>(u64_max / 3 + 1, 3, out64) == integer_overflow && out64 == saved,
+          "checked_mul overflow preserves output");
+
+    check(ddm::checked_ceil_div<std::uint64_t>(0, 8, out64) == none && out64 == 0, "ceil div zero");
+    check(ddm::checked_ceil_div<std::uint64_t>(1, 8, out64) == none && out64 == 1, "ceil div 1/8");
+    check(ddm::checked_ceil_div<std::uint64_t>(8, 8, out64) == none && out64 == 1, "ceil div 8/8");
+    check(ddm::checked_ceil_div<std::uint64_t>(9, 8, out64) == none && out64 == 2, "ceil div 9/8");
+    check(ddm::checked_ceil_div<std::uint64_t>(u64_max, 8, out64) == none &&
+          out64 == u64_max / 8 + 1, "ceil div at uint64 max does not wrap");
+    check(ddm::checked_ceil_div<std::uint64_t>(10, 0, out64) == invalid_width &&
+          out64 == u64_max / 8 + 1, "ceil div rejects zero denominator");
+
+    std::size_t out_sz = 13;
+    check(ddm::narrow_to_size(42, out_sz) == none && out_sz == 42, "narrow_to_size valid");
+    if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
+        check(ddm::narrow_to_size(static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) + 1, out_sz) ==
+                  integer_overflow && out_sz == 42, "narrow_to_size rejects unaddressable value");
+    }
+
+    constexpr std::array wide_overflow{B{1}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{1}};
+    check(ddm::narrow_uint_le_size(wide_overflow, out_sz) == integer_overflow && out_sz == 42,
+          "narrow_uint_le_size preserves output on overflow");
+    constexpr std::array wide_ok{B{0x34}, B{0x12}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}};
+    check(ddm::narrow_uint_le_size(wide_ok, out_sz) == none && out_sz == 0x1234,
+          "narrow_uint_le_size accepts zero-extended magnitude");
+
+    check(ddm::min_uint_width(0) == 1 && ddm::min_uint_width(255) == 1 &&
+          ddm::min_uint_width(256) == 2 && ddm::min_uint_width(65535) == 2 &&
+          ddm::min_uint_width(65536) == 3 && ddm::min_uint_width(u64_max) == 8,
+          "min_uint_width boundaries");
+}
+
+void test_bounded_subcursors() {
+    constexpr std::array frame{
+        B{0xaa}, B{0x02}, B{0x10}, B{0x20}, B{0xbb}, B{0xcc},
+    };
+    ddm::BinaryReader root(frame, 100);
+    check(root.size() == 6 && root.remaining() == 6 && !root.at_end() &&
+          root.origin() == 100 && root.absolute_position() == 100, "initial root cursor metadata");
+    check(root.skip(1) == none && root.absolute_position() == 101, "skip advances absolute position");
+    std::uint64_t child_len = 0;
+    check(root.read_uint_le(1, child_len) == none && child_len == 2, "read child length");
+
+    ddm::BinaryReader child(std::span<const B>{});
+    check(root.read_subreader(child_len, child) == none && root.position() == 4 &&
+          child.origin() == 102 && child.size() == 2 && child.absolute_position() == 102,
+          "read_subreader isolates child and preserves diagnostic origin");
+    std::uint64_t val = 0;
+    check(child.read_uint_le(2, val) == none && val == 0x2010 && child.at_end() &&
+          child.absolute_position() == 104, "child decodes bounded bytes");
+    check(child.read_uint_le(1, val) == truncated_input && val == 0x2010 && child.at_end(),
+          "child cannot consume sibling bytes past its boundary");
+
+    // Failed subreader / seek / skip must leave both parent and child untouched.
+    ddm::BinaryReader untouched(std::span{frame}.first(1), 7);
+    check(root.read_subreader(3, untouched) == truncated_input && root.position() == 4 &&
+          untouched.origin() == 7 && untouched.size() == 1,
+          "failed read_subreader preserves parent and output child");
+    check(root.seek(10) == truncated_input && root.position() == 4, "failed seek preserves position");
+    check(root.skip(10) == truncated_input && root.position() == 4, "failed skip preserves position");
+    check(root.seek(2) == none && root.position() == 2, "valid seek updates position");
+
+    ddm::BinaryReader overflow_origin(frame, std::numeric_limits<std::uint64_t>::max() - 2);
+    check(overflow_origin.subreader(2, 2, untouched) == integer_overflow &&
+          untouched.origin() == 7, "subreader rejects absolute diagnostic end overflow");
+    std::span<const B> sub;
+    check(ddm::checked_subspan(std::span<const B>{frame}, std::numeric_limits<std::uint64_t>::max(), 1, sub) ==
+          integer_overflow, "checked_subspan rejects offset+length wrap");
+
+    std::array<B, 6> writable{};
+    ddm::BinaryWriter writer(writable);
+    ddm::BinaryWriter child_writer(std::span<B>{});
+    check(writer.subwriter(1, 3, child_writer) == none && child_writer.size() == 3,
+          "create bounded subwriter");
+    check(child_writer.write_uint_le(2, 0x1234) == none && child_writer.write_uint_le(1, 0x56) == none &&
+          child_writer.at_end(), "subwriter fills bounded slice");
+    check(child_writer.write_uint_le(1, 1) == insufficient_output && child_writer.position() == 3,
+          "subwriter cannot overwrite neighboring bytes");
+    check(writer.seek(10) == insufficient_output && writer.position() == 0 &&
+          writable[1] == B{0x34} && writable[2] == B{0x12} && writable[3] == B{0x56} &&
+          writable[4] == B{0}, "failed writer seek preserves state and subwriter respects boundaries");
+}
+
 }  // namespace
 
 int main() {
@@ -114,4 +212,6 @@ int main() {
     test_failures_preserve_state();
     test_overlapping_write();
     test_wide_magnitudes();
+    test_checked_arithmetic_and_narrowing();
+    test_bounded_subcursors();
 }
