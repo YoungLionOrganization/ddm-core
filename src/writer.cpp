@@ -12,6 +12,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -833,6 +834,1475 @@ DocumentResult<std::vector<std::byte>> replace_standard_record_field(
             return replace_standard_record_field(source, path, replacement, max_output_bytes, std::move(limits));
         }
         return apply_planned_standard_edit(edit, max_output_bytes, limits, path, replacement);
+    });
+}
+
+namespace {
+
+struct MutableNode;
+
+struct MutableRecordEntry {
+    std::uint64_t id = 0;
+    std::unique_ptr<MutableNode> value;
+};
+
+struct MutableMapPair {
+    std::unique_ptr<MutableNode> key;
+    std::unique_ptr<MutableNode> value;
+};
+
+struct MutableNode {
+    std::uint64_t raw_type = 0;
+    ValueType resolved_type = ValueType::null;
+    std::vector<std::byte> scalar_bytes{};
+    std::vector<std::byte> decimal_coeff{};
+    std::vector<std::byte> decimal_exp{};
+    std::uint64_t ref_id = 0;
+    std::vector<MutableRecordEntry> record_fields{};
+    std::vector<std::unique_ptr<MutableNode>> items{};
+    std::vector<MutableMapPair> map_entries{};
+    std::unique_ptr<MutableNode> inner{};
+};
+
+struct NestedAstContext {
+    const DocumentReader& reader;
+    DocumentInfo info{};
+    const ReadLimits& limits;
+    std::size_t cap_depth = 0;
+    OperationContext::AllocationLease* lease = nullptr;
+    std::uint64_t total_nodes = 0;
+
+    void checkpoint_step(std::uint64_t offset = 0) {
+        detail::context_checkpoint(limits.context, offset);
+        if (limits.context) {
+            detail::require_status(limits.context->charge_work(1), offset);
+            detail::require_status(limits.context->charge_nodes(1), offset);
+        }
+        ++total_nodes;
+    }
+
+    void charge_mem(std::size_t bytes) {
+        if (lease && limits.context && bytes > 0) {
+            detail::require_status(lease->add(bytes));
+        }
+    }
+};
+
+[[nodiscard]] bool is_composite_base(ValueType type) noexcept {
+    return type == ValueType::record || type == ValueType::list || type == ValueType::tuple ||
+           type == ValueType::set || type == ValueType::map || type == ValueType::union_value;
+}
+
+[[nodiscard]] bool is_map_set_key_scalar(std::uint64_t raw_type) noexcept {
+    if (raw_type > 0xff) {
+        return false;
+    }
+    const auto logical = static_cast<ValueType>(raw_type);
+    return logical == ValueType::null || logical == ValueType::boolean ||
+           logical == ValueType::integer || logical == ValueType::unsigned_integer ||
+           logical == ValueType::string || logical == ValueType::bytes ||
+           logical == ValueType::timestamp || logical == ValueType::duration;
+}
+
+[[nodiscard]] ValueType resolve_checked_type(const DocumentReader& reader, std::uint64_t raw_type,
+                                             std::optional<std::uint64_t> field_id = std::nullopt) {
+    using Code = DocumentErrorCode;
+    const bool minor_0 = reader.version().minor == 0;
+    if (raw_type > 0xff) {
+        const auto* custom = reader.type_definition(raw_type);
+        if (!custom || minor_0 || is_composite_base(custom->base)) {
+            throw DocumentError{Code::unsupported_feature, 0, field_id};
+        }
+        return custom->base;
+    }
+    const auto type = static_cast<ValueType>(raw_type);
+    switch (type) {
+        case ValueType::null:
+        case ValueType::boolean:
+        case ValueType::integer:
+        case ValueType::unsigned_integer:
+        case ValueType::string:
+        case ValueType::bytes:
+        case ValueType::reference:
+            return type;
+        case ValueType::floating:
+        case ValueType::decimal:
+        case ValueType::timestamp:
+        case ValueType::duration:
+        case ValueType::record:
+        case ValueType::list:
+        case ValueType::tuple:
+        case ValueType::set:
+        case ValueType::map:
+        case ValueType::union_value:
+        case ValueType::opaque:
+        case ValueType::dynamic:
+            if (minor_0) {
+                throw DocumentError{Code::unsupported_feature, 0, field_id};
+            }
+            return type;
+    }
+    throw DocumentError{Code::unsupported_feature, 0, field_id};
+}
+
+[[nodiscard]] std::uint64_t resolve_field_name_id(const DocumentReader& reader, std::string_view name) {
+    std::optional<std::uint64_t> found;
+    for (const auto& def : reader.field_registry()) {
+        if (def.name == name) {
+            if (found) {
+                throw DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+            }
+            found = def.id;
+        }
+    }
+    if (!found) {
+        throw DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+    }
+    return *found;
+}
+
+[[nodiscard]] std::uint64_t read_u_le(BinaryReader& cursor, std::size_t width,
+                                      DocumentErrorCode error_code = DocumentErrorCode::truncated_input) {
+    std::uint64_t v = 0;
+    if (cursor.read_uint_le(width, v) != BinaryError::none) {
+        throw DocumentError{error_code, 0, std::nullopt};
+    }
+    return v;
+}
+
+std::vector<std::byte> canonical_mutable(const MutableNode& node, const DocumentReader& reader,
+                                         const ReadLimits& limits, std::size_t depth = 0);
+
+std::vector<std::byte> canonical_mutable(const MutableNode& node, const DocumentReader& reader,
+                                         const ReadLimits& limits, std::size_t depth) {
+    using Code = DocumentErrorCode;
+    detail::context_checkpoint(limits.context);
+    if (limits.context) {
+        detail::require_status(limits.context->check_recursion(depth));
+        detail::require_status(limits.context->charge_work(1));
+    }
+    if (depth > std::min<std::size_t>(limits.max_value_depth, 256)) {
+        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    if (node.resolved_type == ValueType::dynamic) {
+        if (!node.inner) {
+            throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        return canonical_mutable(*node.inner, reader, limits, depth);
+    }
+
+    const auto append_u64 = [](std::vector<std::byte>& out, std::uint64_t val) {
+        const auto pos = out.size();
+        out.resize(pos + 8);
+        BinaryWriter w(std::span{out}.subspan(pos, 8));
+        if (w.write_uint_le(8, val) != BinaryError::none) {
+            throw DocumentError{Code::invalid_width, 0, std::nullopt};
+        }
+    };
+
+    if (!is_composite_base(node.resolved_type)) {
+        std::vector<std::byte> scratch;
+        std::span<const std::byte> leaf_bytes(node.scalar_bytes);
+        if (node.resolved_type == ValueType::decimal) {
+            const auto lw = reader.info().length_width;
+            scratch.resize(lw * 2 + node.decimal_coeff.size() + node.decimal_exp.size());
+            BinaryWriter w(scratch);
+            if (w.write_uint_le(lw, node.decimal_coeff.size()) != BinaryError::none ||
+                w.write_bytes(node.decimal_coeff) != BinaryError::none ||
+                w.write_uint_le(lw, node.decimal_exp.size()) != BinaryError::none ||
+                w.write_bytes(node.decimal_exp) != BinaryError::none) {
+                throw DocumentError{Code::invalid_width, 0, std::nullopt};
+            }
+            leaf_bytes = scratch;
+        }
+        const auto res = reader.canonical_bytes(
+            FieldValue{static_cast<ValueType>(node.raw_type),
+                       {leaf_bytes.begin(), leaf_bytes.end()}});
+        if (const auto* err = std::get_if<DocumentError>(&res)) {
+            throw *err;
+        }
+        return std::get<std::vector<std::byte>>(res);
+    }
+
+    std::vector<std::byte> body;
+    switch (node.resolved_type) {
+        case ValueType::record: {
+            struct Item {
+                std::uint64_t id;
+                std::vector<std::byte> bytes;
+            };
+            std::vector<Item> items;
+            items.reserve(node.record_fields.size());
+            for (const auto& entry : node.record_fields) {
+                items.push_back({entry.id, canonical_mutable(*entry.value, reader, limits, depth + 1)});
+            }
+            std::ranges::sort(items, {}, &Item::id);
+            append_u64(body, items.size());
+            for (const auto& item : items) {
+                append_u64(body, item.id);
+                body.insert(body.end(), item.bytes.begin(), item.bytes.end());
+            }
+            break;
+        }
+        case ValueType::list:
+        case ValueType::tuple: {
+            append_u64(body, node.items.size());
+            for (const auto& item : node.items) {
+                auto enc = canonical_mutable(*item, reader, limits, depth + 1);
+                body.insert(body.end(), enc.begin(), enc.end());
+            }
+            break;
+        }
+        case ValueType::set: {
+            std::vector<std::vector<std::byte>> encoded;
+            encoded.reserve(node.items.size());
+            for (const auto& item : node.items) {
+                encoded.push_back(canonical_mutable(*item, reader, limits, depth + 1));
+            }
+            std::ranges::sort(encoded, [](const auto& a, const auto& b) {
+                return std::ranges::lexicographical_compare(a, b);
+            });
+            for (std::size_t i = 1; i < encoded.size(); ++i) {
+                if (encoded[i] == encoded[i - 1]) {
+                    throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+                }
+            }
+            append_u64(body, encoded.size());
+            for (const auto& item : encoded) {
+                body.insert(body.end(), item.begin(), item.end());
+            }
+            break;
+        }
+        case ValueType::map: {
+            struct Pair {
+                std::vector<std::byte> key;
+                std::vector<std::byte> value;
+            };
+            std::vector<Pair> pairs;
+            pairs.reserve(node.map_entries.size());
+            for (const auto& entry : node.map_entries) {
+                pairs.push_back({
+                    canonical_mutable(*entry.key, reader, limits, depth + 1),
+                    canonical_mutable(*entry.value, reader, limits, depth + 1),
+                });
+            }
+            std::ranges::sort(pairs, [](const auto& a, const auto& b) {
+                return std::ranges::lexicographical_compare(a.key, b.key);
+            });
+            for (std::size_t i = 1; i < pairs.size(); ++i) {
+                if (pairs[i].key == pairs[i - 1].key) {
+                    throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+                }
+            }
+            append_u64(body, pairs.size());
+            for (const auto& pair : pairs) {
+                body.insert(body.end(), pair.key.begin(), pair.key.end());
+                body.insert(body.end(), pair.value.begin(), pair.value.end());
+            }
+            break;
+        }
+        case ValueType::union_value: {
+            if (!node.inner) {
+                throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+            }
+            append_u64(body, 1);
+            auto enc = canonical_mutable(*node.inner, reader, limits, depth + 1);
+            body.insert(body.end(), enc.begin(), enc.end());
+            break;
+        }
+        default:
+            throw DocumentError{Code::unsupported_feature, 0, std::nullopt};
+    }
+
+    if (body.size() > limits.max_value_bytes) {
+        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    std::vector<std::byte> out;
+    out.reserve(1 + 8 + body.size());
+    out.push_back(static_cast<std::byte>(node.resolved_type));
+    append_u64(out, body.size());
+    out.insert(out.end(), body.begin(), body.end());
+    if (out.size() > limits.max_value_bytes) {
+        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    return out;
+}
+
+std::unique_ptr<MutableNode> parse_mutable_node(
+    NestedAstContext& ctx, std::uint64_t raw_type, std::span<const std::byte> bytes,
+    std::size_t depth, std::optional<std::uint64_t> field_id = std::nullopt);
+
+std::unique_ptr<MutableNode> parse_mutable_node(
+    NestedAstContext& ctx, std::uint64_t raw_type, std::span<const std::byte> bytes,
+    std::size_t depth, std::optional<std::uint64_t> field_id) {
+    using Code = DocumentErrorCode;
+    ctx.checkpoint_step(0);
+    if (ctx.limits.context) {
+        detail::require_status(ctx.limits.context->check_recursion(depth));
+    }
+    if (bytes.size() > ctx.limits.max_value_bytes) {
+        throw DocumentError{Code::resource_limit, 0, field_id};
+    }
+    const auto resolved = resolve_checked_type(ctx.reader, raw_type, field_id);
+    ctx.charge_mem(sizeof(MutableNode));
+    auto node = std::make_unique<MutableNode>();
+    node->raw_type = raw_type;
+    node->resolved_type = resolved;
+
+    if (resolved == ValueType::dynamic) {
+        BinaryReader cursor(bytes);
+        const auto actual = read_u_le(cursor, ctx.info.type_width, Code::invalid_structure);
+        if (actual == static_cast<std::uint64_t>(ValueType::dynamic)) {
+            throw DocumentError{Code::invalid_structure, 0, field_id};
+        }
+        node->inner = parse_mutable_node(ctx, actual, bytes.subspan(cursor.position()), depth, field_id);
+        return node;
+    }
+
+    if (is_composite_base(resolved)) {
+        if (depth >= ctx.cap_depth) {
+            throw DocumentError{Code::resource_limit, 0, field_id};
+        }
+        BinaryReader cursor(bytes);
+        if (resolved == ValueType::union_value) {
+            const auto inner_raw = read_u_le(cursor, ctx.info.type_width, Code::truncated_input);
+            const auto inner_len = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+            std::size_t inner_size = 0;
+            std::span<const std::byte> inner_bytes;
+            if (narrow_to_size(inner_len, inner_size) != BinaryError::none ||
+                cursor.read_bytes(inner_size, inner_bytes) != BinaryError::none ||
+                !cursor.at_end()) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            node->inner = parse_mutable_node(ctx, inner_raw, inner_bytes, depth + 1, field_id);
+            return node;
+        }
+        const auto count = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+        const auto min_entry = resolved == ValueType::record
+                                   ? (ctx.info.id_width + ctx.info.length_width)
+                                   : resolved == ValueType::map
+                                         ? 2 * (ctx.info.type_width + ctx.info.length_width)
+                                         : (ctx.info.type_width + ctx.info.length_width);
+        if (resolved == ValueType::map) {
+            if (count > ctx.limits.max_fields / 2) {
+                throw DocumentError{Code::resource_limit, 0, field_id};
+            }
+        } else if (count > ctx.limits.max_fields) {
+            throw DocumentError{Code::resource_limit, 0, field_id};
+        }
+        if (count > (bytes.size() - cursor.position()) / min_entry) {
+            throw DocumentError{Code::truncated_input, 0, field_id};
+        }
+        if (resolved == ValueType::record) {
+            std::unordered_set<std::uint64_t> seen_ids;
+            ctx.charge_mem(static_cast<std::size_t>(count) * sizeof(MutableRecordEntry));
+            node->record_fields.reserve(static_cast<std::size_t>(count));
+            for (std::uint64_t i = 0; i < count; ++i) {
+                const auto member_id = read_u_le(cursor, ctx.info.id_width, Code::truncated_input);
+                const auto* def = ctx.reader.field_definition(member_id);
+                if (!def || !seen_ids.insert(member_id).second) {
+                    throw DocumentError{Code::invalid_structure, 0, member_id};
+                }
+                const auto member_len = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+                std::size_t member_size = 0;
+                std::span<const std::byte> member_bytes;
+                if (narrow_to_size(member_len, member_size) != BinaryError::none ||
+                    cursor.read_bytes(member_size, member_bytes) != BinaryError::none) {
+                    throw DocumentError{Code::truncated_input, 0, member_id};
+                }
+                node->record_fields.push_back(MutableRecordEntry{
+                    member_id,
+                    parse_mutable_node(ctx, def->type_id, member_bytes, depth + 1, member_id),
+                });
+            }
+        } else if (resolved == ValueType::map) {
+            std::vector<std::vector<std::byte>> seen_keys;
+            seen_keys.reserve(static_cast<std::size_t>(count));
+            ctx.charge_mem(static_cast<std::size_t>(count) * sizeof(MutableMapPair));
+            node->map_entries.reserve(static_cast<std::size_t>(count));
+            for (std::uint64_t i = 0; i < count; ++i) {
+                const auto key_raw = read_u_le(cursor, ctx.info.type_width, Code::truncated_input);
+                const auto key_len = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+                std::size_t key_size = 0;
+                std::span<const std::byte> key_bytes;
+                if (narrow_to_size(key_len, key_size) != BinaryError::none ||
+                    cursor.read_bytes(key_size, key_bytes) != BinaryError::none) {
+                    throw DocumentError{Code::truncated_input, 0, field_id};
+                }
+                if (!is_map_set_key_scalar(key_raw)) {
+                    throw DocumentError{Code::unsupported_feature, 0, field_id};
+                }
+                auto key_node = parse_mutable_node(ctx, key_raw, key_bytes, depth + 1, field_id);
+                auto can_key = canonical_mutable(*key_node, ctx.reader, ctx.limits, depth + 1);
+                if (std::ranges::find(seen_keys, can_key) != seen_keys.end()) {
+                    throw DocumentError{Code::invalid_structure, 0, field_id};
+                }
+                seen_keys.push_back(std::move(can_key));
+
+                const auto val_raw = read_u_le(cursor, ctx.info.type_width, Code::truncated_input);
+                const auto val_len = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+                std::size_t val_size = 0;
+                std::span<const std::byte> val_bytes;
+                if (narrow_to_size(val_len, val_size) != BinaryError::none ||
+                    cursor.read_bytes(val_size, val_bytes) != BinaryError::none) {
+                    throw DocumentError{Code::truncated_input, 0, field_id};
+                }
+                auto val_node = parse_mutable_node(ctx, val_raw, val_bytes, depth + 1, field_id);
+                node->map_entries.push_back(MutableMapPair{std::move(key_node), std::move(val_node)});
+            }
+        } else {
+            std::vector<std::vector<std::byte>> seen_set;
+            if (resolved == ValueType::set) {
+                seen_set.reserve(static_cast<std::size_t>(count));
+            }
+            ctx.charge_mem(static_cast<std::size_t>(count) * sizeof(std::unique_ptr<MutableNode>));
+            node->items.reserve(static_cast<std::size_t>(count));
+            for (std::uint64_t i = 0; i < count; ++i) {
+                const auto item_raw = read_u_le(cursor, ctx.info.type_width, Code::truncated_input);
+                const auto item_len = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+                std::size_t item_size = 0;
+                std::span<const std::byte> item_bytes;
+                if (narrow_to_size(item_len, item_size) != BinaryError::none ||
+                    cursor.read_bytes(item_size, item_bytes) != BinaryError::none) {
+                    throw DocumentError{Code::truncated_input, 0, field_id};
+                }
+                if (resolved == ValueType::set && !is_map_set_key_scalar(item_raw)) {
+                    throw DocumentError{Code::unsupported_feature, 0, field_id};
+                }
+                auto item_node = parse_mutable_node(ctx, item_raw, item_bytes, depth + 1, field_id);
+                if (resolved == ValueType::set) {
+                    auto can_item = canonical_mutable(*item_node, ctx.reader, ctx.limits, depth + 1);
+                    if (std::ranges::find(seen_set, can_item) != seen_set.end()) {
+                        throw DocumentError{Code::invalid_structure, 0, field_id};
+                    }
+                    seen_set.push_back(std::move(can_item));
+                }
+                node->items.push_back(std::move(item_node));
+            }
+        }
+        if (!cursor.at_end()) {
+            throw DocumentError{Code::invalid_structure, 0, field_id};
+        }
+        return node;
+    }
+
+    switch (resolved) {
+        case ValueType::null:
+            if (!bytes.empty()) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            break;
+        case ValueType::boolean:
+            if (bytes.size() != 1 || bytes.front() > std::byte{1}) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            break;
+        case ValueType::integer:
+        case ValueType::unsigned_integer:
+        case ValueType::timestamp:
+        case ValueType::duration:
+            if (bytes.empty()) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            break;
+        case ValueType::floating:
+            if (bytes.size() != 4 && bytes.size() != 8) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            break;
+        case ValueType::string: {
+            const auto check_utf8 = ctx.reader.canonical_bytes(
+                FieldValue{ValueType::string, {bytes.begin(), bytes.end()}});
+            if (const auto* err = std::get_if<DocumentError>(&check_utf8)) {
+                throw DocumentError{err->code, err->offset, field_id};
+            }
+            break;
+        }
+        case ValueType::bytes:
+        case ValueType::opaque:
+            break;
+        case ValueType::reference: {
+            if (bytes.size() != ctx.info.ref_width) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            BinaryReader cursor(bytes);
+            node->ref_id = read_u_le(cursor, ctx.info.ref_width, Code::invalid_structure);
+            return node;
+        }
+        case ValueType::decimal: {
+            const auto check_dec = ctx.reader.canonical_bytes(
+                FieldValue{ValueType::decimal, {bytes.begin(), bytes.end()}});
+            if (const auto* err = std::get_if<DocumentError>(&check_dec)) {
+                throw DocumentError{err->code, err->offset, field_id};
+            }
+            BinaryReader cursor(bytes);
+            const auto clen = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+            std::size_t csize = 0;
+            std::span<const std::byte> cspan;
+            if (narrow_to_size(clen, csize) != BinaryError::none ||
+                cursor.read_bytes(csize, cspan) != BinaryError::none) {
+                throw DocumentError{Code::truncated_input, 0, field_id};
+            }
+            const auto elen = read_u_le(cursor, ctx.info.length_width, Code::truncated_input);
+            std::size_t esize = 0;
+            std::span<const std::byte> espan;
+            if (narrow_to_size(elen, esize) != BinaryError::none ||
+                cursor.read_bytes(esize, espan) != BinaryError::none ||
+                !cursor.at_end()) {
+                throw DocumentError{Code::invalid_structure, 0, field_id};
+            }
+            ctx.charge_mem(cspan.size() + espan.size());
+            node->decimal_coeff.assign(cspan.begin(), cspan.end());
+            node->decimal_exp.assign(espan.begin(), espan.end());
+            return node;
+        }
+        default:
+            throw DocumentError{Code::unsupported_feature, 0, field_id};
+    }
+
+    ctx.charge_mem(bytes.size());
+    node->scalar_bytes.assign(bytes.begin(), bytes.end());
+    return node;
+}
+
+[[nodiscard]] std::unique_ptr<MutableNode> parse_typed_input_opt(
+    NestedAstContext& ctx, TypedValueInput input,
+    bool has_expected_slot, std::uint64_t expected_slot_type,
+    std::optional<std::uint64_t> field_id = std::nullopt) {
+    using Code = DocumentErrorCode;
+    const auto input_raw = static_cast<std::uint64_t>(input.type);
+    if (has_expected_slot) {
+        if (expected_slot_type == static_cast<std::uint64_t>(ValueType::dynamic)) {
+            if (input_raw == static_cast<std::uint64_t>(ValueType::dynamic)) {
+                return parse_mutable_node(ctx, input_raw, input.bytes, 0, field_id);
+            }
+            if (ctx.reader.version().minor == 0) {
+                throw DocumentError{Code::unsupported_feature, 0, field_id};
+            }
+            auto inner = parse_mutable_node(ctx, input_raw, input.bytes, 0, field_id);
+            ctx.charge_mem(sizeof(MutableNode));
+            auto wrapper = std::make_unique<MutableNode>();
+            wrapper->raw_type = static_cast<std::uint64_t>(ValueType::dynamic);
+            wrapper->resolved_type = ValueType::dynamic;
+            wrapper->inner = std::move(inner);
+            return wrapper;
+        }
+        if (input_raw != expected_slot_type) {
+            throw DocumentError{Code::invalid_structure, 0, field_id};
+        }
+    }
+    return parse_mutable_node(ctx, input_raw, input.bytes, 0, field_id);
+}
+
+[[nodiscard]] std::unique_ptr<MutableNode> parse_typed_input(
+    NestedAstContext& ctx, TypedValueInput input,
+    std::optional<std::uint64_t> expected_slot_type = std::nullopt,
+    std::optional<std::uint64_t> field_id = std::nullopt) {
+    return expected_slot_type
+               ? parse_typed_input_opt(ctx, input, true, *expected_slot_type, field_id)
+               : parse_typed_input_opt(ctx, input, false, 0, field_id);
+}
+
+[[nodiscard]] std::uint64_t measure_mutable_node(
+    const MutableNode& node, MetadataWidths target, std::size_t cap_depth,
+    std::size_t depth, std::uint64_t budget, MetadataMaxima& maxima, bool& saw_opaque,
+    const std::shared_ptr<OperationContext>& context) {
+    using Code = DocumentErrorCode;
+    detail::context_checkpoint(context);
+    if (context) {
+        detail::require_status(context->check_recursion(depth));
+        detail::require_status(context->charge_work(1));
+    }
+    if (node.resolved_type == ValueType::dynamic) {
+        if (!node.inner) {
+            throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        maxima.max_type = std::max(maxima.max_type, node.inner->raw_type);
+        if (budget < target.type) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        const auto inner_sz = measure_mutable_node(
+            *node.inner, target, cap_depth, depth, budget - target.type, maxima, saw_opaque, context);
+        std::uint64_t total = target.type;
+        if (!detail::checked_add_u64(total, inner_sz, budget)) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        return total;
+    }
+    if (node.resolved_type == ValueType::decimal) {
+        maxima.max_length = std::max<std::uint64_t>(
+            maxima.max_length, std::max(node.decimal_coeff.size(), node.decimal_exp.size()));
+        std::uint64_t total = 0;
+        if (!detail::checked_add_u64(total, target.length, budget) ||
+            !detail::checked_add_u64(total, node.decimal_coeff.size(), budget) ||
+            !detail::checked_add_u64(total, target.length, budget) ||
+            !detail::checked_add_u64(total, node.decimal_exp.size(), budget)) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        return total;
+    }
+    if (is_composite_base(node.resolved_type)) {
+        if (depth >= cap_depth) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        std::uint64_t total = 0;
+        if (node.resolved_type == ValueType::union_value) {
+            if (!node.inner) {
+                throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+            }
+            maxima.max_type = std::max(maxima.max_type, node.inner->raw_type);
+            const auto header_part = static_cast<std::uint64_t>(target.type) + target.length;
+            if (!detail::checked_add_u64(total, header_part, budget)) {
+                throw DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            const auto inner_sz = measure_mutable_node(
+                *node.inner, target, cap_depth, depth + 1, budget - total, maxima, saw_opaque, context);
+            maxima.max_length = std::max(maxima.max_length, inner_sz);
+            if (!detail::checked_add_u64(total, inner_sz, budget)) {
+                throw DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            return total;
+        }
+        if (node.resolved_type == ValueType::record) {
+            maxima.max_count = std::max<std::uint64_t>(maxima.max_count, node.record_fields.size());
+            if (!detail::checked_add_u64(total, target.length, budget)) {
+                throw DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            for (const auto& entry : node.record_fields) {
+                maxima.max_id = std::max(maxima.max_id, entry.id);
+                const auto header_part = static_cast<std::uint64_t>(target.id) + target.length;
+                if (!detail::checked_add_u64(total, header_part, budget)) {
+                    throw DocumentError{Code::resource_limit, 0, entry.id};
+                }
+                const auto child_sz = measure_mutable_node(
+                    *entry.value, target, cap_depth, depth + 1, budget - total, maxima, saw_opaque, context);
+                maxima.max_length = std::max(maxima.max_length, child_sz);
+                if (!detail::checked_add_u64(total, child_sz, budget)) {
+                    throw DocumentError{Code::resource_limit, 0, entry.id};
+                }
+            }
+            return total;
+        }
+        if (node.resolved_type == ValueType::map) {
+            maxima.max_count = std::max<std::uint64_t>(maxima.max_count, node.map_entries.size());
+            if (!detail::checked_add_u64(total, target.length, budget)) {
+                throw DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            for (const auto& pair : node.map_entries) {
+                for (const auto* part : {pair.key.get(), pair.value.get()}) {
+                    maxima.max_type = std::max(maxima.max_type, part->raw_type);
+                    const auto header_part = static_cast<std::uint64_t>(target.type) + target.length;
+                    if (!detail::checked_add_u64(total, header_part, budget)) {
+                        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+                    }
+                    const auto child_sz = measure_mutable_node(
+                        *part, target, cap_depth, depth + 1, budget - total, maxima, saw_opaque, context);
+                    maxima.max_length = std::max(maxima.max_length, child_sz);
+                    if (!detail::checked_add_u64(total, child_sz, budget)) {
+                        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+                    }
+                }
+            }
+            return total;
+        }
+        maxima.max_count = std::max<std::uint64_t>(maxima.max_count, node.items.size());
+        if (!detail::checked_add_u64(total, target.length, budget)) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        for (const auto& item : node.items) {
+            maxima.max_type = std::max(maxima.max_type, item->raw_type);
+            const auto header_part = static_cast<std::uint64_t>(target.type) + target.length;
+            if (!detail::checked_add_u64(total, header_part, budget)) {
+                throw DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            const auto child_sz = measure_mutable_node(
+                *item, target, cap_depth, depth + 1, budget - total, maxima, saw_opaque, context);
+            maxima.max_length = std::max(maxima.max_length, child_sz);
+            if (!detail::checked_add_u64(total, child_sz, budget)) {
+                throw DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+        }
+        return total;
+    }
+    if (node.resolved_type == ValueType::reference) {
+        maxima.max_reference = std::max(maxima.max_reference, node.ref_id);
+        if (target.reference > budget) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        return static_cast<std::uint64_t>(target.reference);
+    }
+    if (node.resolved_type == ValueType::opaque) {
+        saw_opaque = true;
+    }
+    if (node.scalar_bytes.size() > budget) {
+        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+    }
+    return static_cast<std::uint64_t>(node.scalar_bytes.size());
+}
+
+void serialize_mutable_node(
+    const MutableNode& node, MetadataWidths widths, std::vector<std::byte>& out,
+    std::size_t budget, std::size_t depth, std::size_t cap_depth,
+    const std::shared_ptr<OperationContext>& context,
+    OperationContext::AllocationLease* lease) {
+    using Code = DocumentErrorCode;
+    detail::context_checkpoint(context, out.size());
+    if (context) {
+        detail::require_status(context->check_recursion(depth), out.size());
+        detail::require_status(context->charge_work(1), out.size());
+    }
+    const auto alloc_bytes = [&](std::size_t n) -> std::span<std::byte> {
+        const auto start = out.size();
+        const auto max_sz = std::min(budget, out.max_size());
+        if (n > max_sz - start) {
+            throw DocumentError{Code::resource_limit, start, std::nullopt};
+        }
+        if (lease && context && n > 0) {
+            detail::require_status(lease->add(n), start);
+        }
+        out.resize(start + n);
+        return std::span{out}.subspan(start, n);
+    };
+    const auto put_u = [&](std::size_t w, std::uint64_t v) {
+        BinaryWriter bw(alloc_bytes(w));
+        if (bw.write_uint_le(w, v) != BinaryError::none) {
+            throw DocumentError{Code::invalid_width, out.size(), std::nullopt};
+        }
+    };
+    const auto emit_length_prefixed = [&](const MutableNode& child, std::size_t child_depth) {
+        const auto len_pos = out.size();
+        static_cast<void>(alloc_bytes(widths.length));
+        const auto payload_start = out.size();
+        serialize_mutable_node(child, widths, out, budget, child_depth, cap_depth, context, lease);
+        const auto payload_len = out.size() - payload_start;
+        BinaryWriter patch(std::span{out}.subspan(len_pos, widths.length));
+        if (patch.write_uint_le(widths.length, payload_len) != BinaryError::none) {
+            throw DocumentError{Code::invalid_width, len_pos, std::nullopt};
+        }
+    };
+
+    if (node.resolved_type == ValueType::dynamic) {
+        put_u(widths.type, node.inner->raw_type);
+        serialize_mutable_node(*node.inner, widths, out, budget, depth, cap_depth, context, lease);
+        return;
+    }
+    if (node.resolved_type == ValueType::decimal) {
+        put_u(widths.length, node.decimal_coeff.size());
+        std::ranges::copy(node.decimal_coeff, alloc_bytes(node.decimal_coeff.size()).begin());
+        put_u(widths.length, node.decimal_exp.size());
+        std::ranges::copy(node.decimal_exp, alloc_bytes(node.decimal_exp.size()).begin());
+        return;
+    }
+    if (is_composite_base(node.resolved_type)) {
+        if (depth >= cap_depth) {
+            throw DocumentError{Code::resource_limit, out.size(), std::nullopt};
+        }
+        if (node.resolved_type == ValueType::union_value) {
+            put_u(widths.type, node.inner->raw_type);
+            emit_length_prefixed(*node.inner, depth + 1);
+            return;
+        }
+        if (node.resolved_type == ValueType::record) {
+            put_u(widths.length, node.record_fields.size());
+            for (const auto& entry : node.record_fields) {
+                put_u(widths.id, entry.id);
+                emit_length_prefixed(*entry.value, depth + 1);
+            }
+            return;
+        }
+        if (node.resolved_type == ValueType::map) {
+            put_u(widths.length, node.map_entries.size());
+            for (const auto& pair : node.map_entries) {
+                put_u(widths.type, pair.key->raw_type);
+                emit_length_prefixed(*pair.key, depth + 1);
+                put_u(widths.type, pair.value->raw_type);
+                emit_length_prefixed(*pair.value, depth + 1);
+            }
+            return;
+        }
+        put_u(widths.length, node.items.size());
+        for (const auto& item : node.items) {
+            put_u(widths.type, item->raw_type);
+            emit_length_prefixed(*item, depth + 1);
+        }
+        return;
+    }
+    if (node.resolved_type == ValueType::reference) {
+        put_u(widths.reference, node.ref_id);
+        return;
+    }
+    std::ranges::copy(node.scalar_bytes, alloc_bytes(node.scalar_bytes.size()).begin());
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> mutate_standard_nested(
+    std::span<const std::byte> source,
+    std::span<const NestedMutation> mutations,
+    WidthGrowthPolicy policy,
+    std::size_t max_output_bytes,
+    ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        using Code = DocumentErrorCode;
+        detail::context_checkpoint(limits.context);
+        const auto opened = DocumentReader::open_memory(source, limits);
+        if (const auto* err = std::get_if<DocumentError>(&opened)) {
+            return *err;
+        }
+        const auto& reader = std::get<DocumentReader>(opened);
+        if (reader.profile() != Profile::standard || reader.root_kind() != RootKind::fields) {
+            return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+        }
+        if (const auto err = reader.validate_all()) {
+            return *err;
+        }
+        const auto info = reader.info();
+        const auto& registry = reader.field_registry();
+        if (mutations.size() > limits.max_fields) {
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+
+        // Read top-level stored fields preserving order and raw spans.
+        BinaryReader body(source.subspan(static_cast<std::size_t>(info.header_bytes)));
+        const auto count = read_u_le(body, info.length_width, Code::truncated_input);
+        std::vector<FieldInput> fields;
+        fields.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t i = 0; i < count; ++i) {
+            detail::context_checkpoint(limits.context);
+            const auto id = read_u_le(body, info.id_width, Code::truncated_input);
+            const auto len = read_u_le(body, info.length_width, Code::truncated_input);
+            std::size_t len_sz = 0;
+            std::span<const std::byte> payload;
+            if (narrow_to_size(len, len_sz) != BinaryError::none ||
+                body.read_bytes(len_sz, payload) != BinaryError::none) {
+                return DocumentError{Code::truncated_input, 0, id};
+            }
+            fields.push_back({id, payload});
+        }
+
+        OperationContext::AllocationLease ast_lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+            detail::require_status(status);
+            ast_lease = std::move(acquired);
+        }
+        NestedAstContext ctx{
+            reader, info, limits, std::min<std::size_t>(limits.max_value_depth, 256), &ast_lease, 0};
+
+        std::unordered_map<std::uint64_t, std::unique_ptr<MutableNode>> edited_roots;
+
+        const auto resolve_root = [&](const NestedPathSegment& seg) -> std::uint64_t {
+            if (seg.kind == PathSegmentKind::field_id) {
+                if (!reader.field_definition(seg.id_or_index)) {
+                    throw DocumentError{Code::invalid_structure, 0, seg.id_or_index};
+                }
+                return seg.id_or_index;
+            }
+            if (seg.kind == PathSegmentKind::field_name) {
+                return resolve_field_name_id(reader, seg.field_name);
+            }
+            throw DocumentError{Code::invalid_structure, 0, std::nullopt};
+        };
+
+        const auto get_or_parse_root = [&](std::uint64_t root_id) -> MutableNode* {
+            const auto it = edited_roots.find(root_id);
+            if (it != edited_roots.end()) {
+                return it->second.get();
+            }
+            const auto field_it = std::ranges::find(fields, root_id, &FieldInput::id);
+            if (field_it == fields.end()) {
+                throw DocumentError{Code::invalid_structure, 0, root_id};
+            }
+            const auto* def = reader.field_definition(root_id);
+            if (!def) {
+                throw DocumentError{Code::invalid_structure, 0, root_id};
+            }
+            auto parsed = parse_mutable_node(ctx, def->type_id, field_it->bytes, 0, root_id);
+            auto* ptr = parsed.get();
+            edited_roots.emplace(root_id, std::move(parsed));
+            return ptr;
+        };
+
+        const auto unwrap_dynamic = [](MutableNode* node) -> MutableNode* {
+            return node && node->resolved_type == ValueType::dynamic && node->inner
+                       ? node->inner.get()
+                       : node;
+        };
+
+        const auto check_expected = [&](const MutableNode& target,
+                                        const std::optional<TypedValueInput>& expected) {
+            if (!expected) {
+                return;
+            }
+            auto exp_node = parse_typed_input(ctx, *expected);
+            const auto actual_can = canonical_mutable(target, reader, limits);
+            const auto exp_can = canonical_mutable(*exp_node, reader, limits);
+            if (actual_can != exp_can) {
+                throw DocumentError{Code::conflict, 0, std::nullopt};
+            }
+        };
+
+        for (const auto& mut : mutations) {
+            detail::context_checkpoint(limits.context);
+            if (mut.path.empty()) {
+                return DocumentError{Code::invalid_structure, 0, std::nullopt};
+            }
+            if (mut.path.size() - 1 > ctx.cap_depth) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+
+            const auto root_id = resolve_root(mut.path.front());
+            MutableNode* cur = get_or_parse_root(root_id);
+            bool has_slot_type = true;
+            std::uint64_t slot_type_id = reader.field_definition(root_id)->type_id;
+            std::optional<std::uint64_t> active_field_id = root_id;
+
+            for (std::size_t idx = 1; idx < mut.path.size(); ++idx) {
+                detail::context_checkpoint(limits.context);
+                const auto& seg = mut.path[idx];
+                switch (seg.kind) {
+                    case PathSegmentKind::dynamic_inner: {
+                        if (cur->resolved_type != ValueType::dynamic || !cur->inner) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        if (seg.expected_type != ValueType::null &&
+                            cur->inner->raw_type != static_cast<std::uint64_t>(seg.expected_type)) {
+                            return DocumentError{Code::conflict, 0, active_field_id};
+                        }
+                        cur = cur->inner.get();
+                        has_slot_type = false;
+                        break;
+                    }
+                    case PathSegmentKind::union_branch: {
+                        cur = unwrap_dynamic(cur);
+                        if (cur->resolved_type != ValueType::union_value || !cur->inner) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        if (seg.expected_type != ValueType::null &&
+                            cur->inner->raw_type != static_cast<std::uint64_t>(seg.expected_type)) {
+                            return DocumentError{Code::conflict, 0, active_field_id};
+                        }
+                        cur = cur->inner.get();
+                        has_slot_type = false;
+                        break;
+                    }
+                    case PathSegmentKind::field_id:
+                    case PathSegmentKind::field_name: {
+                        cur = unwrap_dynamic(cur);
+                        if (cur->resolved_type != ValueType::record) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        const auto member_id = seg.kind == PathSegmentKind::field_id
+                                                   ? seg.id_or_index
+                                                   : resolve_field_name_id(reader, seg.field_name);
+                        const auto* mdef = reader.field_definition(member_id);
+                        if (!mdef) {
+                            return DocumentError{Code::invalid_structure, 0, member_id};
+                        }
+                        const auto it = std::ranges::find(
+                            cur->record_fields, member_id, &MutableRecordEntry::id);
+                        if (it == cur->record_fields.end()) {
+                            return DocumentError{Code::invalid_structure, 0, member_id};
+                        }
+                        cur = it->value.get();
+                        has_slot_type = true;
+                        slot_type_id = mdef->type_id;
+                        active_field_id = member_id;
+                        break;
+                    }
+                    case PathSegmentKind::index: {
+                        cur = unwrap_dynamic(cur);
+                        if (cur->resolved_type != ValueType::list &&
+                            cur->resolved_type != ValueType::tuple) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        if (seg.id_or_index >= cur->items.size()) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        cur = cur->items[static_cast<std::size_t>(seg.id_or_index)].get();
+                        has_slot_type = false;
+                        break;
+                    }
+                    case PathSegmentKind::map_key: {
+                        cur = unwrap_dynamic(cur);
+                        if (cur->resolved_type != ValueType::map) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        if (!is_map_set_key_scalar(static_cast<std::uint64_t>(seg.key.type))) {
+                            return DocumentError{Code::unsupported_feature, 0, active_field_id};
+                        }
+                        auto key_node = parse_typed_input(ctx, seg.key, std::nullopt, active_field_id);
+                        const auto want_can = canonical_mutable(*key_node, reader, limits);
+                        MutableNode* found_val = nullptr;
+                        for (auto& pair : cur->map_entries) {
+                            if (canonical_mutable(*pair.key, reader, limits) == want_can) {
+                                found_val = pair.value.get();
+                                break;
+                            }
+                        }
+                        if (!found_val) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        cur = found_val;
+                        has_slot_type = false;
+                        break;
+                    }
+                }
+            }
+
+            if (mut.kind == NestedMutationKind::replace) {
+                check_expected(*cur, mut.expected);
+                auto replacement = parse_typed_input_opt(
+                    ctx, mut.value, has_slot_type, slot_type_id, active_field_id);
+                *cur = std::move(*replacement);
+                continue;
+            }
+
+            // All container-level mutations unwrap dynamic target containers automatically.
+            cur = unwrap_dynamic(cur);
+
+            const auto resolve_mut_member_id = [&]() -> std::uint64_t {
+                if (!mut.member_name.empty()) {
+                    const auto resolved_id = resolve_field_name_id(reader, mut.member_name);
+                    if (mut.index != 0 && mut.index != resolved_id) {
+                        throw DocumentError{Code::invalid_structure, 0, mut.index};
+                    }
+                    return resolved_id;
+                }
+                if (!reader.field_definition(mut.index)) {
+                    throw DocumentError{Code::invalid_structure, 0, mut.index};
+                }
+                return mut.index;
+            };
+
+            const auto enforce_list_homogeneous = [&](const MutableNode& list_node, std::uint64_t new_raw) {
+                if (mut.allow_heterogeneous_conversion) {
+                    return;
+                }
+                if (mut.expected_element_type) {
+                    const auto want = static_cast<std::uint64_t>(*mut.expected_element_type);
+                    for (const auto& item : list_node.items) {
+                        if (item->raw_type != want) {
+                            throw DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                    }
+                    if (new_raw != want) {
+                        throw DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    return;
+                }
+                if (!list_node.items.empty()) {
+                    const auto first_type = list_node.items.front()->raw_type;
+                    const bool currently_homogeneous = std::ranges::all_of(
+                        list_node.items, [&](const auto& item) { return item->raw_type == first_type; });
+                    if (currently_homogeneous && new_raw != first_type) {
+                        throw DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                }
+            };
+
+            switch (mut.kind) {
+                case NestedMutationKind::replace:
+                    break;
+                case NestedMutationKind::record_set: {
+                    if (cur->resolved_type != ValueType::record) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    const auto member_id = resolve_mut_member_id();
+                    const auto* mdef = reader.field_definition(member_id);
+                    if (!mdef) {
+                        return DocumentError{Code::invalid_structure, 0, member_id};
+                    }
+                    const auto it = std::ranges::find(
+                        cur->record_fields, member_id, &MutableRecordEntry::id);
+                    if (it != cur->record_fields.end()) {
+                        check_expected(*it->value, mut.expected);
+                        it->value = parse_typed_input(ctx, mut.value, mdef->type_id, member_id);
+                    } else {
+                        if (mut.expected) {
+                            return DocumentError{Code::conflict, 0, member_id};
+                        }
+                        if (cur->record_fields.size() >= limits.max_fields) {
+                            return DocumentError{Code::resource_limit, 0, member_id};
+                        }
+                        auto member_val = parse_typed_input(ctx, mut.value, mdef->type_id, member_id);
+                        ctx.charge_mem(sizeof(MutableRecordEntry));
+                        cur->record_fields.push_back(MutableRecordEntry{member_id, std::move(member_val)});
+                    }
+                    break;
+                }
+                case NestedMutationKind::record_erase: {
+                    if (cur->resolved_type != ValueType::record) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    const auto member_id = resolve_mut_member_id();
+                    const auto it = std::ranges::find(
+                        cur->record_fields, member_id, &MutableRecordEntry::id);
+                    if (it == cur->record_fields.end()) {
+                        return DocumentError{Code::invalid_structure, 0, member_id};
+                    }
+                    check_expected(*it->value, mut.expected);
+                    cur->record_fields.erase(it);
+                    break;
+                }
+                case NestedMutationKind::list_append: {
+                    if (cur->resolved_type != ValueType::list) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    if (mut.expected) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    if (cur->items.size() >= limits.max_fields) {
+                        return DocumentError{Code::resource_limit, 0, active_field_id};
+                    }
+                    auto new_item = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                    enforce_list_homogeneous(*cur, new_item->raw_type);
+                    ctx.charge_mem(sizeof(std::unique_ptr<MutableNode>));
+                    cur->items.push_back(std::move(new_item));
+                    break;
+                }
+                case NestedMutationKind::list_insert: {
+                    if (cur->resolved_type != ValueType::list || mut.index > cur->items.size() || mut.expected) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    if (cur->items.size() >= limits.max_fields) {
+                        return DocumentError{Code::resource_limit, 0, active_field_id};
+                    }
+                    auto new_item = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                    enforce_list_homogeneous(*cur, new_item->raw_type);
+                    ctx.charge_mem(sizeof(std::unique_ptr<MutableNode>));
+                    cur->items.insert(cur->items.begin() + static_cast<std::ptrdiff_t>(mut.index),
+                                      std::move(new_item));
+                    break;
+                }
+                case NestedMutationKind::list_replace: {
+                    if (cur->resolved_type != ValueType::list || mut.index >= cur->items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    const auto idx = static_cast<std::size_t>(mut.index);
+                    check_expected(*cur->items[idx], mut.expected);
+                    auto new_item = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                    if (!mut.allow_heterogeneous_conversion) {
+                        if (mut.expected_element_type &&
+                            new_item->raw_type != static_cast<std::uint64_t>(*mut.expected_element_type)) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        if (!mut.expected_element_type && !cur->items.empty()) {
+                            const auto first_type = cur->items.front()->raw_type;
+                            const bool homogeneous = std::ranges::all_of(
+                                cur->items, [&](const auto& item) { return item->raw_type == first_type; });
+                            if (homogeneous && new_item->raw_type != first_type) {
+                                return DocumentError{Code::invalid_structure, 0, active_field_id};
+                            }
+                        }
+                    }
+                    cur->items[idx] = std::move(new_item);
+                    break;
+                }
+                case NestedMutationKind::list_erase: {
+                    if (cur->resolved_type != ValueType::list || mut.index >= cur->items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    const auto idx = static_cast<std::size_t>(mut.index);
+                    check_expected(*cur->items[idx], mut.expected);
+                    cur->items.erase(cur->items.begin() + static_cast<std::ptrdiff_t>(idx));
+                    break;
+                }
+                case NestedMutationKind::list_move: {
+                    if (cur->resolved_type != ValueType::list ||
+                        mut.index >= cur->items.size() || mut.destination >= cur->items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    const auto src_idx = static_cast<std::size_t>(mut.index);
+                    const auto dst_idx = static_cast<std::size_t>(mut.destination);
+                    check_expected(*cur->items[src_idx], mut.expected);
+                    if (src_idx != dst_idx) {
+                        auto moving = std::move(cur->items[src_idx]);
+                        cur->items.erase(cur->items.begin() + static_cast<std::ptrdiff_t>(src_idx));
+                        cur->items.insert(cur->items.begin() + static_cast<std::ptrdiff_t>(dst_idx),
+                                          std::move(moving));
+                    }
+                    break;
+                }
+                case NestedMutationKind::list_clear: {
+                    if (cur->resolved_type != ValueType::list) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    check_expected(*cur, mut.expected);
+                    cur->items.clear();
+                    break;
+                }
+                case NestedMutationKind::tuple_replace: {
+                    if (cur->resolved_type != ValueType::tuple || mut.index >= cur->items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    const auto idx = static_cast<std::size_t>(mut.index);
+                    check_expected(*cur->items[idx], mut.expected);
+                    cur->items[idx] = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                    break;
+                }
+                case NestedMutationKind::map_insert:
+                case NestedMutationKind::map_replace:
+                case NestedMutationKind::map_upsert:
+                case NestedMutationKind::map_erase: {
+                    if (cur->resolved_type != ValueType::map) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    if (!is_map_set_key_scalar(static_cast<std::uint64_t>(mut.key.type))) {
+                        return DocumentError{Code::unsupported_feature, 0, active_field_id};
+                    }
+                    auto key_node = parse_typed_input(ctx, mut.key, std::nullopt, active_field_id);
+                    const auto target_can = canonical_mutable(*key_node, reader, limits);
+                    auto match = std::ranges::find_if(cur->map_entries, [&](const MutableMapPair& pair) {
+                        return canonical_mutable(*pair.key, reader, limits) == target_can;
+                    });
+                    if (mut.kind == NestedMutationKind::map_insert) {
+                        if (match != cur->map_entries.end() || mut.expected) {
+                            return DocumentError{Code::conflict, 0, active_field_id};
+                        }
+                        if (cur->map_entries.size() >= limits.max_fields / 2) {
+                            return DocumentError{Code::resource_limit, 0, active_field_id};
+                        }
+                        auto val_node = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                        ctx.charge_mem(sizeof(MutableMapPair));
+                        cur->map_entries.push_back(MutableMapPair{std::move(key_node), std::move(val_node)});
+                    } else if (mut.kind == NestedMutationKind::map_replace) {
+                        if (match == cur->map_entries.end()) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        check_expected(*match->value, mut.expected);
+                        match->value = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                    } else if (mut.kind == NestedMutationKind::map_upsert) {
+                        if (match != cur->map_entries.end()) {
+                            check_expected(*match->value, mut.expected);
+                            match->value = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                        } else {
+                            if (mut.expected) {
+                                return DocumentError{Code::conflict, 0, active_field_id};
+                            }
+                            if (cur->map_entries.size() >= limits.max_fields / 2) {
+                                return DocumentError{Code::resource_limit, 0, active_field_id};
+                            }
+                            auto val_node = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                            ctx.charge_mem(sizeof(MutableMapPair));
+                            cur->map_entries.push_back(
+                                MutableMapPair{std::move(key_node), std::move(val_node)});
+                        }
+                    } else {
+                        if (match == cur->map_entries.end()) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        check_expected(*match->value, mut.expected);
+                        cur->map_entries.erase(match);
+                    }
+                    break;
+                }
+                case NestedMutationKind::set_insert:
+                case NestedMutationKind::set_erase: {
+                    if (cur->resolved_type != ValueType::set) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    if (!is_map_set_key_scalar(static_cast<std::uint64_t>(mut.value.type))) {
+                        return DocumentError{Code::unsupported_feature, 0, active_field_id};
+                    }
+                    if (mut.expected) {
+                        return DocumentError{Code::invalid_structure, 0, active_field_id};
+                    }
+                    auto elem_node = parse_typed_input(ctx, mut.value, std::nullopt, active_field_id);
+                    const auto elem_can = canonical_mutable(*elem_node, reader, limits);
+                    auto match = std::ranges::find_if(cur->items, [&](const auto& existing) {
+                        return canonical_mutable(*existing, reader, limits) == elem_can;
+                    });
+                    if (mut.kind == NestedMutationKind::set_insert) {
+                        if (match != cur->items.end()) {
+                            return DocumentError{Code::conflict, 0, active_field_id};
+                        }
+                        if (cur->items.size() >= limits.max_fields) {
+                            return DocumentError{Code::resource_limit, 0, active_field_id};
+                        }
+                        ctx.charge_mem(sizeof(std::unique_ptr<MutableNode>));
+                        cur->items.push_back(std::move(elem_node));
+                    } else {
+                        if (match == cur->items.end()) {
+                            return DocumentError{Code::invalid_structure, 0, active_field_id};
+                        }
+                        cur->items.erase(match);
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Fixed-point width planning across untouched raw fields and mutated AST roots.
+        const MetadataWidths current{info.id_width, info.type_width, info.length_width,
+                                     info.ref_width, info.offset_width};
+        bool has_opaque_feature = false;
+        std::uint64_t features_bytes = 0;
+        for (const auto& feature : reader.features()) {
+            if (!feature.required || feature.id != detail::type_registry_feature) {
+                has_opaque_feature = true;
+            }
+            if (!detail::checked_add_u64(features_bytes, detail::feature_envelope_header_size, max_output_bytes) ||
+                !detail::checked_add_u64(features_bytes, feature.payload.size(), max_output_bytes)) {
+                return DocumentError{Code::resource_limit, info.header_bytes, std::nullopt};
+            }
+        }
+
+        MetadataWidths candidate = current;
+        bool converged = false;
+        bool saw_opaque = false;
+        for (std::size_t iter = 0; iter < 16; ++iter) {
+            detail::context_checkpoint(limits.context);
+            if (limits.context) {
+                detail::require_status(limits.context->charge_work(1));
+            }
+            MetadataMaxima maxima{};
+            maxima.max_count = std::max<std::uint64_t>(registry.size(), fields.size());
+            if (reader.type_registry()) {
+                maxima.max_type = 256;
+            }
+            std::uint64_t header_bytes = detail::bootstrap_size;
+            if (!detail::checked_add_u64(header_bytes, candidate.length, max_output_bytes)) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            for (const auto& decl : registry) {
+                maxima.max_id = std::max(maxima.max_id, decl.id);
+                maxima.max_type = std::max(maxima.max_type, decl.type_id);
+                maxima.max_length = std::max<std::uint64_t>(maxima.max_length, decl.name.size());
+                const auto entry_fixed = static_cast<std::uint64_t>(candidate.id) + candidate.type + candidate.length;
+                if (!detail::checked_add_u64(header_bytes, entry_fixed, max_output_bytes) ||
+                    !detail::checked_add_u64(header_bytes, decl.name.size(), max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+            }
+            if (!detail::checked_add_u64(header_bytes, features_bytes, max_output_bytes) ||
+                header_bytes > detail::max_header_bytes_v1) {
+                return DocumentError{Code::resource_limit, 14, std::nullopt};
+            }
+
+            std::uint64_t total_bytes = header_bytes;
+            if (!detail::checked_add_u64(total_bytes, candidate.length, max_output_bytes)) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            saw_opaque = false;
+            for (const auto& field : fields) {
+                maxima.max_id = std::max(maxima.max_id, field.id);
+                const auto entry_fixed = static_cast<std::uint64_t>(candidate.id) + candidate.length;
+                if (!detail::checked_add_u64(total_bytes, entry_fixed, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, field.id};
+                }
+                std::uint64_t field_size = 0;
+                const auto edited_it = edited_roots.find(field.id);
+                if (edited_it != edited_roots.end()) {
+                    field_size = measure_mutable_node(
+                        *edited_it->second, candidate, ctx.cap_depth, 0,
+                        static_cast<std::uint64_t>(max_output_bytes) - total_bytes,
+                        maxima, saw_opaque, limits.context);
+                } else {
+                    const auto* fdef = reader.field_definition(field.id);
+                    const auto measured = detail::measure_reencoded_value(
+                        reader, info, fdef->type_id, field.bytes, candidate,
+                        limits.max_value_depth, 0,
+                        static_cast<std::uint64_t>(max_output_bytes) - total_bytes,
+                        maxima, saw_opaque, {}, {}, nullptr, limits.context);
+                    if (const auto* err = std::get_if<DocumentError>(&measured)) {
+                        return DocumentError{err->code, err->offset,
+                                             err->field_id ? err->field_id : std::optional{field.id}};
+                    }
+                    field_size = std::get<std::uint64_t>(measured);
+                }
+                maxima.max_length = std::max(maxima.max_length, field_size);
+                if (!detail::checked_add_u64(total_bytes, field_size, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, field.id};
+                }
+            }
+
+            const auto needed = detail::minimal_widths(maxima);
+            auto next = detail::max_widths(current, needed);
+            next.offset = current.offset;
+            if (detail::widths_equal(next, candidate)) {
+                converged = true;
+                break;
+            }
+            candidate = next;
+        }
+        if (!converged) {
+            return DocumentError{Code::invalid_width, 8, std::nullopt};
+        }
+
+        const bool widened = !detail::widths_equal(candidate, current);
+        if (widened) {
+            if (has_opaque_feature || saw_opaque) {
+                return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+            }
+            if (policy == WidthGrowthPolicy::reject) {
+                return DocumentError{Code::invalid_width, 8, std::nullopt};
+            }
+        }
+
+        OperationContext::AllocationLease stage_lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+            detail::require_status(status);
+            stage_lease = std::move(acquired);
+        }
+        std::vector<std::vector<std::byte>> encoded_payloads;
+        encoded_payloads.reserve(fields.size());
+        std::vector<FieldInput> final_fields;
+        final_fields.reserve(fields.size());
+
+        std::size_t remaining = max_output_bytes;
+        for (const auto& field : fields) {
+            detail::context_checkpoint(limits.context);
+            const auto edited_it = edited_roots.find(field.id);
+            if (edited_it != edited_roots.end()) {
+                auto& buf = encoded_payloads.emplace_back();
+                serialize_mutable_node(
+                    *edited_it->second, candidate, buf,
+                    std::min(remaining, limits.max_value_bytes), 0, ctx.cap_depth,
+                    limits.context, &stage_lease);
+                if (buf.size() > remaining) {
+                    return DocumentError{Code::resource_limit, 0, field.id};
+                }
+                remaining -= buf.size();
+                final_fields.push_back({field.id, buf});
+            } else if (widened) {
+                detail::ValueReencoder engine(
+                    reader, candidate, std::min(remaining, limits.max_value_bytes),
+                    limits.max_value_depth, limits.context);
+                const auto* fdef = reader.field_definition(field.id);
+                auto res = engine.encode_raw(fdef->type_id, field.bytes);
+                if (const auto* err = std::get_if<DocumentError>(&res)) {
+                    return DocumentError{err->code, err->offset,
+                                         err->field_id ? err->field_id : std::optional{field.id}};
+                }
+                const auto& saved = encoded_payloads.emplace_back(
+                    std::get<std::vector<std::byte>>(std::move(res)));
+                if (saved.size() > remaining) {
+                    return DocumentError{Code::resource_limit, 0, field.id};
+                }
+                if (limits.context) {
+                    detail::require_status(stage_lease.add(saved.size()));
+                }
+                remaining -= saved.size();
+                final_fields.push_back({field.id, saved});
+            } else {
+                final_fields.push_back(field);
+            }
+        }
+
+        std::vector<FieldDefinition> out_registry;
+        out_registry.reserve(registry.size());
+        for (const auto& def : registry) {
+            out_registry.push_back(FieldDefinition{
+                def.id, def.name, static_cast<ValueType>(def.type_id)});
+        }
+
+        return encode_fields(
+            std::span<const FieldDefinition>(out_registry),
+            std::span<const FieldInput>(final_fields),
+            reader.features(), reader.version().minor, max_output_bytes, candidate,
+            FieldValidation::standalone, limits.context);
     });
 }
 

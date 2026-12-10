@@ -1785,6 +1785,526 @@ void test_lazy_composite_and_streaming_canonical() {
     }
 }
 
+void test_standard_nested_and_list_mutations() {
+    auto make_rec_1 = [&](std::span<const std::pair<std::uint8_t, std::vector<B>>> entries) {
+        std::vector<B> out{static_cast<B>(entries.size())};
+        for (const auto& [id, payload] : entries) {
+            out.push_back(static_cast<B>(id));
+            out.push_back(static_cast<B>(payload.size()));
+            out.insert(out.end(), payload.begin(), payload.end());
+        }
+        return out;
+    };
+    auto make_typed_seq_1 = [&](std::span<const std::pair<ddm::ValueType, std::vector<B>>> items,
+                                bool is_map = false) {
+        std::vector<B> out{static_cast<B>(is_map ? items.size() / 2 : items.size())};
+        for (const auto& [t, payload] : items) {
+            out.push_back(static_cast<B>(static_cast<unsigned>(t)));
+            out.push_back(static_cast<B>(payload.size()));
+            out.insert(out.end(), payload.begin(), payload.end());
+        }
+        return out;
+    };
+    auto make_union_1 = [&](ddm::ValueType t, std::span<const B> payload) {
+        std::vector<B> out{static_cast<B>(static_cast<unsigned>(t)), static_cast<B>(payload.size())};
+        out.insert(out.end(), payload.begin(), payload.end());
+        return out;
+    };
+    auto make_dyn_1 = [&](ddm::ValueType t, std::span<const B> payload) {
+        std::vector<B> out{static_cast<B>(static_cast<unsigned>(t))};
+        out.insert(out.end(), payload.begin(), payload.end());
+        return out;
+    };
+    auto str_bytes = [](std::string_view s) {
+        const auto sp = std::as_bytes(std::span{s.data(), s.size()});
+        return std::vector<B>(sp.begin(), sp.end());
+    };
+
+    // 6.1.7.1 & 6.1.7.2 & 6.1.7.3 & 6.1.7.4 via mutate_standard_nested:
+    const std::array defs{
+        ddm::FieldDefinition{1, "root", ddm::ValueType::record},
+        ddm::FieldDefinition{2, "lst", ddm::ValueType::list},
+        ddm::FieldDefinition{3, "mp", ddm::ValueType::map},
+        ddm::FieldDefinition{4, "st", ddm::ValueType::set},
+        ddm::FieldDefinition{5, "tup", ddm::ValueType::tuple},
+        ddm::FieldDefinition{6, "uni", ddm::ValueType::union_value},
+        ddm::FieldDefinition{7, "dyn", ddm::ValueType::dynamic},
+        ddm::FieldDefinition{8, "txt", ddm::ValueType::string},
+        ddm::FieldDefinition{9, "num", ddm::ValueType::unsigned_integer},
+        ddm::FieldDefinition{10, "extra", ddm::ValueType::string},
+        ddm::FieldDefinition{11, "op", ddm::ValueType::opaque},
+    };
+
+    const auto tup_val = make_typed_seq_1(std::array{
+        std::pair{ddm::ValueType::string, str_bytes("zero")},
+        std::pair{ddm::ValueType::unsigned_integer, std::vector<B>{B{1}}},
+    });
+    const auto nested_list = make_typed_seq_1(std::array{
+        std::pair{ddm::ValueType::tuple, tup_val},
+    });
+    const auto str_list = make_typed_seq_1(std::array{
+        std::pair{ddm::ValueType::string, str_bytes("b")},
+        std::pair{ddm::ValueType::string, str_bytes("c")},
+    });
+    const auto mp_val = make_typed_seq_1(
+        std::array{
+            std::pair{ddm::ValueType::unsigned_integer, std::vector<B>{B{1}}},
+            std::pair{ddm::ValueType::list, nested_list},
+            std::pair{ddm::ValueType::string, str_bytes("alpha")},
+            std::pair{ddm::ValueType::unsigned_integer, std::vector<B>{B{7}, B{0}}},
+        },
+        true);
+    const auto st_val = make_typed_seq_1(std::array{
+        std::pair{ddm::ValueType::unsigned_integer, std::vector<B>{B{5}}},
+        std::pair{ddm::ValueType::string, str_bytes("keep")},
+    });
+    const auto uni_val = make_union_1(ddm::ValueType::string, str_bytes("u0"));
+    const std::array<B, 1> num9_val{B{9}};
+    const auto dyn_val = make_dyn_1(ddm::ValueType::unsigned_integer, num9_val);
+    const auto root_rec = make_rec_1(std::array{
+        std::pair<std::uint8_t, std::vector<B>>{2, str_list},
+        std::pair<std::uint8_t, std::vector<B>>{3, mp_val},
+        std::pair<std::uint8_t, std::vector<B>>{4, st_val},
+        std::pair<std::uint8_t, std::vector<B>>{6, uni_val},
+        std::pair<std::uint8_t, std::vector<B>>{7, dyn_val},
+    });
+    const auto base_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        defs, std::array{ddm::FieldInput{1, root_rec}}, {1, 1, 1, 1, 1}));
+
+    // 1. Positive comprehensive multi-mutation batch across mixed paths & canonical guards:
+    const std::array root_name_path{ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "root"}};
+    const std::array lst_path{
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "root"},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "lst"},
+    };
+    const std::array mp_path{
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 1},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 3},
+    };
+    const auto b_bytes = str_bytes("b");
+    const auto a_bytes = str_bytes("a");
+    const auto d_bytes = str_bytes("d");
+    const auto B_bytes = str_bytes("B");
+    const auto c_bytes = str_bytes("c");
+    const auto one_u_padded = std::array{B{1}, B{0}};
+    const auto seven_u_min = std::array{B{7}};
+    const auto eight_u = std::array{B{8}};
+    const auto nine_u_padded = std::array{B{9}, B{0}};
+    const auto five_u_padded = std::array{B{5}, B{0}};
+    const auto bool_one = std::array{B{1}};
+    const auto fortytwo_u = std::array{B{42}};
+    const auto beta_k = str_bytes("beta");
+    const auto alpha_k = str_bytes("alpha");
+    const auto gamma_k = str_bytes("gamma");
+    const auto added_set = str_bytes("added");
+    const auto uni_rep = str_bytes("u1");
+    const auto dyn_rep = std::array{B{99}};
+    const auto extra_v = str_bytes("opt");
+    const auto tup_rep = str_bytes("updated");
+    const auto zero_s = str_bytes("zero");
+    const auto now_str = str_bytes("now_str");
+
+    const std::array deep_tuple_path{
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "root"},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "mp"},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::map_key, 0, {}, {ddm::ValueType::unsigned_integer, one_u_padded}},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::index, 0},
+    };
+    const std::array st_path{
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 1},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 4},
+    };
+    const std::array uni_inner_path{
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 1},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "uni"},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::union_branch, 0, {}, {}, ddm::ValueType::string},
+    };
+    const std::array dyn_inner_path{
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 1},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 7},
+        ddm::NestedPathSegment{ddm::PathSegmentKind::dynamic_inner, 0, {}, {}, ddm::ValueType::unsigned_integer},
+    };
+
+    const std::array batch_muts{
+        ddm::NestedMutation{
+            .path = lst_path,
+            .kind = ddm::NestedMutationKind::list_insert,
+            .index = 0,
+            .value = {ddm::ValueType::string, a_bytes},
+        },
+        ddm::NestedMutation{
+            .path = lst_path,
+            .kind = ddm::NestedMutationKind::list_append,
+            .value = {ddm::ValueType::string, d_bytes},
+        },
+        ddm::NestedMutation{
+            .path = lst_path,
+            .kind = ddm::NestedMutationKind::list_replace,
+            .index = 1,
+            .value = {ddm::ValueType::string, B_bytes},
+            .expected = ddm::TypedValueInput{ddm::ValueType::string, b_bytes},
+        },
+        ddm::NestedMutation{
+            .path = lst_path,
+            .kind = ddm::NestedMutationKind::list_move,
+            .index = 3,
+            .destination = 0,
+        },
+        ddm::NestedMutation{
+            .path = mp_path,
+            .kind = ddm::NestedMutationKind::map_insert,
+            .key = {ddm::ValueType::string, beta_k},
+            .value = {ddm::ValueType::unsigned_integer, eight_u},
+        },
+        ddm::NestedMutation{
+            .path = mp_path,
+            .kind = ddm::NestedMutationKind::map_replace,
+            .key = {ddm::ValueType::string, alpha_k},
+            .value = {ddm::ValueType::unsigned_integer, fortytwo_u},
+            .expected = ddm::TypedValueInput{ddm::ValueType::unsigned_integer, seven_u_min},
+        },
+        ddm::NestedMutation{
+            .path = mp_path,
+            .kind = ddm::NestedMutationKind::map_upsert,
+            .key = {ddm::ValueType::string, gamma_k},
+            .value = {ddm::ValueType::boolean, bool_one},
+        },
+        ddm::NestedMutation{
+            .path = mp_path,
+            .kind = ddm::NestedMutationKind::map_erase,
+            .key = {ddm::ValueType::string, beta_k},
+            .expected = ddm::TypedValueInput{ddm::ValueType::unsigned_integer, eight_u},
+        },
+        ddm::NestedMutation{
+            .path = st_path,
+            .kind = ddm::NestedMutationKind::set_insert,
+            .value = {ddm::ValueType::string, added_set},
+        },
+        ddm::NestedMutation{
+            .path = st_path,
+            .kind = ddm::NestedMutationKind::set_erase,
+            .value = {ddm::ValueType::unsigned_integer, five_u_padded},
+        },
+        ddm::NestedMutation{
+            .path = deep_tuple_path,
+            .kind = ddm::NestedMutationKind::tuple_replace,
+            .index = 0,
+            .value = {ddm::ValueType::string, tup_rep},
+            .expected = ddm::TypedValueInput{ddm::ValueType::string, zero_s},
+        },
+        ddm::NestedMutation{
+            .path = uni_inner_path,
+            .kind = ddm::NestedMutationKind::replace,
+            .value = {ddm::ValueType::string, uni_rep},
+        },
+        ddm::NestedMutation{
+            .path = dyn_inner_path,
+            .kind = ddm::NestedMutationKind::replace,
+            .value = {ddm::ValueType::unsigned_integer, dyn_rep},
+        },
+        ddm::NestedMutation{
+            .path = root_name_path,
+            .kind = ddm::NestedMutationKind::record_set,
+            .member_name = "extra",
+            .value = {ddm::ValueType::string, extra_v},
+        },
+    };
+    const auto batch_res = ddm::mutate_standard_nested(base_doc, batch_muts);
+    check(std::holds_alternative<std::vector<B>>(batch_res), "comprehensive mutate_standard_nested succeeds");
+    const auto batch_reader = std::get<DocumentReader>(
+        DocumentReader::open_memory(std::get<std::vector<B>>(batch_res)));
+    check(!batch_reader.validate_all(), "mutated nested document passes full validate_all");
+    const auto rfield = std::get<std::optional<ddm::FieldValue>>(batch_reader.field(1)).value();
+    const auto r_lst = std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_field(rfield, 2)).value();
+    check(std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_at(r_lst, 0))->bytes == d_bytes &&
+              std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_at(r_lst, 1))->bytes == a_bytes &&
+              std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_at(r_lst, 2))->bytes == B_bytes &&
+              std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_at(r_lst, 3))->bytes == c_bytes,
+          "nested list insert/append/replace/move preserves expected element order");
+    const auto r_mp = std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_field(rfield, 3)).value();
+    const auto find_map_val = [&](ddm::ValueType kt, std::span<const B> kb) -> std::optional<ddm::FieldValue> {
+        const auto want = std::get<std::vector<B>>(
+            batch_reader.canonical_bytes(ddm::FieldValue{kt, {kb.begin(), kb.end()}}));
+        for (std::uint64_t idx = 0;; ++idx) {
+            const auto kv = batch_reader.map_entry(r_mp, idx);
+            if (const auto* entry = std::get_if<std::optional<ddm::MapEntry>>(&kv)) {
+                if (!entry->has_value()) {
+                    return std::nullopt;
+                }
+                const auto cur = std::get<std::vector<B>>(batch_reader.canonical_bytes((*entry)->key));
+                if (cur == want) {
+                    return (*entry)->value;
+                }
+            } else {
+                return std::nullopt;
+            }
+        }
+    };
+    const auto alpha_entry = find_map_val(ddm::ValueType::string, alpha_k);
+    check(alpha_entry && std::ranges::equal(alpha_entry->bytes, fortytwo_u),
+          "map_replace updates value via canonical expected check");
+    check(!find_map_val(ddm::ValueType::string, beta_k).has_value(),
+          "map_erase removes inserted key");
+    const auto tup_holder = find_map_val(ddm::ValueType::unsigned_integer, one_u_padded);
+    const auto tup_elem = std::get<std::optional<ddm::FieldValue>>(
+        batch_reader.nested_at(
+            std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_at(*tup_holder, 0)).value(), 0));
+    check(tup_elem && tup_elem->bytes == tup_rep, "tuple_replace traverses map_key and list index");
+    const auto r_extra = std::get<std::optional<ddm::FieldValue>>(batch_reader.nested_field(rfield, 10)).value();
+    check(r_extra.bytes == extra_v, "record_set inserts new member by field name");
+
+    // 2. record_set on dynamic member + record_erase + list_clear + heterogeneous list conversion:
+    const std::array dyn_rec_set_mut{
+        ddm::NestedMutation{
+            .path = root_name_path,
+            .kind = ddm::NestedMutationKind::record_set,
+            .index = 7,
+            .value = {ddm::ValueType::string, now_str},
+            .expected = ddm::TypedValueInput{ddm::ValueType::unsigned_integer, nine_u_padded},
+        },
+        ddm::NestedMutation{
+            .path = root_name_path,
+            .kind = ddm::NestedMutationKind::record_erase,
+            .member_name = "uni",
+        },
+        ddm::NestedMutation{
+            .path = lst_path,
+            .kind = ddm::NestedMutationKind::list_clear,
+        },
+    };
+    const auto clear_res = ddm::mutate_standard_nested(base_doc, dyn_rec_set_mut);
+    check(std::holds_alternative<std::vector<B>>(clear_res), "record_set(dynamic)/record_erase/list_clear succeed");
+    const auto clear_reader = std::get<DocumentReader>(
+        DocumentReader::open_memory(std::get<std::vector<B>>(clear_res)));
+    const auto cr = std::get<std::optional<ddm::FieldValue>>(clear_reader.field(1)).value();
+    check(!std::get<std::optional<ddm::FieldValue>>(clear_reader.nested_field(cr, 6)).has_value() &&
+              std::get<std::optional<ddm::FieldValue>>(clear_reader.nested_field(cr, 7))->type == ddm::ValueType::string,
+          "record_erase removes member and record_set wraps dynamic field");
+
+    // 3. Negative nested checks (bounds, homogeneous guard vs explicit hetero, duplicate map/set keys, expected conflict, ambiguity):
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = lst_path, .kind = ddm::NestedMutationKind::list_insert, .index = 3, .value = {ddm::ValueType::string, a_bytes}}
+          })).code == DocumentErrorCode::invalid_structure, "list_insert OOB rejected");
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = lst_path, .kind = ddm::NestedMutationKind::list_append, .value = {ddm::ValueType::unsigned_integer, eight_u}}
+          })).code == DocumentErrorCode::invalid_structure, "nested list append rejects heterogeneous type by default");
+    check(std::holds_alternative<std::vector<B>>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = lst_path, .kind = ddm::NestedMutationKind::list_append, .value = {ddm::ValueType::unsigned_integer, eight_u}, .allow_heterogeneous_conversion = true}
+          })), "nested list append succeeds with allow_heterogeneous_conversion");
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = mp_path, .kind = ddm::NestedMutationKind::map_insert, .key = {ddm::ValueType::unsigned_integer, one_u_padded}, .value = {ddm::ValueType::unsigned_integer, eight_u}}
+          })).code == DocumentErrorCode::conflict, "map_insert detects canonical duplicate key");
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = st_path, .kind = ddm::NestedMutationKind::set_insert, .value = {ddm::ValueType::unsigned_integer, std::array{B{5}, B{0}}}}
+          })).code == DocumentErrorCode::conflict, "set_insert detects canonical duplicate integer");
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = mp_path, .kind = ddm::NestedMutationKind::map_replace, .key = {ddm::ValueType::string, alpha_k}, .value = {ddm::ValueType::unsigned_integer, eight_u}, .expected = ddm::TypedValueInput{ddm::ValueType::unsigned_integer, eight_u}}
+          })).code == DocumentErrorCode::conflict, "map_replace rejects mismatched expected value with conflict");
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = std::array{
+                  ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 1},
+                  ddm::NestedPathSegment{ddm::PathSegmentKind::field_id, 6},
+                  ddm::NestedPathSegment{ddm::PathSegmentKind::union_branch, 0, {}, {}, ddm::ValueType::boolean},
+              }, .kind = ddm::NestedMutationKind::replace, .value = {ddm::ValueType::string, uni_rep}}
+          })).code == DocumentErrorCode::conflict, "union_branch rejects unexpected branch type with conflict");
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, std::array{
+              ddm::NestedMutation{.path = lst_path, .kind = ddm::NestedMutationKind::list_append, .value = {ddm::ValueType::string, std::array{B{0xff}}}}
+          })).code == DocumentErrorCode::invalid_utf8, "reject malformed UTF-8 replacement payload");
+
+    // Ambiguous field name rejection:
+    const std::array dup_defs{
+        ddm::FieldDefinition{1, "dup", ddm::ValueType::record},
+        ddm::FieldDefinition{2, "dup", ddm::ValueType::string},
+    };
+    const auto dup_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        dup_defs, std::array{ddm::FieldInput{1, make_rec_1(std::array{std::pair<std::uint8_t, std::vector<B>>{2, str_bytes("x")}})}},
+        {1, 1, 1, 1, 1}));
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(dup_doc, std::array{
+              ddm::NestedMutation{.path = std::array{ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "dup"}}, .kind = ddm::NestedMutationKind::record_erase, .index = 2}
+          })).code == DocumentErrorCode::invalid_structure, "ambiguous duplicate field_name rejected");
+
+    // 4. Nested 1->2B width growth vs reject policy & opaque protection:
+    const std::vector<B> wide_str(280, B{'w'});
+    const auto grow_mut = std::array{ddm::NestedMutation{
+        .path = lst_path,
+        .kind = ddm::NestedMutationKind::list_append,
+        .value = {ddm::ValueType::string, wide_str},
+    }};
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(base_doc, grow_mut, ddm::WidthGrowthPolicy::reject)).code ==
+              DocumentErrorCode::invalid_width,
+          "nested 1->2B length growth fails under WidthGrowthPolicy::reject");
+    const auto grown = std::get<std::vector<B>>(
+        ddm::mutate_standard_nested(base_doc, grow_mut, ddm::WidthGrowthPolicy::reencode));
+    const auto grown_reader = std::get<DocumentReader>(DocumentReader::open_memory(grown));
+    check(!grown_reader.validate_all() && grown_reader.info().length_width == 2,
+          "nested 1->2B length growth succeeds under reencode and validates");
+
+    const auto op_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        defs, std::array{ddm::FieldInput{1, root_rec}, ddm::FieldInput{11, std::array{B{0xaa}, B{0xbb}}}},
+        {1, 1, 1, 1, 1}));
+    check(std::get<DocumentError>(ddm::mutate_standard_nested(op_doc, grow_mut, ddm::WidthGrowthPolicy::reencode)).code ==
+              DocumentErrorCode::unsupported_feature,
+          "reject nested widening when document contains opaque payload");
+
+    // 5. mutate_standard_list across variable, fixed, adaptive, offsets, heterogeneous, and 1.0 + registry:
+    const std::vector<ddm::RecordValueInput> var_items{
+        {ddm::ValueType::string, std::as_bytes(std::span{"one", 3})},
+        {ddm::ValueType::string, std::as_bytes(std::span{"two", 3})},
+    };
+    const auto var_doc = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::string, var_items, {1, 1, 1, 1, 1}));
+    const auto var_mut = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        var_doc, std::array{
+            ddm::ListMutation{.kind = ddm::ListMutationKind::insert, .index = 0, .value = {ddm::ValueType::string, std::as_bytes(std::span{"zero", 4})}},
+            ddm::ListMutation{.kind = ddm::ListMutationKind::move, .index = 2, .destination = 0},
+        }));
+    const auto var_vals = std::get<std::vector<ddm::FieldValue>>(
+        std::get<DocumentReader>(DocumentReader::open_memory(var_mut)).list_values());
+    check(var_vals.size() == 3 && var_vals[0].bytes == str_bytes("two") &&
+              var_vals[1].bytes == str_bytes("zero") && var_vals[2].bytes == str_bytes("one"),
+          "mutate_standard_list variable insert and move preserve exact elements");
+
+    // Homogeneous guard vs allow_heterogeneous_conversion -> mode 0:
+    check(std::get<DocumentError>(ddm::mutate_standard_list(var_doc, std::array{
+              ddm::ListMutation{.kind = ddm::ListMutationKind::append, .value = {ddm::ValueType::unsigned_integer, eight_u}}
+          })).code == DocumentErrorCode::invalid_structure,
+          "mutate_standard_list rejects incompatible element type without heterogeneous conversion");
+    const auto hetero_doc = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        var_doc, std::array{ddm::ListMutation{
+                     .kind = ddm::ListMutationKind::append,
+                     .value = {ddm::ValueType::unsigned_integer, eight_u},
+                     .allow_heterogeneous_conversion = true,
+                 }}));
+    const auto hetero_r = std::get<DocumentReader>(DocumentReader::open_memory(hetero_doc));
+    check(!hetero_r.validate_all() &&
+              hetero_doc[static_cast<std::size_t>(hetero_r.info().header_bytes)] == B{0} &&
+              std::get<std::vector<ddm::FieldValue>>(hetero_r.list_values()).size() == 3,
+          "allow_heterogeneous_conversion converts standalone list to mode 0");
+
+    // Fixed stride check & adaptive run regrouping:
+    const auto fixed_doc = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::fixed, ddm::ValueType::string, var_items, {1, 1, 1, 1, 1}));
+    check(std::get<DocumentError>(ddm::mutate_standard_list(fixed_doc, std::array{
+              ddm::ListMutation{.kind = ddm::ListMutationKind::append, .value = {ddm::ValueType::string, str_bytes("four")}}
+          })).code == DocumentErrorCode::invalid_width,
+          "fixed list rejects mismatched stride");
+
+    const std::vector<ddm::RecordValueInput> adapt_items{
+        {ddm::ValueType::string, std::as_bytes(std::span{"aa", 2})},
+        {ddm::ValueType::string, std::as_bytes(std::span{"b", 1})},
+    };
+    const auto adapt_doc = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::adaptive, ddm::ValueType::string, adapt_items, {1, 1, 1, 1, 1}));
+    const auto adapt_mut = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        adapt_doc, std::array{
+            ddm::ListMutation{.kind = ddm::ListMutationKind::insert, .index = 1, .value = {ddm::ValueType::string, std::as_bytes(std::span{"cc", 2})}},
+        }));
+    const auto adapt_r = std::get<DocumentReader>(DocumentReader::open_memory(adapt_mut));
+    check(!adapt_r.validate_all() &&
+              adapt_mut[static_cast<std::size_t>(adapt_r.info().header_bytes)] == B{3} &&
+              std::get<std::vector<ddm::FieldValue>>(adapt_r.list_values()).size() == 3,
+          "adaptive list preserves mode 3 across inserts");
+
+    // Offsets mode (nullability + offset_width 1->2 growth):
+    const std::vector<ddm::RecordValueInput> off_items{
+        {ddm::ValueType::string, std::as_bytes(std::span{"hi", 2})},
+        {ddm::ValueType::null, {}},
+    };
+    const auto off_doc = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::offsets, ddm::ValueType::string, off_items, {1, 1, 1, 1, 1}));
+    const std::vector<B> big_s(280, B{'z'});
+    check(std::get<DocumentError>(ddm::mutate_standard_list(
+              off_doc, std::array{ddm::ListMutation{.kind = ddm::ListMutationKind::append, .value = {ddm::ValueType::string, big_s}}},
+              ddm::WidthGrowthPolicy::reject)).code == DocumentErrorCode::invalid_width,
+          "offsets list offset growth rejected under WidthGrowthPolicy::reject");
+    const auto off_grown = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        off_doc, std::array{
+            ddm::ListMutation{.kind = ddm::ListMutationKind::append, .value = {ddm::ValueType::string, big_s}},
+            ddm::ListMutation{.kind = ddm::ListMutationKind::insert, .index = 1, .value = {ddm::ValueType::null, {}}},
+        },
+        ddm::WidthGrowthPolicy::reencode));
+    const auto off_r = std::get<DocumentReader>(DocumentReader::open_memory(off_grown));
+    const auto off_vals = std::get<std::vector<ddm::FieldValue>>(off_r.list_values());
+    check(!off_r.validate_all() &&
+              off_grown[static_cast<std::size_t>(off_r.info().header_bytes)] == B{4} &&
+              off_r.info().offset_width == 2 &&
+              off_vals.size() == 4 && off_vals[1].type == ddm::ValueType::null && off_vals[3].bytes.size() == 280,
+          "offsets list preserves nullability and widens offset_width to 2");
+
+    // Empty offsets list preserves element_type after clear and accepts matching append:
+    const auto cleared_off = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        off_doc, std::array{ddm::ListMutation{.kind = ddm::ListMutationKind::clear}}));
+    check(std::holds_alternative<std::vector<B>>(ddm::mutate_standard_list(
+        cleared_off, std::array{ddm::ListMutation{.kind = ddm::ListMutationKind::append, .value = {ddm::ValueType::string, std::as_bytes(std::span{"back", 4})}}})),
+          "cleared empty offsets list preserves declared element type");
+
+    // Registered sequence preserves list_registry_feature when widening 1->2B (count >= 256):
+    const std::array reg_defs{ddm::FieldDefinition{1, "msg", ddm::ValueType::string}};
+    const auto reg_rec = make_rec_1(std::array{std::pair<std::uint8_t, std::vector<B>>{1, str_bytes("init")}});
+    const auto reg_doc = std::get<std::vector<B>>(ddm::encode_registered_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::record,
+        std::array{ddm::RecordValueInput{ddm::ValueType::record, reg_rec}}, reg_defs, {1, 1, 1, 1, 1}));
+    std::vector<ddm::ListMutation> reg_appends(255, ddm::ListMutation{
+        .kind = ddm::ListMutationKind::append,
+        .value = {ddm::ValueType::record, reg_rec},
+    });
+    check(std::get<DocumentError>(ddm::mutate_standard_list(reg_doc, reg_appends, ddm::WidthGrowthPolicy::reject)).code ==
+              DocumentErrorCode::invalid_width,
+          "registered list count 256 rejected under WidthGrowthPolicy::reject");
+    const auto reg_widened = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        reg_doc, reg_appends, ddm::WidthGrowthPolicy::reencode));
+    const auto reg_r = std::get<DocumentReader>(DocumentReader::open_memory(reg_widened));
+    check(!reg_r.validate_all() && reg_r.info().length_width == 2 && reg_r.field_registry().size() == 1 &&
+              std::get<std::vector<ddm::FieldValue>>(reg_r.list_values()).size() == 256,
+          "mutate_standard_list widens registered sequence preserving list_registry_feature");
+
+    // mutate_standard_list replace/erase/expected guards & 1.0 version preservation:
+    constexpr std::array item_one_pad{B{1}, B{0}};
+    constexpr std::array item_two{B{2}};
+    const std::vector<ddm::RecordValueInput> v11_items{
+        {ddm::ValueType::unsigned_integer, item_one_pad},
+        {ddm::ValueType::unsigned_integer, item_two},
+    };
+    const auto v11_var = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::variable, ddm::ValueType::unsigned_integer,
+        v11_items, {1, 1, 1, 1, 1}));
+    const auto one_u_min = std::array{B{1}};
+    check(std::get<DocumentError>(ddm::mutate_standard_list(v11_var, std::array{
+              ddm::ListMutation{
+                  .kind = ddm::ListMutationKind::replace,
+                  .index = 0,
+                  .value = {ddm::ValueType::unsigned_integer, eight_u},
+                  .expected = ddm::RecordValueInput{ddm::ValueType::unsigned_integer, eight_u},
+              }})).code == DocumentErrorCode::conflict,
+          "mutate_standard_list replace rejects wrong expected value with conflict");
+    const auto rep_erased = std::get<std::vector<B>>(ddm::mutate_standard_list(v11_var, std::array{
+        ddm::ListMutation{
+            .kind = ddm::ListMutationKind::replace,
+            .index = 0,
+            .value = {ddm::ValueType::unsigned_integer, eight_u},
+            .expected = ddm::RecordValueInput{ddm::ValueType::unsigned_integer, one_u_min},
+        },
+        ddm::ListMutation{
+            .kind = ddm::ListMutationKind::erase,
+            .index = 1,
+        },
+    }));
+    const auto rep_vals = std::get<std::vector<ddm::FieldValue>>(
+        std::get<DocumentReader>(DocumentReader::open_memory(rep_erased)).list_values());
+    check(rep_vals.size() == 1 && std::ranges::equal(rep_vals[0].bytes, eight_u),
+          "mutate_standard_list replace (canonical expected) and erase succeed");
+
+    // 1.0 StandardDDM list retains format version 1.0 after mutation:
+    auto v10_raw = v11_var;
+    v10_raw[5] = B{0};  // minor = 0 (1.0)
+    const auto v10_mut = std::get<std::vector<B>>(ddm::mutate_standard_list(
+        v10_raw, std::array{ddm::ListMutation{.kind = ddm::ListMutationKind::append, .value = {ddm::ValueType::unsigned_integer, eight_u}}}));
+    const auto v10_r = std::get<DocumentReader>(DocumentReader::open_memory(v10_mut));
+    check(!v10_r.validate_all() && v10_r.version().minor == 0 &&
+              std::get<std::vector<ddm::FieldValue>>(v10_r.list_values()).size() == 3,
+          "mutate_standard_list preserves 1.0 format version");
+}
+
 void test_automatic_width_growth(const std::filesystem::path& path) {
     // 6.1.6.1: Automatic 255->256 and 65535->65536 LEN growth via mutate_standard_fields.
     const std::array defs{
@@ -2677,6 +3197,7 @@ int main(int argc, char** argv) {
     test_persistent_delta(path);
     test_operation_context_and_diagnostics(path);
     test_lazy_composite_and_streaming_canonical();
+    test_standard_nested_and_list_mutations();
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

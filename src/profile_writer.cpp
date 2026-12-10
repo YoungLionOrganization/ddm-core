@@ -10,6 +10,7 @@
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
 #include "header.hpp"
+#include "reencode.hpp"
 #include "width_plan.hpp"
 
 #include <algorithm>
@@ -730,7 +731,9 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
     std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
     MetadataWidths widths, std::size_t max_output_bytes,
     std::span<const FeatureEnvelope> features = {},
-    std::shared_ptr<OperationContext> context = {}) {
+    std::shared_ptr<OperationContext> context = {},
+    FormatVersion version = {1, 1},
+    ReadLimits verification = {}) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         ProfileOutput output(max_output_bytes, std::move(context));
         const bool heterogeneous = layout == SequenceLayout::heterogeneous;
@@ -746,7 +749,7 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
         const auto null = [&](const RecordValueInput& value) {
             return offsets && element_type != ValueType::null && value.type == ValueType::null;
         };
-        output.bootstrap(profile, RootKind::list, widths);
+        output.bootstrap(profile, RootKind::list, widths, version);
         if (!registry.empty()) {
             output.number(2, detail::list_registry_feature);
             output.number(1, 1);
@@ -909,7 +912,7 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                 break;
             }
         }
-        return output.finish();
+        return output.finish(std::move(verification));
     });
 }
 
@@ -1025,6 +1028,508 @@ DocumentResult<std::vector<std::byte>> repack_sequence(
                                     info.ref_width, info.offset_width};
         return encode_sequence(target, layout, type, values, widths, max_output_bytes,
                                source.features(), std::move(context));
+    });
+}
+
+DocumentResult<std::vector<std::byte>> mutate_standard_list(
+    std::span<const std::byte> source,
+    std::span<const ListMutation> mutations,
+    WidthGrowthPolicy policy,
+    std::size_t max_output_bytes,
+    ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        using Code = DocumentErrorCode;
+        detail::context_checkpoint(limits.context);
+        if (mutations.size() > limits.max_fields) {
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        const auto opened = DocumentReader::open_memory(source, limits);
+        if (const auto* err = std::get_if<DocumentError>(&opened)) {
+            return *err;
+        }
+        const auto& reader = std::get<DocumentReader>(opened);
+        if (reader.profile() != Profile::standard || reader.root_kind() != RootKind::list) {
+            return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+        }
+        if (const auto err = reader.validate_all()) {
+            return *err;
+        }
+        const auto info = reader.info();
+        if (info.header_bytes >= source.size()) {
+            return DocumentError{Code::truncated_input, info.header_bytes, std::nullopt};
+        }
+        const auto raw_mode = std::to_integer<unsigned>(source[static_cast<std::size_t>(info.header_bytes)]);
+        SequenceLayout target_layout{};
+        switch (raw_mode) {
+            case 0: target_layout = SequenceLayout::heterogeneous; break;
+            case 1: target_layout = SequenceLayout::variable; break;
+            case 2: target_layout = SequenceLayout::fixed; break;
+            case 3: target_layout = SequenceLayout::adaptive; break;
+            case 4: target_layout = SequenceLayout::offsets; break;
+            default: return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+        }
+
+        ValueType declared_type = ValueType::null;
+        if (target_layout != SequenceLayout::heterogeneous) {
+            BinaryReader hdr_cursor(source.subspan(static_cast<std::size_t>(info.header_bytes + 1)));
+            std::uint64_t ignored_count = 0;
+            std::uint64_t raw_elem_type = 0;
+            if (hdr_cursor.read_uint_le(info.length_width, ignored_count) != BinaryError::none ||
+                hdr_cursor.read_uint_le(info.type_width, raw_elem_type) != BinaryError::none) {
+                return DocumentError{Code::truncated_input, info.header_bytes, std::nullopt};
+            }
+            if (raw_elem_type > std::numeric_limits<std::uint16_t>::max()) {
+                return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+            }
+            declared_type = static_cast<ValueType>(raw_elem_type);
+        }
+
+        const auto loaded = reader.list_values(max_output_bytes);
+        if (const auto* err = std::get_if<DocumentError>(&loaded)) {
+            return *err;
+        }
+        const auto& stored = std::get<std::vector<FieldValue>>(loaded);
+
+        OperationContext::AllocationLease list_lease;
+        if (limits.context) {
+            if (stored.size() > std::numeric_limits<std::size_t>::max() / sizeof(RecordValueInput)) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(
+                limits.context, stored.size() * sizeof(RecordValueInput));
+            detail::require_status(status);
+            list_lease = std::move(acquired);
+        }
+
+        std::vector<RecordValueInput> items;
+        items.reserve(stored.size());
+        for (const auto& entry : stored) {
+            items.push_back(RecordValueInput{entry.type, entry.bytes});
+        }
+
+        const bool minor_0 = reader.version().minor == 0;
+        const auto check_type_admitted = [&](ValueType type) -> std::optional<DocumentError> {
+            const auto raw = static_cast<std::uint64_t>(type);
+            if (raw > 0xff) {
+                const auto* custom = reader.type_definition(raw);
+                if (!custom || minor_0 ||
+                    custom->base == ValueType::record || custom->base == ValueType::list ||
+                    custom->base == ValueType::tuple || custom->base == ValueType::set ||
+                    custom->base == ValueType::map || custom->base == ValueType::union_value) {
+                    return DocumentError{Code::unsupported_feature, 0, std::nullopt};
+                }
+                return std::nullopt;
+            }
+            switch (type) {
+                case ValueType::null:
+                case ValueType::boolean:
+                case ValueType::integer:
+                case ValueType::unsigned_integer:
+                case ValueType::string:
+                case ValueType::bytes:
+                case ValueType::reference:
+                    return std::nullopt;
+                case ValueType::floating:
+                case ValueType::decimal:
+                case ValueType::timestamp:
+                case ValueType::duration:
+                case ValueType::record:
+                case ValueType::list:
+                case ValueType::tuple:
+                case ValueType::set:
+                case ValueType::map:
+                case ValueType::union_value:
+                case ValueType::opaque:
+                case ValueType::dynamic:
+                    if (minor_0) {
+                        return DocumentError{Code::unsupported_feature, 0, std::nullopt};
+                    }
+                    return std::nullopt;
+            }
+            return DocumentError{Code::unsupported_feature, 0, std::nullopt};
+        };
+
+        const auto validate_item = [&](const RecordValueInput& item) -> std::optional<DocumentError> {
+            if (item.bytes.size() > limits.max_value_bytes) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            if (const auto err = check_type_admitted(item.type)) {
+                return err;
+            }
+            return reader.visit_composite_iterative(
+                BorrowedFieldValue{item.type, item.bytes},
+                [](const CompositeNodeView&) { return true; });
+        };
+
+        const auto check_expected_item = [&](std::size_t idx,
+                                             const std::optional<RecordValueInput>& expected)
+            -> std::optional<DocumentError> {
+            if (!expected) {
+                return std::nullopt;
+            }
+            const auto& current_item = items[idx];
+            const auto exp_can = reader.canonical_bytes(
+                FieldValue{expected->type, {expected->bytes.begin(), expected->bytes.end()}});
+            if (const auto* err = std::get_if<DocumentError>(&exp_can)) {
+                return *err;
+            }
+            const auto cur_can = reader.canonical_bytes(
+                FieldValue{current_item.type, {current_item.bytes.begin(), current_item.bytes.end()}});
+            if (const auto* err = std::get_if<DocumentError>(&cur_can)) {
+                return *err;
+            }
+            if (std::get<std::vector<std::byte>>(cur_can) !=
+                std::get<std::vector<std::byte>>(exp_can)) {
+                return DocumentError{Code::conflict, 0, std::nullopt};
+            }
+            return std::nullopt;
+        };
+
+        const auto check_homogeneous = [&](const RecordValueInput& item,
+                                           bool allow_conversion) -> std::optional<DocumentError> {
+            if (target_layout == SequenceLayout::heterogeneous) {
+                return std::nullopt;
+            }
+            if (item.type == declared_type) {
+                return std::nullopt;
+            }
+            if (target_layout == SequenceLayout::offsets && declared_type != ValueType::null &&
+                item.type == ValueType::null) {
+                if (!item.bytes.empty()) {
+                    return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                }
+                return std::nullopt;
+            }
+            if (allow_conversion) {
+                target_layout = SequenceLayout::heterogeneous;
+                return std::nullopt;
+            }
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        };
+
+        for (const auto& mut : mutations) {
+            detail::context_checkpoint(limits.context);
+            if (limits.context) {
+                detail::require_status(limits.context->charge_work(1));
+            }
+            switch (mut.kind) {
+                case ListMutationKind::append: {
+                    if (mut.expected) {
+                        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                    }
+                    if (items.size() >= limits.max_fields) {
+                        return DocumentError{Code::resource_limit, 0, std::nullopt};
+                    }
+                    if (const auto err = validate_item(mut.value)) {
+                        return *err;
+                    }
+                    if (const auto err = check_homogeneous(mut.value, mut.allow_heterogeneous_conversion)) {
+                        return *err;
+                    }
+                    if (limits.context) {
+                        detail::require_status(list_lease.add(sizeof(RecordValueInput)));
+                    }
+                    items.push_back(mut.value);
+                    break;
+                }
+                case ListMutationKind::insert: {
+                    if (mut.expected || mut.index > items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                    }
+                    if (items.size() >= limits.max_fields) {
+                        return DocumentError{Code::resource_limit, 0, std::nullopt};
+                    }
+                    if (const auto err = validate_item(mut.value)) {
+                        return *err;
+                    }
+                    if (const auto err = check_homogeneous(mut.value, mut.allow_heterogeneous_conversion)) {
+                        return *err;
+                    }
+                    if (limits.context) {
+                        detail::require_status(list_lease.add(sizeof(RecordValueInput)));
+                    }
+                    items.insert(items.begin() + static_cast<std::ptrdiff_t>(mut.index), mut.value);
+                    break;
+                }
+                case ListMutationKind::replace: {
+                    if (mut.index >= items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                    }
+                    const auto idx = static_cast<std::size_t>(mut.index);
+                    if (const auto err = check_expected_item(idx, mut.expected)) {
+                        return *err;
+                    }
+                    if (const auto err = validate_item(mut.value)) {
+                        return *err;
+                    }
+                    if (const auto err = check_homogeneous(mut.value, mut.allow_heterogeneous_conversion)) {
+                        return *err;
+                    }
+                    items[idx] = mut.value;
+                    break;
+                }
+                case ListMutationKind::erase: {
+                    if (mut.index >= items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                    }
+                    const auto idx = static_cast<std::size_t>(mut.index);
+                    if (const auto err = check_expected_item(idx, mut.expected)) {
+                        return *err;
+                    }
+                    items.erase(items.begin() + static_cast<std::ptrdiff_t>(idx));
+                    break;
+                }
+                case ListMutationKind::move: {
+                    if (mut.index >= items.size() || mut.destination >= items.size()) {
+                        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                    }
+                    const auto src_idx = static_cast<std::size_t>(mut.index);
+                    const auto dst_idx = static_cast<std::size_t>(mut.destination);
+                    if (const auto err = check_expected_item(src_idx, mut.expected)) {
+                        return *err;
+                    }
+                    if (src_idx != dst_idx) {
+                        const auto moving = items[src_idx];
+                        items.erase(items.begin() + static_cast<std::ptrdiff_t>(src_idx));
+                        items.insert(items.begin() + static_cast<std::ptrdiff_t>(dst_idx), moving);
+                    }
+                    break;
+                }
+                case ListMutationKind::clear: {
+                    if (mut.expected) {
+                        return DocumentError{Code::invalid_structure, 0, std::nullopt};
+                    }
+                    items.clear();
+                    break;
+                }
+            }
+        }
+
+        std::vector<FieldDefinition> out_registry;
+        const auto& stored_registry = reader.field_registry();
+        out_registry.reserve(stored_registry.size());
+        for (const auto& def : stored_registry) {
+            out_registry.push_back(FieldDefinition{
+                def.id, def.name, static_cast<ValueType>(def.type_id)});
+        }
+
+        bool has_opaque_feature = false;
+        std::vector<FeatureEnvelope> extra_features;
+        std::uint64_t extra_features_bytes = 0;
+        for (const auto& feature : reader.features()) {
+            if (feature.required && feature.id == detail::list_registry_feature) {
+                continue;
+            }
+            if (!feature.required || feature.id != detail::type_registry_feature) {
+                has_opaque_feature = true;
+            }
+            if (!detail::checked_add_u64(extra_features_bytes, detail::feature_envelope_header_size, max_output_bytes) ||
+                !detail::checked_add_u64(extra_features_bytes, feature.payload.size(), max_output_bytes)) {
+                return DocumentError{Code::resource_limit, info.header_bytes, std::nullopt};
+            }
+            extra_features.push_back(feature);
+        }
+
+        const MetadataWidths current{info.id_width, info.type_width, info.length_width,
+                                     info.ref_width, info.offset_width};
+        MetadataWidths candidate = current;
+        bool converged = false;
+        bool saw_opaque = false;
+        std::vector<std::uint64_t> item_sizes(items.size(), 0);
+
+        for (std::size_t iter = 0; iter < 16; ++iter) {
+            detail::context_checkpoint(limits.context);
+            if (limits.context) {
+                detail::require_status(limits.context->charge_work(1));
+            }
+            MetadataMaxima maxima{};
+            maxima.max_count = items.size();
+            if (reader.type_registry()) {
+                maxima.max_type = 256;
+            }
+            if (target_layout != SequenceLayout::heterogeneous) {
+                maxima.max_type = std::max(maxima.max_type, static_cast<std::uint64_t>(declared_type));
+            }
+
+            std::uint64_t header_bytes = detail::bootstrap_size;
+            if (!detail::checked_add_u64(header_bytes, candidate.length, max_output_bytes)) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+            if (!out_registry.empty()) {
+                maxima.max_count = std::max<std::uint64_t>(maxima.max_count, out_registry.size());
+                const std::uint64_t list_reg_fixed =
+                    static_cast<std::uint64_t>(detail::feature_envelope_header_size) + 1u + candidate.length;
+                if (!detail::checked_add_u64(header_bytes, list_reg_fixed, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 14, std::nullopt};
+                }
+                for (const auto& def : out_registry) {
+                    maxima.max_id = std::max(maxima.max_id, def.id);
+                    maxima.max_type = std::max(maxima.max_type, static_cast<std::uint64_t>(def.type));
+                    maxima.max_length = std::max<std::uint64_t>(maxima.max_length, def.name.size());
+                    const auto entry_fixed = static_cast<std::uint64_t>(candidate.id) + candidate.type + candidate.length;
+                    if (!detail::checked_add_u64(header_bytes, entry_fixed, max_output_bytes) ||
+                        !detail::checked_add_u64(header_bytes, def.name.size(), max_output_bytes)) {
+                        return DocumentError{Code::resource_limit, 14, std::nullopt};
+                    }
+                }
+            }
+            if (!detail::checked_add_u64(header_bytes, extra_features_bytes, max_output_bytes) ||
+                header_bytes > detail::max_header_bytes_v1) {
+                return DocumentError{Code::resource_limit, 14, std::nullopt};
+            }
+
+            std::uint64_t total_bytes = header_bytes;
+            const std::uint64_t list_prefix = 1u + candidate.length +
+                (target_layout == SequenceLayout::heterogeneous ? 0u : candidate.type);
+            if (!detail::checked_add_u64(total_bytes, list_prefix, max_output_bytes)) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
+
+            saw_opaque = false;
+            std::uint64_t total_payload_bytes = 0;
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                maxima.max_type = std::max(maxima.max_type, static_cast<std::uint64_t>(items[i].type));
+                const auto measured = detail::measure_reencoded_value(
+                    reader, info, static_cast<std::uint64_t>(items[i].type), items[i].bytes,
+                    candidate, limits.max_value_depth, 0,
+                    static_cast<std::uint64_t>(max_output_bytes) - total_bytes,
+                    maxima, saw_opaque, {}, {}, nullptr, limits.context);
+                if (const auto* err = std::get_if<DocumentError>(&measured)) {
+                    return *err;
+                }
+                item_sizes[i] = std::get<std::uint64_t>(measured);
+                maxima.max_length = std::max(maxima.max_length, item_sizes[i]);
+                if (!detail::checked_add_u64(total_payload_bytes, item_sizes[i], max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+            }
+
+            if (target_layout == SequenceLayout::fixed) {
+                const auto stride = items.empty() ? std::uint64_t{1} : item_sizes.front();
+                if (stride == 0) {
+                    return DocumentError{Code::invalid_width, 0, std::nullopt};
+                }
+                for (const auto sz : item_sizes) {
+                    if (sz != stride) {
+                        return DocumentError{Code::invalid_width, 0, std::nullopt};
+                    }
+                }
+                maxima.max_length = std::max(maxima.max_length, stride);
+                if (!detail::checked_add_u64(total_bytes, candidate.length, max_output_bytes) ||
+                    !detail::checked_add_u64(total_bytes, total_payload_bytes, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+            } else if (target_layout == SequenceLayout::adaptive) {
+                std::uint64_t blocks = 0;
+                for (std::size_t first = 0; first < items.size();) {
+                    const auto sz = item_sizes[first];
+                    if (sz == 0) {
+                        return DocumentError{Code::invalid_width, 0, std::nullopt};
+                    }
+                    auto end = first + 1;
+                    while (end < items.size() && item_sizes[end] == sz) {
+                        ++end;
+                    }
+                    const auto run_len = static_cast<std::uint64_t>(end - first);
+                    maxima.max_length = std::max(maxima.max_length, run_len);
+                    ++blocks;
+                    if (!detail::checked_add_u64(total_bytes, static_cast<std::uint64_t>(candidate.length) * 2u, max_output_bytes)) {
+                        return DocumentError{Code::resource_limit, 0, std::nullopt};
+                    }
+                    first = end;
+                }
+                maxima.max_count = std::max(maxima.max_count, blocks);
+                if (!detail::checked_add_u64(total_bytes, candidate.length, max_output_bytes) ||
+                    !detail::checked_add_u64(total_bytes, total_payload_bytes, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+            } else if (target_layout == SequenceLayout::offsets) {
+                const bool nullable = std::ranges::any_of(items, [&](const RecordValueInput& v) {
+                    return declared_type != ValueType::null && v.type == ValueType::null;
+                });
+                const std::uint64_t bitmap_bytes = nullable ? (items.size() + 7u) / 8u : 0u;
+                std::uint64_t offset_table = 0;
+                if (checked_mul<std::uint64_t>(items.size() + 1u, candidate.offset, offset_table) != BinaryError::none ||
+                    !detail::checked_add_u64(total_bytes, 1u + bitmap_bytes, max_output_bytes) ||
+                    !detail::checked_add_u64(total_bytes, offset_table, max_output_bytes) ||
+                    !detail::checked_add_u64(total_bytes, total_payload_bytes, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+                maxima.max_offset = std::max(maxima.max_offset, total_payload_bytes);
+            } else {
+                const std::uint64_t per_item = target_layout == SequenceLayout::heterogeneous
+                                                   ? static_cast<std::uint64_t>(candidate.type) + candidate.length
+                                                   : static_cast<std::uint64_t>(candidate.length);
+                std::uint64_t item_headers = 0;
+                if (checked_mul<std::uint64_t>(items.size(), per_item, item_headers) != BinaryError::none ||
+                    !detail::checked_add_u64(total_bytes, item_headers, max_output_bytes) ||
+                    !detail::checked_add_u64(total_bytes, total_payload_bytes, max_output_bytes)) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+            }
+
+            const auto needed = detail::minimal_widths(maxima);
+            const auto next = detail::max_widths(current, needed);
+            if (detail::widths_equal(next, candidate)) {
+                converged = true;
+                break;
+            }
+            candidate = next;
+        }
+        if (!converged) {
+            return DocumentError{Code::invalid_width, 8, std::nullopt};
+        }
+
+        const bool widened = !detail::widths_equal(candidate, current);
+        if (widened) {
+            if (has_opaque_feature || saw_opaque) {
+                return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+            }
+            if (policy == WidthGrowthPolicy::reject) {
+                return DocumentError{Code::invalid_width, 8, std::nullopt};
+            }
+        }
+
+        std::vector<std::vector<std::byte>> reencoded_items;
+        OperationContext::AllocationLease reencode_lease;
+        if (widened && !items.empty()) {
+            if (limits.context) {
+                auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+                detail::require_status(status);
+                reencode_lease = std::move(acquired);
+            }
+            reencoded_items.reserve(items.size());
+            std::size_t remaining = max_output_bytes;
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                detail::context_checkpoint(limits.context);
+                if (target_layout == SequenceLayout::offsets && declared_type != ValueType::null &&
+                    items[i].type == ValueType::null) {
+                    reencoded_items.emplace_back();
+                    continue;
+                }
+                detail::ValueReencoder engine(
+                    reader, candidate, std::min(remaining, limits.max_value_bytes),
+                    limits.max_value_depth, limits.context);
+                auto res = engine.encode_raw(static_cast<std::uint64_t>(items[i].type), items[i].bytes);
+                if (const auto* err = std::get_if<DocumentError>(&res)) {
+                    return *err;
+                }
+                const auto& saved = reencoded_items.emplace_back(
+                    std::get<std::vector<std::byte>>(std::move(res)));
+                if (saved.size() > remaining) {
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                }
+                if (limits.context) {
+                    detail::require_status(reencode_lease.add(saved.size()));
+                }
+                remaining -= saved.size();
+                items[i].bytes = saved;
+            }
+        }
+
+        return encode_sequence_body(
+            Profile::standard, target_layout, declared_type, items, out_registry,
+            candidate, max_output_bytes, extra_features, limits.context, reader.version(), limits);
     });
 }
 

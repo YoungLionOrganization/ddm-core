@@ -209,6 +209,11 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 - Tests: `Sha256Hasher` tests in [tests/transform.cpp](../tests/transform.cpp) and `test_lazy_composite_and_streaming_canonical` in [tests/document.cpp](../tests/document.cpp) covering zero-copy borrowed child/field/map views, iterative pre-order traversal (`max_value_depth`, `max_nodes`, early stop, cancellation), byte-for-byte canonical parity across scalars and >8-entry unsorted `RECORD`/`SET`/`MAP` trees, duplicate rejection before streaming output, `canonical_sha256` parity, and `< 4096`-byte peak/cumulative allocation caps with zero net materialization on a 32 KiB+ nested tree.
 - Observed verification: CMake GCC OFF (`-O2 -Werror`) 12/12 passed (0.99s); CMake GCC ON (`-DDDM_WITH_OPENSSL=ON -DDDM_WITH_DEFLATE=ON`) 12/12 passed (1.49s); CMake Clang OFF (`-Werror`) 12/12 passed (1.46s); CMake GCC ASan/UBSan ON 12/12 passed (6.55s).
 
+### 6.1.7, 6.1.7.1–6.1.7.4 — StandardDDM nested composite and standalone list mutations
+- Implementation: [writer.hpp](../include/ddm/writer.hpp) (`TypedValueInput`, `NestedPathSegment`, `NestedMutation`, `mutate_standard_nested`, `ListMutation`, `mutate_standard_list`), [writer.cpp](../src/writer.cpp), and [profile_writer.cpp](../src/profile_writer.cpp).
+- Tests: `test_standard_nested_and_list_mutations` in [tests/document.cpp](../tests/document.cpp) covering `RECORD`/`LIST`/`TUPLE`/`MAP`/`SET`/`UNION`/`DYNAMIC` mutations, canonical `expected` and key/element uniqueness checks, unambiguous `field_name` vs duplicate-name rejection, `mutate_standard_list` across modes `0..4` (`offsets` nullability/offsets, `adaptive` block regrouping, `fixed` stride guard, `variable`, `heterogeneous` conversion, 1.0 version and `list_registry_feature` preservation), opaque protection, and 1->2B width growth under `WidthGrowthPolicy::reject` vs `reencode`.
+- Observed verification: CMake GCC OFF 12/12 passed; CMake GCC ON (`-DDDM_WITH_OPENSSL=ON -DDDM_WITH_DEFLATE=ON`) 12/12 passed (1.42s); CMake Clang OFF 12/12 passed (1.44s); CMake GCC ASan/UBSan ON 12/12 passed (6.87s); Makefile `make test CXX=g++ CXXFLAGS="-std=c++20 -O2 -Wall -Wextra -Wconversion -Werror"` passed.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux

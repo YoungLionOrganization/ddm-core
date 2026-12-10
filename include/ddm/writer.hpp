@@ -161,6 +161,67 @@ struct WidthPlanOutcome {
     std::span<const std::byte> replacement, WidthGrowthPolicy policy,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+struct TypedValueInput {
+    ValueType type = ValueType::null;
+    std::span<const std::byte> bytes{};
+};
+
+enum class PathSegmentKind {
+    field_id,
+    field_name,
+    index,
+    map_key,
+    union_branch,
+    dynamic_inner,
+};
+
+struct NestedPathSegment {
+    PathSegmentKind kind = PathSegmentKind::field_id;
+    std::uint64_t id_or_index = 0;
+    std::string_view field_name{};
+    TypedValueInput key{};
+    ValueType expected_type = ValueType::null;
+};
+
+enum class NestedMutationKind {
+    replace,
+    record_set,
+    record_erase,
+    list_append,
+    list_insert,
+    list_replace,
+    list_erase,
+    list_move,
+    list_clear,
+    tuple_replace,
+    map_insert,
+    map_replace,
+    map_upsert,
+    map_erase,
+    set_insert,
+    set_erase,
+};
+
+struct NestedMutation {
+    std::span<const NestedPathSegment> path{};
+    NestedMutationKind kind = NestedMutationKind::replace;
+    std::uint64_t index = 0;
+    std::uint64_t destination = 0;
+    std::string_view member_name{};
+    TypedValueInput key{};
+    TypedValueInput value{};
+    std::optional<TypedValueInput> expected{};
+    std::optional<ValueType> expected_element_type{};
+    bool allow_heterogeneous_conversion = false;
+};
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_standard_nested(
+    std::span<const std::byte> source,
+    std::span<const NestedMutation> mutations,
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
@@ -340,5 +401,30 @@ enum class SequenceLayout {
     const DocumentReader& source, Profile target, SequenceLayout layout,
     std::size_t max_output_bytes = 64 * 1024 * 1024,
     std::shared_ptr<OperationContext> context = {});
+
+enum class ListMutationKind {
+    append,
+    insert,
+    replace,
+    erase,
+    move,
+    clear,
+};
+
+struct ListMutation {
+    ListMutationKind kind = ListMutationKind::append;
+    std::uint64_t index = 0;
+    std::uint64_t destination = 0;
+    RecordValueInput value{};
+    std::optional<RecordValueInput> expected{};
+    bool allow_heterogeneous_conversion = false;
+};
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_standard_list(
+    std::span<const std::byte> source,
+    std::span<const ListMutation> mutations,
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
 
 }  // namespace ddm
