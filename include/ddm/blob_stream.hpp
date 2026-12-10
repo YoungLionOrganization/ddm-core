@@ -24,12 +24,14 @@ namespace ddm {
 // size errors report offsets relative to the start of the encoded document.
 [[nodiscard]] std::optional<DocumentError> write_blob_stream(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
-    std::size_t chunk_size, bool compress = false);
+    std::size_t chunk_size, bool compress = false,
+    std::shared_ptr<OperationContext> context = {});
 
 // Select any assigned BlobDDM provider, subject to build-time availability.
 [[nodiscard]] std::optional<DocumentError> write_blob_stream_with_codec(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
-    std::size_t chunk_size, CompressionCodec codec);
+    std::size_t chunk_size, CompressionCodec codec,
+    std::shared_ptr<OperationContext> context = {});
 
 // Write mode 13 using an independent random nonce per chunk. Input must
 // contain at least one byte. The caller supplies a unique blob identity
@@ -38,6 +40,7 @@ namespace ddm {
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
     std::size_t chunk_size, const BlobIdentity& identity, std::uint64_t key_id,
     const Aes256Key& key, CompressionCodec codec = CompressionCodec::none,
-    std::uint64_t max_output_bytes = std::numeric_limits<std::uint64_t>::max());
+    std::uint64_t max_output_bytes = std::numeric_limits<std::uint64_t>::max(),
+    std::shared_ptr<OperationContext> context = {});
 
 }  // namespace ddm

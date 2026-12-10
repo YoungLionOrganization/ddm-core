@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "ddm/lazy.hpp"
+#include "error_boundary.hpp"
 
 #include <compare>
 #include <iterator>
@@ -30,6 +31,7 @@ struct Entry {
     std::variant<Value, Bytes> data;
     std::size_t bytes;
     bool referenced;
+    OperationContext::RetainedLease retained_lease{};
 };
 
 std::size_t capacity(const Value& value) {
@@ -50,6 +52,7 @@ struct LazyReader::State {
 
     const DocumentReader reader;
     const LazyOptions options;
+    const std::shared_ptr<OperationContext> context;
     mutable std::mutex mutex;
     Entries entries;
     Index index;
@@ -57,7 +60,9 @@ struct LazyReader::State {
     LazyStats stats{};
 
     State(DocumentReader source, LazyOptions config)
-        : reader(std::move(source)), options(config) {}
+        : reader(std::move(source)),
+          options(std::move(config)),
+          context(options.context ? options.context : reader.operation_context()) {}
 
     bool enabled() const {
         return options.policy != LazyCachePolicy::none && options.cache_bytes >= entry_charge;
@@ -84,19 +89,33 @@ struct LazyReader::State {
     }
 
     template<class T>
-    void remember(const Key& key, const T& data, bool speculative) {
+    OperationStatus remember(const Key& key, const T& data, bool speculative) {
         if (index.contains(key) || capacity(data) > options.cache_bytes - entry_charge) {
-            return;
+            return OperationStatus::ok;
         }
         // Charge the retained copy, whose vector capacity may differ from data.
-        Entry entry{key, data, entry_charge, !speculative};
+        Entry entry{key, data, entry_charge, !speculative, {}};
         const auto retained = capacity(std::get<T>(entry.data));
         if (retained > options.cache_bytes - entry_charge) {
-            return;
+            return OperationStatus::ok;
         }
         entry.bytes += retained;
         while (entry.bytes > options.cache_bytes - stats.bytes) {
             evict();
+        }
+        if (context) {
+            auto [status, lease] = OperationContext::RetainedLease::acquire(context, entry.bytes);
+            while (status == OperationStatus::resource_limit && !entries.empty()) {
+                evict();
+                std::tie(status, lease) = OperationContext::RetainedLease::acquire(context, entry.bytes);
+            }
+            if (status == OperationStatus::cancelled) {
+                return OperationStatus::cancelled;
+            }
+            if (status != OperationStatus::ok) {
+                return OperationStatus::ok;
+            }
+            entry.retained_lease = std::move(lease);
         }
         entries.push_front(std::move(entry));
         try {
@@ -109,32 +128,38 @@ struct LazyReader::State {
         if (speculative) {
             ++stats.prefetched;
         }
+        return OperationStatus::ok;
     }
 
     template<class T, class Read>
     DocumentResult<T> load(const Key& key, Read&& read, bool speculative = false) {
-        {
-            const std::lock_guard lock(mutex);
-            if (const auto found = index.find(key); found != index.end()) {
-                if (speculative) {
-                    return T{};
-                }
-                ++stats.hits;
-                touch(found->second);
-                return std::get<T>(found->second->data);
-            }
-            if (!speculative) {
-                ++stats.misses;
-            }
-        }
-        auto result = read(key.index);
-        if (enabled()) {
-            if (const auto* value = std::get_if<T>(&result)) {
+        return detail::translate_document_result([&]() -> DocumentResult<T> {
+            detail::context_checkpoint(context);
+            {
                 const std::lock_guard lock(mutex);
-                remember(key, *value, speculative);
+                if (const auto found = index.find(key); found != index.end()) {
+                    if (speculative) {
+                        return T{};
+                    }
+                    ++stats.hits;
+                    touch(found->second);
+                    return std::get<T>(found->second->data);
+                }
+                if (!speculative) {
+                    ++stats.misses;
+                }
             }
-        }
-        return result;
+            auto result = read(key.index);
+            if (enabled()) {
+                if (const auto* value = std::get_if<T>(&result)) {
+                    const std::lock_guard lock(mutex);
+                    if (remember(key, *value, speculative) == OperationStatus::cancelled) {
+                        return DocumentError{DocumentErrorCode::cancelled, 0, std::nullopt};
+                    }
+                }
+            }
+            return result;
+        });
     }
 
     template<class Read>

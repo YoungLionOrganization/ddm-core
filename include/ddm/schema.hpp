@@ -34,7 +34,8 @@ struct SchemaFieldConstraint {
 // incompatible defaults and conversions that could discard data.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> migrate_schema_records(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
-    SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes = 64 * 1024 * 1024);
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 struct SchemaCatalogKey {
     SchemaInfo logical;

@@ -2,6 +2,7 @@
 
 #include "ddm/blob_stream.hpp"
 #include "blob_codec.hpp"
+#include "error_boundary.hpp"
 #include "stream_io.hpp"
 #include "header.hpp"
 
@@ -38,6 +39,8 @@ void require_eof(std::istream& input, std::uint64_t offset) {
     auto next = std::istream::traits_type::eof();
     try {
         next = input.peek();
+    } catch (const std::bad_alloc&) {
+        fail(Code::resource_limit, offset);
     } catch (...) {
         if (input.bad() || !input.eof()) {
             fail(Code::io_error, offset);
@@ -60,9 +63,10 @@ void write_number(BinaryWriter& writer, std::size_t width, std::uint64_t value, 
 std::optional<DocumentError> write_stream(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
     std::size_t chunk_size, CompressionCodec codec, const detail::BlobSeal* seal,
-    std::uint64_t max_output_bytes) {
+    std::uint64_t max_output_bytes, const std::shared_ptr<OperationContext>& context) {
     std::uint64_t output_offset = 0;
-    try {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(context, 0);
         if (chunk_size == 0 || (seal && logical_size == 0)) {
             fail(Code::invalid_structure, 0);
         }
@@ -107,9 +111,14 @@ std::optional<DocumentError> write_stream(
             (seal && !compressed && max_chunk > static_cast<unsigned>(std::numeric_limits<int>::max()))) {
             fail(Code::resource_limit, 0);
         }
+        auto [chunk_status, chunk_lease] = OperationContext::AllocationLease::acquire(context, chunk_alloc);
+        detail::require_status(chunk_status, 0);
         chunk.resize(chunk_alloc);
         if (chunk.empty()) {
             require_eof(input, 0);
+        }
+        if (context) {
+            detail::require_status(context->charge_output(prefix_size), 0);
         }
 
         std::array<std::byte, 57> prefix{};
@@ -132,10 +141,14 @@ std::optional<DocumentError> write_stream(
         append(output, output_offset, std::span{prefix}.first(prefix_size));
 
         for (std::uint64_t logical_offset = 0; logical_offset < logical_size;) {
+            detail::context_checkpoint(context, output_offset);
             const auto size = std::min(max_chunk, logical_size - logical_offset);
             const auto bytes = std::span{chunk}.first(static_cast<std::size_t>(size));
             if (const auto error = detail::read_exact(input, logical_offset, bytes)) {
                 throw *error;
+            }
+            if (context) {
+                detail::require_status(context->charge_input(size), output_offset);
             }
             if (size == logical_size - logical_offset) {
                 require_eof(input, logical_size);
@@ -147,7 +160,11 @@ std::optional<DocumentError> write_stream(
             const auto remaining = max_output_bytes - output_offset - chunk_overhead;
             std::vector<std::byte> frame;
             std::span<const std::byte> stored = bytes;
+            OperationContext::AllocationLease transform_lease;
             if (compressed) {
+                if (context) {
+                    detail::require_status(context->charge_work(size), output_offset);
+                }
                 const auto budget = std::min<std::uintmax_t>({remaining, max_stream_transfer, frame.max_size()});
                 auto transformed = compress(codec, bytes, static_cast<std::size_t>(budget));
                 if (const auto* error = std::get_if<TransformError>(&transformed)) {
@@ -156,11 +173,25 @@ std::optional<DocumentError> write_stream(
                         output_offset);
                 }
                 frame = std::get<std::vector<std::byte>>(std::move(transformed));
+                if (context) {
+                    auto [frame_status, acquired] =
+                        OperationContext::AllocationLease::acquire(context, frame.capacity());
+                    detail::require_status(frame_status, output_offset);
+                    transform_lease = std::move(acquired);
+                }
                 stored = frame;
             }
 
             AesGcmBlock block;
+            OperationContext::AllocationLease cipher_lease;
             if (seal) {
+                if (context) {
+                    detail::require_status(context->charge_work(stored.size()), output_offset);
+                    auto [cipher_status, acquired] =
+                        OperationContext::AllocationLease::acquire(context, stored.size());
+                    detail::require_status(cipher_status, output_offset);
+                    cipher_lease = std::move(acquired);
+                }
                 const auto aad = detail::blob_aad(seal->identity, *wire_id, seal->key_id, chunk_count,
                                                   logical_offset, stored.size(), size);
                 const auto budget = static_cast<std::size_t>(std::min<std::uintmax_t>(remaining, stored.size()));
@@ -172,6 +203,11 @@ std::optional<DocumentError> write_stream(
                 }
                 block = std::get<AesGcmBlock>(std::move(encrypted));
                 stored = block.ciphertext;
+            }
+
+            const auto chunk_total = chunk_header_size + (seal ? detail::blob_auth_overhead : 0) + stored.size();
+            if (context) {
+                detail::require_status(context->charge_output(chunk_total), output_offset);
             }
 
             std::array<std::byte, 21> header{};
@@ -189,34 +225,34 @@ std::optional<DocumentError> write_stream(
             logical_offset += size;
         }
         return std::nullopt;
-    } catch (const DocumentError& error) {
-        return error;
-    } catch (const std::bad_alloc&) {
-        return DocumentError{Code::resource_limit, output_offset, std::nullopt};
-    }
+    });
 }
 
 }  // namespace
 
 std::optional<DocumentError> write_blob_stream_with_codec(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
-    std::size_t chunk_size, CompressionCodec codec) {
-    return write_stream(input, output, logical_size, chunk_size, codec, nullptr, max_stream_offset);
+    std::size_t chunk_size, CompressionCodec codec,
+    std::shared_ptr<OperationContext> context) {
+    return write_stream(input, output, logical_size, chunk_size, codec, nullptr, max_stream_offset, context);
 }
 
 std::optional<DocumentError> write_authenticated_blob_stream(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
     std::size_t chunk_size, const BlobIdentity& identity, std::uint64_t key_id,
-    const Aes256Key& key, CompressionCodec codec, std::uint64_t max_output_bytes) {
+    const Aes256Key& key, CompressionCodec codec, std::uint64_t max_output_bytes,
+    std::shared_ptr<OperationContext> context) {
     const detail::BlobSeal seal{identity, key, key_id};
-    return write_stream(input, output, logical_size, chunk_size, codec, &seal, max_output_bytes);
+    return write_stream(input, output, logical_size, chunk_size, codec, &seal, max_output_bytes, context);
 }
 
 std::optional<DocumentError> write_blob_stream(std::istream& input, std::ostream& output,
                                               std::uint64_t logical_size, std::size_t chunk_size,
-                                              bool compress) {
+                                              bool compress,
+                                              std::shared_ptr<OperationContext> context) {
     return write_blob_stream_with_codec(input, output, logical_size, chunk_size,
-                                        compress ? CompressionCodec::zstd : CompressionCodec::none);
+                                        compress ? CompressionCodec::zstd : CompressionCodec::none,
+                                        std::move(context));
 }
 
 }  // namespace ddm

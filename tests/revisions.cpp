@@ -4,6 +4,7 @@
 #include "ddm/blocks.hpp"
 #include "ddm/mapped_edit.hpp"
 #include "ddm/schema.hpp"
+#include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
 #include <algorithm>
@@ -353,6 +354,75 @@ void exercise_revisions(const std::filesystem::path& directory) {
           "reconstruct a target from multiple disjoint ranges");
 }
 
+void exercise_operation_context(const std::filesystem::path& directory) {
+    const auto base = directory / "ctx-base.ddm";
+    const auto revised = directory / "ctx-revised.ddm";
+    const auto published = directory / "ctx-published.ddm";
+    const auto over_temp = directory / "ctx-over-temp.ddm";
+    const auto delta = directory / "ctx-delta.ddm";
+    const auto applied = directory / "ctx-applied.ddm";
+    const auto base_bytes = document("operation context base snapshot");
+    const auto revised_bytes = document("operation context revised snapshot");
+    write_bytes(base, base_bytes);
+    write_bytes(revised, revised_bytes);
+
+    auto ctx = OperationContext::create();
+    check(!publish_document(published, base_bytes, {.context = ctx}),
+          "publish snapshot under OperationContext");
+    check(ctx->usage().peak_temp_storage_bytes >= base_bytes.size() &&
+              ctx->usage().temp_storage_bytes == 0,
+          "account temporary disk storage and release lease on publish");
+
+    if (aes_gcm_available()) {
+        check(!create_delta_file(base, revised, delta, 64 * 1024 * 1024, {.context = ctx}),
+              "create delta under shared OperationContext");
+        check(!apply_delta_file(base, delta, applied, 64 * 1024 * 1024, {.context = ctx}),
+              "apply delta under shared OperationContext");
+        check(read_bytes(applied) == revised_bytes && ctx->usage().temp_storage_bytes == 0,
+              "delta pipeline releases temp storage after publication");
+    }
+
+    OperationLimits tiny_temp;
+    tiny_temp.max_temp_storage_bytes = 4;
+    auto tiny_ctx = OperationContext::create(tiny_temp);
+    check_error(publish_document(over_temp, base_bytes, {.context = tiny_ctx}),
+                Code::resource_limit, "enforce temp storage ceiling before staging");
+    check(!std::filesystem::exists(over_temp) && tiny_ctx->usage().temp_storage_bytes == 0,
+          "no file published and no temp leak when temp storage limit trips");
+
+    CancellationToken token;
+    token.cancel();
+    auto cancel_ctx = OperationContext::create({}, token);
+    check_error(publish_document(published, revised_bytes, {.context = cancel_ctx}),
+                Code::cancelled, "cancelled publish stops cleanly");
+    check(read_bytes(published) == base_bytes, "cancelled publish preserves existing target");
+    const auto absent = directory / "ctx-cancel-new.ddm";
+    check_error(publish_document(absent, revised_bytes, {.context = cancel_ctx}),
+                Code::cancelled, "cancelled publish creates no fresh target");
+    check(!std::filesystem::exists(absent), "cancelled publish leaves absent target missing");
+
+    check_error(publish_document(directory / "missing-parent-dir" / "out.ddm", base_bytes),
+                Code::io_error, "missing parent directory translates to io_error");
+
+    OperationLimits tight_ret;
+    tight_ret.max_retained_bytes = 1;
+    auto tight_ret_ctx = OperationContext::create(tight_ret);
+    const auto rejected_edit = MappedEdit::open(base, base_bytes.size(), tight_ret_ctx);
+    check(std::holds_alternative<DocumentError>(rejected_edit) &&
+              std::get<DocumentError>(rejected_edit).code == Code::resource_limit &&
+              tight_ret_ctx->usage().retained_bytes == 0,
+          "MappedEdit enforces max_retained_bytes before mapping");
+
+    auto edit_ctx = OperationContext::create();
+    {
+        auto edit = std::get<MappedEdit>(MappedEdit::open(base, base_bytes.size() + 8, edit_ctx));
+        check(edit_ctx->usage().retained_bytes == base_bytes.size() &&
+                  edit.bytes().size() == base_bytes.size(),
+              "MappedEdit accounts retained backing");
+    }
+    check(edit_ctx->usage().retained_bytes == 0, "MappedEdit releases retained lease on drop");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -364,5 +434,6 @@ int main(int argc, char** argv) {
     exercise_mapped_edit(directory);
     exercise_schema_catalog(directory);
     exercise_streamed_delta(directory);
+    exercise_operation_context(directory);
     std::filesystem::remove_all(directory);
 }

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -293,6 +294,59 @@ void stream_cursor_contract() {
           "failed stream write preserves cursor position and reports written byte count");
 }
 
+class AllocThrowingInput : public std::streambuf {
+protected:
+    int_type underflow() override { throw std::bad_alloc{}; }
+};
+
+void operation_context_and_boundaries() {
+    const std::string payload = "streamed blob payload for shared operation context";
+    std::istringstream input(payload);
+    std::ostringstream output;
+    auto ctx = ddm::OperationContext::create();
+    const auto err = ddm::write_blob_stream(input, output, payload.size(), 8, false, ctx);
+    check(!err, "stream blob under OperationContext");
+    check(ctx->usage().input_bytes == payload.size() &&
+              ctx->usage().output_bytes == output.str().size() &&
+              ctx->usage().live_allocated_bytes == 0,
+          "stream blob accounts input, output, and releases live allocations");
+
+    ddm::CancellationToken token;
+    token.cancel();
+    auto cancelled_ctx = ddm::OperationContext::create({}, token);
+    std::istringstream cancel_in(payload);
+    std::ostringstream cancel_out;
+    check(ddm::write_blob_stream(cancel_in, cancel_out, payload.size(), 8, false, cancelled_ctx)->code ==
+              DocumentErrorCode::cancelled,
+          "cancelled stream returns cancelled");
+
+    ddm::OperationLimits tight_out;
+    tight_out.max_output_bytes = 10;
+    std::istringstream out_in(payload);
+    std::ostringstream out_out;
+    check(ddm::write_blob_stream(out_in, out_out, payload.size(), 8, false,
+                                 ddm::OperationContext::create(tight_out))->code ==
+              DocumentErrorCode::resource_limit,
+          "tight max_output_bytes rejects blob stream");
+
+    ddm::OperationLimits tight_in;
+    tight_in.max_input_bytes = 2;
+    std::istringstream in_in(payload);
+    std::ostringstream in_out;
+    check(ddm::write_blob_stream(in_in, in_out, payload.size(), 8, false,
+                                 ddm::OperationContext::create(tight_in))->code ==
+              DocumentErrorCode::resource_limit,
+          "tight max_input_bytes rejects blob stream");
+
+    AllocThrowingInput bad_alloc_buf;
+    std::istream bad_alloc_stream(&bad_alloc_buf);
+    bad_alloc_stream.exceptions(std::ios::badbit);
+    std::ostringstream dummy_out;
+    const auto translated = ddm::write_blob_stream(bad_alloc_stream, dummy_out, 8, 8);
+    check(translated && translated->code == DocumentErrorCode::resource_limit,
+          "translate std::bad_alloc from stream buffer to resource_limit");
+}
+
 }  // namespace
 
 int main() {
@@ -303,4 +357,5 @@ int main() {
     invalid_streams();
     large_blob_framing();
     stream_cursor_contract();
+    operation_context_and_boundaries();
 }

@@ -7,11 +7,13 @@
 #include "ddm/transform.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <sstream>
 
 #ifndef _WIN32
@@ -1803,6 +1805,443 @@ void test_hybrid_schema() {
           "reject nonzero padding in a missing hybrid slot");
 }
 
+void test_operation_context_and_diagnostics(const std::filesystem::path& path) {
+    const auto dir = path.has_parent_path() ? path.parent_path() : std::filesystem::current_path();
+    const auto mapped_path = dir / "context-mapped.ddm";
+    const auto cancel_path = dir / "context-cancelled.ddm";
+    std::filesystem::remove(mapped_path);
+    std::filesystem::remove(cancel_path);
+
+    // 2.3.3.1: aggregate input and node accounting across container sections.
+    const std::array children{ddm::ContainerSection{1, 1, true, fixture},
+                              ddm::ContainerSection{2, 1, true, fixture}};
+    const auto encoded = std::get<std::vector<B>>(ddm::encode_container(children));
+    ddm::OperationLimits cross_limits;
+    cross_limits.max_input_bytes = 100'000;
+    cross_limits.max_nodes = 100;
+    auto cross_ctx = ddm::OperationContext::create(cross_limits);
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(encoded, {.context = cross_ctx}));
+        check(!reader.validate_all(), "validate container under shared OperationContext");
+        const auto usage = cross_ctx->usage();
+        const auto rem = cross_ctx->remaining();
+        check(usage.input_bytes > 0 && usage.nodes >= 8 &&
+                  rem.input_bytes == cross_limits.max_input_bytes - usage.input_bytes &&
+                  rem.nodes == cross_limits.max_nodes - usage.nodes,
+              "account aggregate input, nodes, and remaining budget");
+    }
+    ddm::OperationLimits node_cap;
+    node_cap.max_nodes = 5;
+    auto short_nodes_ctx = ddm::OperationContext::create(node_cap);
+    const auto short_nodes_reader =
+        std::get<DocumentReader>(DocumentReader::open_memory(encoded, {.context = short_nodes_ctx}));
+    const auto nodes_err = short_nodes_reader.validate_all();
+    check(nodes_err && nodes_err->code == DocumentErrorCode::resource_limit &&
+              nodes_err->offset >= short_nodes_reader.sections()[1].offset,
+          "do not reset node budget at section boundary");
+
+    ddm::OperationLimits tiny_in;
+    tiny_in.max_input_bytes = 2;
+    const auto in_res = DocumentReader::open_memory(encoded, {.context = ddm::OperationContext::create(tiny_in)});
+    check(std::holds_alternative<DocumentError>(in_res) &&
+              std::get<DocumentError>(in_res).code == DocumentErrorCode::resource_limit,
+          "enforce max_input_bytes on open_memory");
+
+    // 2.3.3.2 & 2.3.3.2.1-2.3.3.2.3: allocation and retained leases without double-counting.
+    ddm::OperationLimits alloc_cap;
+    alloc_cap.max_allocated_bytes = 1;
+    check(std::get<DocumentError>(DocumentReader::open_memory(
+              encoded, {.context = ddm::OperationContext::create(alloc_cap)})).code ==
+              DocumentErrorCode::resource_limit,
+          "reject metadata allocation before building indexes");
+
+    auto alloc_ctx = ddm::OperationContext::create();
+    {
+        const auto r = std::get<DocumentReader>(DocumentReader::open_memory(encoded, {.context = alloc_ctx}));
+        check(!r.validate_all() && alloc_ctx->usage().live_allocated_bytes > 0 &&
+                  alloc_ctx->usage().peak_allocated_bytes > 0,
+              "track live and peak allocated bytes during active reader lifetime");
+    }
+    check(alloc_ctx->usage().live_allocated_bytes == 0 &&
+              alloc_ctx->usage().allocated_bytes >= alloc_ctx->usage().peak_allocated_bytes,
+          "release live allocated bytes when reader is destroyed");
+
+    auto shared_backing = std::make_shared<const std::vector<B>>(fixture.begin(), fixture.end());
+    auto shared_ctx = ddm::OperationContext::create();
+    {
+        std::optional<ddm::ByteView> view_holder;
+        {
+            auto r1 = std::get<DocumentReader>(
+                DocumentReader::open_shared_memory(shared_backing, {.context = shared_ctx}));
+            check(shared_ctx->usage().retained_bytes == fixture.size(),
+                  "open_shared_memory retains backing once");
+            DocumentReader r2 = r1;
+            view_holder = std::get<ddm::ByteView>(r2.byte_view(0, 16));
+            check(shared_ctx->usage().retained_bytes == fixture.size(),
+                  "copied reader and byte_view do not double-count shared backing");
+        }
+        check(shared_ctx->usage().retained_bytes == fixture.size(),
+              "ByteView retains backing after readers drop");
+    }
+    check(shared_ctx->usage().retained_bytes == 0 &&
+              shared_ctx->usage().peak_retained_bytes == fixture.size(),
+          "release shared RetainedLease when last owner drops");
+
+    {
+        std::ofstream out(mapped_path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(fixture.data()), static_cast<std::streamsize>(fixture.size()));
+        check(static_cast<bool>(out), "write mapped test file");
+    }
+    auto map_ctx = ddm::OperationContext::create();
+    {
+        std::optional<ddm::ByteView> mapped_view;
+        {
+            auto r1 = std::get<DocumentReader>(DocumentReader::open_mapped(mapped_path, {.context = map_ctx}));
+            check(map_ctx->usage().retained_bytes == fixture.size(),
+                  "open_mapped accounts retained backing");
+            DocumentReader r2 = r1;
+            mapped_view = std::get<ddm::ByteView>(r2.byte_view(0, 16));
+            check(map_ctx->usage().retained_bytes == fixture.size(),
+                  "mapped copies and views do not double-count retained backing");
+        }
+        check(map_ctx->usage().retained_bytes == fixture.size(),
+              "ByteView keeps mapped RetainedLease alive after reader drops");
+    }
+    check(map_ctx->usage().retained_bytes == 0, "mapped RetainedLease releases on final drop");
+
+    ddm::OperationLimits view_lim;
+    view_lim.max_retained_bytes = 5;
+    auto view_ctx = ddm::OperationContext::create(view_lim);
+    {
+        const auto r = std::get<DocumentReader>(DocumentReader::open_memory(fixture, {.context = view_ctx}));
+        check(view_ctx->usage().retained_bytes == 0, "borrowed open_memory retains zero bytes");
+        check(std::get<DocumentError>(r.byte_view(4, 10)).code == DocumentErrorCode::resource_limit,
+              "reject borrowed byte_view exceeding max_retained_bytes");
+        {
+            const auto ok_view = std::get<ddm::ByteView>(r.byte_view(4, 5));
+            check(view_ctx->usage().retained_bytes == 5 && ok_view.bytes().size() == 5,
+                  "borrowed byte_view charges copied span");
+        }
+        check(view_ctx->usage().retained_bytes == 0, "borrowed byte_view releases on drop");
+    }
+
+    // 2.3.3.3: canonicalization work, reference traversal steps, and recursion depth.
+    auto work_ctx = ddm::OperationContext::create();
+    {
+        const auto r = std::get<DocumentReader>(DocumentReader::open_memory(fixture, {.context = work_ctx}));
+        const auto val = std::get<std::optional<ddm::FieldValue>>(r.field(2)).value();
+        const auto prev_work = work_ctx->usage().work;
+        check(std::get<bool>(r.canonical_equal(val, val)) &&
+                  std::holds_alternative<std::vector<B>>(r.canonical_bytes(val)) &&
+                  work_ctx->usage().work > prev_work,
+              "canonicalization charges OperationContext work");
+    }
+    ddm::OperationLimits zero_work;
+    zero_work.max_work = 0;
+    {
+        const auto r = std::get<DocumentReader>(
+            DocumentReader::open_memory(fixture, {.context = ddm::OperationContext::create(zero_work)}));
+        const auto val = std::get<std::optional<ddm::FieldValue>>(r.field(2)).value();
+        check(std::get<DocumentError>(r.canonical_bytes(val)).code == DocumentErrorCode::resource_limit,
+              "zero max_work rejects canonicalization");
+    }
+
+    constexpr std::array ref_target{B{9}};
+    const std::array ref_defs{ddm::FieldDefinition{1, "ref", ddm::ValueType::reference}};
+    const std::array ref_fields{ddm::FieldInput{1, ref_target}};
+    const std::array ref_child{ddm::ContainerFieldSection{7, true, ref_defs, ref_fields, {1, 1, 1, 1, 1}}};
+    const std::array ref_secs{ddm::ContainerSection{9, 1, true, fixture}};
+    const auto ref_container = std::get<std::vector<B>>(ddm::encode_container_with_fields(ref_secs, ref_child));
+    auto ref_ctx = ddm::OperationContext::create();
+    {
+        const auto c = std::get<DocumentReader>(DocumentReader::open_memory(ref_container, {.context = ref_ctx}));
+        const auto child = std::get<std::optional<DocumentReader>>(c.section(7)).value();
+        const auto ref_val = std::get<std::optional<ddm::FieldValue>>(child.field(1)).value();
+        check_document(std::get<DocumentReader>(child.resolve_reference(ref_val)));
+        check(ref_ctx->usage().reference_steps >= 1 && ref_ctx->usage().work >= 1,
+              "resolve_reference charges reference_steps and work");
+    }
+    ddm::OperationLimits zero_ref;
+    zero_ref.max_reference_steps = 0;
+    {
+        const auto c = std::get<DocumentReader>(
+            DocumentReader::open_memory(ref_container, {.context = ddm::OperationContext::create(zero_ref)}));
+        const auto child = std::get<std::optional<DocumentReader>>(c.section(7)).value();
+        const auto ref_val = std::get<std::optional<ddm::FieldValue>>(child.field(1)).value();
+        check(std::get<DocumentError>(child.resolve_reference(ref_val)).code == DocumentErrorCode::resource_limit,
+              "zero max_reference_steps rejects resolve_reference");
+    }
+
+    constexpr auto nested_raw = std::to_array<unsigned char>({
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 21, 0,
+        1, 1, 0x11, 1, 0x78, 1, 1, 10,
+        2, 3, 1, 0x2a, 0x14, 4, 1, 5, 1, 0x41,
+    });
+    ddm::OperationLimits rec_cap;
+    rec_cap.max_recursion_depth = 1;
+    auto rec_ctx = ddm::OperationContext::create(rec_cap);
+    {
+        const auto r = std::get<DocumentReader>(
+            DocumentReader::open_memory(std::as_bytes(std::span{nested_raw}), {.context = rec_ctx}));
+        const auto rec_err = r.validate_all();
+        check(rec_err && rec_err->code == DocumentErrorCode::resource_limit &&
+                  rec_ctx->usage().peak_recursion_depth >= 1,
+              "OperationContext enforces max_recursion_depth and records peak depth");
+    }
+
+    // 2.3.3.4: whole-pipeline decompression byte and ratio ceilings.
+    if (ddm::compression_available(ddm::CompressionCodec::deflate)) {
+        const std::vector<B> zeros(4096, B{0});
+        const std::array chunks{
+            ddm::BlobCodecChunk{zeros, ddm::CompressionCodec::deflate},
+            ddm::BlobCodecChunk{zeros, ddm::CompressionCodec::deflate},
+        };
+        const auto compressed_blob = std::get<std::vector<B>>(ddm::encode_blob_with_codecs(chunks));
+
+        auto ok_blob_ctx = ddm::OperationContext::create();
+        {
+            const auto b = std::get<DocumentReader>(
+                DocumentReader::open_memory(compressed_blob, {.context = ok_blob_ctx}));
+            const auto out = std::get<std::vector<B>>(b.blob_range(0, 8192));
+            check(out.size() == 8192 && ok_blob_ctx->usage().decompressed_bytes == 8192 &&
+                      ok_blob_ctx->usage().compressed_input_bytes > 0,
+                  "blob read accounts cumulative decompressed and compressed bytes");
+        }
+        ddm::OperationLimits pipe_cap;
+        pipe_cap.max_decompressed_bytes = 5000;
+        {
+            const auto b = std::get<DocumentReader>(
+                DocumentReader::open_memory(compressed_blob, {.context = ddm::OperationContext::create(pipe_cap)}));
+            check(std::get<DocumentError>(b.blob_range(0, 8192)).code == DocumentErrorCode::resource_limit,
+                  "whole-pipeline max_decompressed_bytes rejects second chunk");
+        }
+        ddm::OperationLimits ratio_cap;
+        ratio_cap.max_decompression_ratio = 2;
+        {
+            const auto b = std::get<DocumentReader>(
+                DocumentReader::open_memory(compressed_blob, {.context = ddm::OperationContext::create(ratio_cap)}));
+            check(std::get<DocumentError>(b.blob_range(0, 4096)).code == DocumentErrorCode::resource_limit,
+                  "max_decompression_ratio rejects deflate bomb chunk");
+        }
+    }
+
+    // 2.3.3.5: shared OperationContext across writer, reader, mutation, optimizer, repack, container.
+    auto pipe_ctx = ddm::OperationContext::create();
+    {
+        constexpr std::array one{B{1}};
+        constexpr std::array two{B{2}};
+        const std::array std_fields{ddm::StandardField{1, "a", ddm::ValueType::unsigned_integer, one}};
+        const auto doc1 = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1(std_fields, {}, 64 * 1024, pipe_ctx));
+        const std::array mutations{ddm::FieldMutation{1, std::span<const B>{two}}};
+        const auto doc2 = std::get<std::vector<B>>(
+            ddm::mutate_standard_fields(doc1, mutations, 64 * 1024, {.context = pipe_ctx}));
+        const std::array nums{std::uint64_t{10}, std::uint64_t{11}, std::uint64_t{12}};
+        const auto packed = std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint(nums, 64 * 1024, {}, pipe_ctx));
+        const auto packed_reader = std::get<DocumentReader>(
+            DocumentReader::open_memory(packed.bytes, {.context = pipe_ctx}));
+        const auto repacked = std::get<std::vector<B>>(
+            ddm::repack_sequence(packed_reader, ddm::Profile::standard, ddm::SequenceLayout::variable, 64 * 1024, pipe_ctx));
+        const std::array pipe_secs{
+            ddm::ContainerSection{1, 1, true, doc2},
+            ddm::ContainerSection{2, 1, true, repacked},
+        };
+        const auto bundled = std::get<std::vector<B>>(
+            ddm::encode_container(pipe_secs, 64 * 1024, {.context = pipe_ctx}));
+        check(!bundled.empty(), "pipeline container generated");
+    }
+    const auto pipe_usage = pipe_ctx->usage();
+    check(pipe_usage.output_bytes > 0 && pipe_usage.input_bytes > 0 && pipe_usage.work > 0 &&
+              pipe_usage.allocated_bytes > 0 && pipe_usage.live_allocated_bytes == 0 &&
+              pipe_ctx->remaining().output_bytes ==
+                  pipe_ctx->limits().max_output_bytes - pipe_usage.output_bytes,
+          "pipeline charges output, input, work, allocations and releases live leases");
+
+    ddm::OperationLimits tiny_out;
+    tiny_out.max_output_bytes = 4;
+    constexpr std::array bool_one{B{1}};
+    const std::array small_field{ddm::StandardField{1, "k", ddm::ValueType::boolean, bool_one}};
+    check(std::get<DocumentError>(
+              ddm::encode_standard_fields_v1_1(small_field, {}, 64 * 1024, ddm::OperationContext::create(tiny_out)))
+              .code == DocumentErrorCode::resource_limit,
+          "writer rejects over max_output_bytes");
+    check(std::get<DocumentError>(
+              ddm::encode_container(children, 64 * 1024, {.context = ddm::OperationContext::create(tiny_out)}))
+              .code == DocumentErrorCode::resource_limit,
+          "container writer rejects over max_output_bytes");
+
+    // 2.3.4: cancellation and expired deadline checkpoints.
+    ddm::CancellationToken token;
+    token.cancel();
+    auto cancel_ctx = ddm::OperationContext::create({}, token);
+    check(std::get<DocumentError>(DocumentReader::open_memory(fixture, {.context = cancel_ctx})).code ==
+              DocumentErrorCode::cancelled,
+          "cancelled open_memory returns cancelled");
+    {
+        auto tok2 = ddm::CancellationToken{};
+        auto c2 = ddm::OperationContext::create({}, tok2);
+        const auto r = std::get<DocumentReader>(DocumentReader::open_memory(fixture, {.context = c2}));
+        tok2.cancel();
+        check(r.validate_all()->code == DocumentErrorCode::cancelled,
+              "cancelled validate_all returns cancelled");
+    }
+    check(std::get<DocumentError>(ddm::encode_standard_fields(small_field, 64 * 1024, cancel_ctx)).code ==
+              DocumentErrorCode::cancelled,
+          "cancelled encode_standard_fields returns cancelled");
+    constexpr std::array packed_in{std::uint64_t{1}};
+    check(std::get<DocumentError>(ddm::encode_packed_uint(packed_in, 64 * 1024, {}, cancel_ctx)).code ==
+              DocumentErrorCode::cancelled,
+          "cancelled encode_packed_uint returns cancelled");
+    check(std::get<DocumentError>(ddm::encode_container(children, 64 * 1024, {.context = cancel_ctx})).code ==
+              DocumentErrorCode::cancelled,
+          "cancelled encode_container returns cancelled");
+    const auto pub_cancel = ddm::publish_document(cancel_path, fixture, {.context = cancel_ctx});
+    check(pub_cancel && pub_cancel->code == DocumentErrorCode::cancelled &&
+              !std::filesystem::exists(cancel_path),
+          "cancelled publish_document creates no target file");
+
+    ddm::OperationLimits expired;
+    expired.deadline = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    auto exp_ctx = ddm::OperationContext::create(expired);
+    check(std::get<DocumentError>(DocumentReader::open_memory(fixture, {.context = exp_ctx})).code ==
+              DocumentErrorCode::cancelled,
+          "expired deadline fails open_memory with cancelled");
+    check(std::get<DocumentError>(ddm::encode_standard_fields(small_field, 64 * 1024, exp_ctx)).code ==
+              DocumentErrorCode::cancelled,
+          "expired deadline fails encode_standard_fields with cancelled");
+    {
+        // Validate expired deadline through an already-open reader when deadline has passed.
+        ddm::OperationLimits soon;
+        soon.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
+        auto soon_ctx = ddm::OperationContext::create(soon);
+        const auto opened_soon = DocumentReader::open_memory(fixture, {.context = soon_ctx});
+        if (const auto* r_ptr = std::get_if<DocumentReader>(&opened_soon)) {
+            while (soon_ctx->checkpoint() == ddm::OperationStatus::ok) {
+            }
+            check(r_ptr->validate_all()->code == DocumentErrorCode::cancelled,
+                  "expired deadline stops validate_all with cancelled");
+        }
+    }
+
+    // 2.3.6 & 2.3.5: deterministic DiagnosticPath across Container -> Schema -> record 1 -> field 2,
+    // and encrypted section isolation / bad_alloc translation.
+    const std::string rec0_text = "ok";
+    const std::string rec1_text = "xyz";
+    const std::array diag_fields{ddm::SchemaFieldInput{2, ddm::ValueType::string, 0}};
+    const std::array row0{std::optional{ddm::RecordValueInput{
+        ddm::ValueType::string, std::as_bytes(std::span{rec0_text})}}};
+    const std::array row1{std::optional{ddm::RecordValueInput{
+        ddm::ValueType::string, std::as_bytes(std::span{rec1_text})}}};
+    const std::array rows{ddm::RecordInput{row0}, ddm::RecordInput{row1}};
+    const auto valid_schema = std::get<std::vector<B>>(ddm::encode_schema_records(
+        {42, 3}, diag_fields, rows, ddm::SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+    const std::array schema_secs{
+        ddm::ContainerSection{7, static_cast<std::uint8_t>(ddm::Profile::schema), true, valid_schema},
+    };
+    auto diag_container = std::get<std::vector<B>>(ddm::encode_container(schema_secs));
+    constexpr std::array needle{B{'x'}, B{'y'}, B{'z'}};
+    const auto hit = std::search(diag_container.begin(), diag_container.end(), needle.begin(), needle.end());
+    check(hit != diag_container.end(), "locate second record payload in container");
+    hit[2] = B{0xff};
+    const auto diag_reader = std::get<DocumentReader>(DocumentReader::open_memory(diag_container));
+    const auto diag_err = diag_reader.validate_all();
+    check(diag_err && diag_err->code == DocumentErrorCode::invalid_utf8 &&
+              diag_err->field_id == 2 && diag_err->path.field_id == 2 &&
+              diag_err->path.logical_index == 1 &&
+              diag_err->path.section_chain == std::vector<std::uint64_t>{7} &&
+              diag_err->path.profile == ddm::Profile::schema &&
+              diag_err->path.version == ddm::FormatVersion{1, 1} &&
+              diag_err->path.schema && diag_err->path.schema->id == 42 &&
+              diag_err->path.schema->revision == 3 &&
+              diag_err->offset > diag_reader.sections()[0].offset,
+          "report deterministic nested DiagnosticPath across Container and Schema");
+
+    if (ddm::aes_gcm_available()) {
+        auto bad_schema = valid_schema;
+        const auto s_hit = std::search(bad_schema.begin(), bad_schema.end(), needle.begin(), needle.end());
+        check(s_hit != bad_schema.end(), "locate second record payload in schema");
+        s_hit[2] = B{0xff};
+        constexpr ddm::Aes256Key key{B{77}};
+        const auto enc_sec = std::get<std::vector<B>>(ddm::encode_encrypted_section(
+            {9, static_cast<std::uint8_t>(ddm::Profile::schema), true, bad_schema}, 11, key));
+        const std::array enc_secs{
+            ddm::ContainerSection{9, static_cast<std::uint8_t>(ddm::Profile::schema), true, enc_sec, true},
+        };
+        const auto enc_container = std::get<std::vector<B>>(ddm::encode_container(enc_secs));
+
+        ddm::ReadLimits key_limits;
+        key_limits.section_key = [key](std::uint64_t id) -> std::optional<ddm::Aes256Key> {
+            return id == 11 ? std::optional{key} : std::nullopt;
+        };
+        const auto enc_reader = std::get<DocumentReader>(DocumentReader::open_memory(enc_container, key_limits));
+        const auto enc_err = enc_reader.validate_all();
+        check(enc_err && enc_err->code == DocumentErrorCode::invalid_utf8 &&
+                  enc_err->offset == enc_reader.sections()[0].offset &&
+                  enc_err->path.section_chain == std::vector<std::uint64_t>{9},
+              "encrypted section failure clamps offset to outer section and keeps section_chain");
+
+        ddm::ReadLimits bad_alloc_limits;
+        bad_alloc_limits.section_key = [](std::uint64_t) -> std::optional<ddm::Aes256Key> {
+            throw std::bad_alloc{};
+        };
+        const auto alloc_reader = std::get<DocumentReader>(DocumentReader::open_memory(enc_container, bad_alloc_limits));
+        const auto sec_err = alloc_reader.validate_all();
+        check(sec_err && sec_err->code == DocumentErrorCode::resource_limit &&
+                  sec_err->offset == alloc_reader.sections()[0].offset &&
+                  !sec_err->field_id &&
+                  sec_err->path.section_chain == std::vector<std::uint64_t>{9},
+              "translate std::bad_alloc in section key callback to resource_limit without leaking plaintext");
+    }
+
+    // 2.3.7: adversarial many-small-values and huge declared count attacks.
+    const std::array<B, 1> item_byte{B{3}};
+    std::vector<ddm::RecordValueInput> many_items(500, ddm::RecordValueInput{
+        ddm::ValueType::unsigned_integer, item_byte});
+    const auto many_list = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::standard, ddm::SequenceLayout::fixed, ddm::ValueType::unsigned_integer,
+        many_items, {1, 1, 2, 1, 1}));
+    auto many_ctx = ddm::OperationContext::create();
+    check(!std::get<DocumentReader>(DocumentReader::open_memory(many_list, {.context = many_ctx})).validate_all(),
+          "many-small-values document passes generous budget");
+    ddm::OperationLimits node_bomb;
+    node_bomb.max_nodes = 100;
+    check(std::get<DocumentReader>(DocumentReader::open_memory(
+              many_list, {.context = ddm::OperationContext::create(node_bomb)}))
+              .validate_all()->code == DocumentErrorCode::resource_limit,
+          "many-small-values hits max_nodes ceiling");
+    ddm::OperationLimits work_bomb;
+    work_bomb.max_work = 50;
+    check(std::get<DocumentReader>(DocumentReader::open_memory(
+              many_list, {.context = ddm::OperationContext::create(work_bomb)}))
+              .validate_all()->code == DocumentErrorCode::resource_limit,
+          "many-small-values hits max_work ceiling");
+
+    constexpr auto huge_count_list = std::to_array<unsigned char>({
+        'D', 'D', 'M', 0, 1, 1, 1, 0,
+        1, 1, 4, 1, 1, 1, 20, 0, 0, 0, 0, 0,
+        1, 0xff, 0xff, 0xff, 0x7f, 3,
+    });
+    ddm::OperationLimits huge_lim;
+    huge_lim.max_allocated_bytes = 64 * 1024;
+    auto huge_ctx = ddm::OperationContext::create(huge_lim);
+    const auto huge_opened = DocumentReader::open_memory(
+        std::as_bytes(std::span{huge_count_list}), {.context = huge_ctx});
+    if (const auto* r = std::get_if<DocumentReader>(&huge_opened)) {
+        const auto err = r->validate_all();
+        check(err && (err->code == DocumentErrorCode::resource_limit ||
+                      err->code == DocumentErrorCode::truncated_input),
+              "reject huge declared list count during validation");
+    } else {
+        const auto err = std::get<DocumentError>(huge_opened);
+        check(err.code == DocumentErrorCode::resource_limit || err.code == DocumentErrorCode::truncated_input,
+              "reject huge declared list count during open");
+    }
+    check(huge_ctx->usage().peak_allocated_bytes < 4096,
+          "huge declared count triggers rejection before large allocation");
+
+    std::filesystem::remove(mapped_path);
+    std::filesystem::remove(cancel_path);
+}
+
 int main(int argc, char** argv) {
     test_schema_records();
     test_packed_record_array();
@@ -1851,6 +2290,7 @@ int main(int argc, char** argv) {
 #endif
     test_snapshot_delta(path);
     test_persistent_delta(path);
+    test_operation_context_and_diagnostics(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

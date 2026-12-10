@@ -4,6 +4,7 @@
 #include "ddm/semantic_delta.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdlib>
 
 int main() {
@@ -176,6 +177,118 @@ int main() {
     const auto removed = std::get<std::vector<B>>(apply_field_delta(changed, removal));
     const auto final = std::get<DocumentReader>(DocumentReader::open_memory(removed));
     if (std::get<std::optional<FieldValue>>(final.field(2)) || !final.field_definition(2)) {
+        return EXIT_FAILURE;
+    }
+
+    auto num_ctx = OperationContext::create();
+    IntegerLimits int_lim{65'536, 64 * 1024 * 1024, num_ctx};
+    const auto lhs_int = Integer::from_unsigned(42);
+    const auto rhs_int = Integer::from_unsigned(8);
+    Integer sum_int;
+    if (lhs_int.apply(IntegerOperation::add, rhs_int, sum_int, int_lim) != IntegerError::none ||
+        num_ctx->usage().work == 0) {
+        return EXIT_FAILURE;
+    }
+    const auto work_before_dec = num_ctx->usage().work;
+    DecimalLimits dec_lim{int_lim, 65'536};
+    Decimal parsed_dec;
+    std::string dec_str;
+    if (Decimal::parse("12.34", parsed_dec, dec_lim) != DecimalError::none ||
+        parsed_dec.to_string(dec_str, dec_lim) != DecimalError::none ||
+        !std::holds_alternative<std::strong_ordering>(
+            compare_numeric(context, encoded_decimal, int_payload, dec_lim)) ||
+        num_ctx->usage().work <= work_before_dec) {
+        return EXIT_FAILURE;
+    }
+
+    OperationLimits tight_work_lim;
+    tight_work_lim.max_work = 0;
+    auto tight_work_ctx = OperationContext::create(tight_work_lim);
+    IntegerLimits tight_int_lim{65'536, 64 * 1024 * 1024, tight_work_ctx};
+    DecimalLimits tight_dec_lim{tight_int_lim, 65'536};
+    if (lhs_int.apply(IntegerOperation::add, rhs_int, sum_int, tight_int_lim) != IntegerError::resource_limit ||
+        Decimal::parse("1.23", parsed_dec, tight_dec_lim) != DecimalError::resource_limit) {
+        return EXIT_FAILURE;
+    }
+
+    CancellationToken num_token;
+    num_token.cancel();
+    auto cancelled_num_ctx = OperationContext::create({}, num_token);
+    IntegerLimits cancelled_int_lim{65'536, 64 * 1024 * 1024, cancelled_num_ctx};
+    DecimalLimits cancelled_dec_lim{cancelled_int_lim, 65'536};
+    OperationLimits expired_lim;
+    expired_lim.deadline = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    IntegerLimits expired_int_lim{65'536, 64 * 1024 * 1024, OperationContext::create(expired_lim)};
+    DecimalLimits expired_dec_lim{expired_int_lim, 65'536};
+    if (lhs_int.apply(IntegerOperation::add, rhs_int, sum_int, cancelled_int_lim) != IntegerError::cancelled ||
+        Decimal::parse("1.23", parsed_dec, cancelled_dec_lim) != DecimalError::cancelled ||
+        lhs_int.apply(IntegerOperation::add, rhs_int, sum_int, expired_int_lim) != IntegerError::cancelled ||
+        Decimal::parse("1.23", parsed_dec, expired_dec_lim) != DecimalError::cancelled) {
+        return EXIT_FAILURE;
+    }
+
+    CancellationToken schema_token;
+    auto schema_ctx = OperationContext::create({}, schema_token);
+    const auto ctx_records = std::get<DocumentReader>(
+        DocumentReader::open_memory(std::as_bytes(std::span{schema}), {.context = schema_ctx}));
+    const std::array diag_rules{SchemaFieldConstraint{.id = 4, .required = true}};
+    const auto diag_err = validate_schema_record(ctx_records, 0, diag_rules);
+    if (!diag_err || diag_err->code != DocumentErrorCode::constraint_violation || diag_err->field_id != 4 ||
+        diag_err->path.field_id != 4 || diag_err->path.logical_index != 0 ||
+        diag_err->path.profile != Profile::schema || diag_err->path.version != FormatVersion{1, 1} ||
+        !diag_err->path.schema || diag_err->path.schema->id != 7 || diag_err->path.schema->revision != 1) {
+        return EXIT_FAILURE;
+    }
+    schema_token.cancel();
+    const auto cancelled_schema_err = validate_schema_record(ctx_records, 0, diag_rules);
+    if (!cancelled_schema_err || cancelled_schema_err->code != DocumentErrorCode::cancelled) {
+        return EXIT_FAILURE;
+    }
+
+    auto mig_ctx = OperationContext::create();
+    {
+        const auto mig_records = std::get<DocumentReader>(
+            DocumentReader::open_memory(std::as_bytes(std::span{schema}), {.context = mig_ctx}));
+        const auto mig_res = migrate_schema_records(
+            mig_records, {7, 2}, target, SchemaLayout::presence, {1, 1, 1, 1, 1}, 64 * 1024 * 1024, mig_ctx);
+        if (!std::holds_alternative<std::vector<B>>(mig_res) ||
+            mig_ctx->usage().output_bytes == 0 || mig_ctx->usage().work == 0 ||
+            mig_ctx->usage().allocated_bytes == 0) {
+            return EXIT_FAILURE;
+        }
+        mig_ctx->cancel();
+        if (std::get<DocumentError>(migrate_schema_records(
+                mig_records, {7, 2}, target, SchemaLayout::presence, {1, 1, 1, 1, 1}, 64 * 1024 * 1024, mig_ctx))
+                .code != DocumentErrorCode::cancelled) {
+            return EXIT_FAILURE;
+        }
+    }
+    if (mig_ctx->usage().live_allocated_bytes != 0) {
+        return EXIT_FAILURE;
+    }
+
+    constexpr std::array counter_val{B{10}};
+    const std::array ctx_base_fields{StandardField{1, "counter", ValueType::unsigned_integer, counter_val}};
+    const auto delta_base = std::get<std::vector<B>>(encode_standard_fields_v1_1(ctx_base_fields));
+    constexpr std::array five{B{5}};
+    constexpr std::array twenty{B{20}};
+    const std::array add_delta{FieldDelta{1, FieldDeltaKind::add, five}};
+    const std::array sub_underflow{FieldDelta{1, FieldDeltaKind::subtract, twenty}};
+    auto delta_ctx = OperationContext::create();
+    const auto delta_ok = apply_field_delta(delta_base, add_delta, std::nullopt, 64 * 1024, {.context = delta_ctx});
+    if (!std::holds_alternative<std::vector<B>>(delta_ok) ||
+        delta_ctx->usage().input_bytes == 0 || delta_ctx->usage().output_bytes == 0 ||
+        delta_ctx->usage().work == 0 || delta_ctx->usage().live_allocated_bytes != 0) {
+        return EXIT_FAILURE;
+    }
+    if (std::get<DocumentError>(apply_field_delta(delta_base, sub_underflow, std::nullopt, 64 * 1024,
+                                                  {.context = delta_ctx})).code !=
+        DocumentErrorCode::constraint_violation) {
+        return EXIT_FAILURE;
+    }
+    delta_ctx->cancel();
+    if (std::get<DocumentError>(apply_field_delta(delta_base, add_delta, std::nullopt, 64 * 1024,
+                                                  {.context = delta_ctx})).code != DocumentErrorCode::cancelled) {
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

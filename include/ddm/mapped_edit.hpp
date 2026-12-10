@@ -14,7 +14,8 @@ public:
     MappedEdit& operator=(MappedEdit&&) noexcept = default;
 
     [[nodiscard]] static DocumentResult<MappedEdit> open(
-        const std::filesystem::path& source, std::size_t max_bytes = 64 * 1024 * 1024);
+        const std::filesystem::path& source, std::size_t max_bytes = 64 * 1024 * 1024,
+        std::shared_ptr<OperationContext> context = {});
 
     [[nodiscard]] bool is_mapped() const noexcept { return static_cast<bool>(mapping_); }
     // Views expire on resize, move assignment or destruction.
@@ -26,8 +27,12 @@ public:
         const std::filesystem::path& target, ReadLimits limits = {}) const;
 
 private:
-    explicit MappedEdit(std::size_t limit) : limit_(limit) {}
+    explicit MappedEdit(std::size_t limit, std::shared_ptr<OperationContext> context = {})
+        : context_(std::move(context)), limit_(limit) {}
 
+    std::shared_ptr<OperationContext> context_;
+    OperationContext::AllocationLease allocation_lease_;
+    OperationContext::RetainedLease retained_lease_;
     std::shared_ptr<void> mapping_;
     std::vector<std::byte> buffer_;
     std::size_t mapped_size_ = 0;

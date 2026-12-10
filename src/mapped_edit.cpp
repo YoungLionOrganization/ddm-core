@@ -2,9 +2,11 @@
 
 #include "ddm/mapped_edit.hpp"
 #include "ddm/storage.hpp"
+#include "error_boundary.hpp"
 
 #include <algorithm>
 #include <fstream>
+#include <new>
 
 #if !defined(DDM_DISABLE_MMAP) && defined(_WIN32)
 #define NOMINMAX
@@ -59,33 +61,53 @@ std::shared_ptr<void> map_private(const std::filesystem::path& path, std::size_t
 
 }  // namespace
 
-DocumentResult<MappedEdit> MappedEdit::open(const std::filesystem::path& source, std::size_t max_bytes) {
-    std::error_code status;
-    if (!std::filesystem::is_regular_file(source, status)) {
-        return failure(Code::io_error);
-    }
-    std::ifstream file(source, std::ios::binary | std::ios::ate);
-    const auto end = file.tellg();
-    if (end < 0) {
-        return failure(Code::io_error);
-    }
-    const auto length = static_cast<std::uintmax_t>(end);
-    if (length > max_bytes) {
-        return failure(Code::resource_limit);
-    }
-    const auto size = static_cast<std::size_t>(length);
-    try {
-        MappedEdit edit(max_bytes);
+DocumentResult<MappedEdit> MappedEdit::open(
+    const std::filesystem::path& source, std::size_t max_bytes,
+    std::shared_ptr<OperationContext> context) {
+    return detail::translate_document_result([&]() -> DocumentResult<MappedEdit> {
+        detail::context_checkpoint(context);
+        std::error_code status;
+        if (!std::filesystem::is_regular_file(source, status)) {
+            return failure(Code::io_error);
+        }
+        std::ifstream file(source, std::ios::binary | std::ios::ate);
+        const auto end = file.tellg();
+        if (end < 0) {
+            return failure(Code::io_error);
+        }
+        const auto length = static_cast<std::uintmax_t>(end);
+        if (length > max_bytes) {
+            return failure(Code::resource_limit);
+        }
+        if (context) {
+            detail::require_status(context->charge_input(length));
+        }
+        const auto size = static_cast<std::size_t>(length);
+        MappedEdit edit(max_bytes, context);
         edit.mapped_size_ = size;
 #if !defined(DDM_DISABLE_MMAP)
-        edit.mapping_ = map_private(source, size);
-        if (edit.mapping_) {
-            return edit;
+        if (size != 0) {
+            OperationContext::RetainedLease retained_lease;
+            if (context) {
+                auto [lease_status, lease] = OperationContext::RetainedLease::acquire(context, size);
+                detail::require_status(lease_status);
+                retained_lease = std::move(lease);
+            }
+            edit.mapping_ = map_private(source, size);
+            if (edit.mapping_) {
+                edit.retained_lease_ = std::move(retained_lease);
+                return edit;
+            }
         }
 #endif
         if (size > edit.buffer_.max_size() ||
             length > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
             return failure(Code::resource_limit);
+        }
+        if (context) {
+            auto [alloc_status, alloc_lease] = OperationContext::AllocationLease::acquire(context, size);
+            detail::require_status(alloc_status);
+            edit.allocation_lease_ = std::move(alloc_lease);
         }
         edit.buffer_.resize(size);
         if (!file.seekg(0) || (size != 0 && !file.read(reinterpret_cast<char*>(edit.buffer_.data()),
@@ -93,9 +115,7 @@ DocumentResult<MappedEdit> MappedEdit::open(const std::filesystem::path& source,
             return failure(Code::io_error);
         }
         return edit;
-    } catch (const std::bad_alloc&) {
-        return failure(Code::resource_limit);
-    }
+    });
 }
 
 std::span<std::byte> MappedEdit::bytes() noexcept {
@@ -113,28 +133,43 @@ std::span<const std::byte> MappedEdit::bytes() const noexcept {
 }
 
 std::optional<DocumentError> MappedEdit::resize(std::size_t size) {
-    if (size > limit_ || size > buffer_.max_size()) {
-        return failure(Code::resource_limit);
-    }
-    if (size == bytes().size()) {
-        return std::nullopt;
-    }
-    try {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(context_);
+        if (size > limit_ || size > buffer_.max_size()) {
+            return failure(Code::resource_limit);
+        }
+        if (size == bytes().size()) {
+            return std::nullopt;
+        }
         if (mapping_) {
+            if (context_) {
+                auto [alloc_status, next_alloc] =
+                    OperationContext::AllocationLease::acquire(context_, size);
+                detail::require_status(alloc_status);
+                allocation_lease_ = std::move(next_alloc);
+            }
             buffer_.resize(size);
             std::ranges::copy(bytes().first(std::min(size, mapped_size_)), buffer_.begin());
             mapping_.reset();
+            retained_lease_.release();
         } else {
+            if (context_) {
+                detail::require_status(allocation_lease_.resize_to(size));
+            }
             buffer_.resize(size);
         }
-    } catch (const std::bad_alloc&) {
-        return failure(Code::resource_limit);
-    }
-    return std::nullopt;
+        return std::nullopt;
+    });
 }
 
 std::optional<DocumentError> MappedEdit::publish(const std::filesystem::path& target, ReadLimits limits) const {
-    return publish_snapshot(target, bytes(), std::move(limits));
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!limits.context) {
+            limits.context = context_;
+        }
+        detail::context_checkpoint(limits.context);
+        return publish_snapshot(target, bytes(), std::move(limits));
+    });
 }
 
 }  // namespace ddm

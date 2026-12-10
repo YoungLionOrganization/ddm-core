@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "ddm/context.hpp"
 #include "ddm/transform.hpp"
 #include "ddm/view.hpp"
 
@@ -36,12 +37,37 @@ enum class DocumentErrorCode {
     key_unavailable,
     durability_uncertain,
     constraint_violation,
+    cancelled,
+    conflict,
+};
+
+enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
+
+struct FormatVersion {
+    std::uint8_t major;
+    std::uint8_t minor;
+    bool operator==(const FormatVersion&) const = default;
+};
+
+struct SchemaInfo {
+    std::uint64_t id;
+    std::uint64_t revision;
+};
+
+struct DiagnosticPath {
+    std::optional<Profile> profile{};
+    std::optional<FormatVersion> version{};
+    std::vector<std::uint64_t> section_chain{};
+    std::optional<SchemaInfo> schema{};
+    std::optional<std::uint64_t> field_id{};
+    std::optional<std::uint64_t> logical_index{};
 };
 
 struct DocumentError {
     DocumentErrorCode code;
     std::uint64_t offset;
     std::optional<std::uint64_t> field_id;
+    DiagnosticPath path{};
 };
 
 template<class T>
@@ -67,21 +93,15 @@ struct ReadLimits {
     std::function<std::optional<Aes256Key>(std::uint64_t)> blob_key{};
     // Cumulative parser allocation charges per open, section or validate_all.
     std::uint64_t max_reader_allocation_bytes = 1024ULL * 1024 * 1024;
+    // Optional unified operation budget and cancellation context.
+    std::shared_ptr<OperationContext> context{};
 };
-
-enum class Profile { standard = 1, schema = 2, packed = 3, delta = 0x0d, blob = 0x10, container = 0x14 };
 
 enum class RootKind { fields, list, sections, mixed };
 
 enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3, floating = 4, string = 5, bytes = 6,
     decimal = 7, timestamp = 8, duration = 9,
     record = 0x10, list = 0x11, map = 0x12, set = 0x13, tuple = 0x14, reference = 0x15, union_value = 0x19, opaque = 0x1a, dynamic = 0x1b };
-
-struct FormatVersion {
-    std::uint8_t major;
-    std::uint8_t minor;
-    bool operator==(const FormatVersion&) const = default;
-};
 
 struct FeatureEnvelope {
     std::uint16_t id;
@@ -137,11 +157,6 @@ struct FieldValue {
     ValueType type;
     // Integer payloads retain their full little-endian representation.
     std::vector<std::byte> bytes;
-};
-
-struct SchemaInfo {
-    std::uint64_t id;
-    std::uint64_t revision;
 };
 
 struct SchemaFieldLayout {
@@ -280,6 +295,7 @@ public:
     [[nodiscard]] DocumentResult<std::optional<StoredDeltaEdit>> delta_edit(std::uint64_t index) const;
     // An empty optional is a successful validation.
     [[nodiscard]] std::optional<DocumentError> validate_all() const;
+    [[nodiscard]] std::shared_ptr<OperationContext> operation_context() const noexcept;
 
 private:
     struct State;

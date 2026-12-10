@@ -11,7 +11,7 @@
 
 namespace ddm {
 
-enum class DecimalError { none, invalid_input, division_by_zero, inexact, resource_limit };
+enum class DecimalError { none, invalid_input, division_by_zero, inexact, resource_limit, cancelled };
 
 enum class DecimalRounding {
     exact,

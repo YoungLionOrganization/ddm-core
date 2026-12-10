@@ -172,6 +172,66 @@ void test_record_blob_and_concurrency() {
     check(blob_reader.stats().hits == 200 && blob_reader.stats().entries == 3, "concurrent readers share consistent owning values");
 }
 
+void test_operation_context() {
+    const auto list_bytes = encode_items(ValueType::unsigned_integer);
+    auto ctx = OperationContext::create();
+    {
+        ReadLimits limits;
+        limits.context = ctx;
+        const auto source = std::get<DocumentReader>(DocumentReader::open_memory(list_bytes, limits));
+        const LazyReader reader(source, {LazyCachePolicy::lru, 4096, false, ctx});
+        expect_item(reader, 0);
+        expect_item(reader, 1);
+        check(ctx->usage().retained_bytes > 0 &&
+                  ctx->usage().peak_retained_bytes >= ctx->usage().retained_bytes,
+              "lazy cache accounts retained bytes to shared context");
+    }
+    check(ctx->usage().retained_bytes == 0, "dropping lazy reader releases retained cache lease");
+
+    OperationLimits tight_limits;
+    tight_limits.max_retained_bytes = 1;
+    auto tight_ctx = OperationContext::create(tight_limits);
+    {
+        ReadLimits limits;
+        limits.context = tight_ctx;
+        const auto source = std::get<DocumentReader>(DocumentReader::open_memory(list_bytes, limits));
+        const LazyReader reader(source, {LazyCachePolicy::lru, 4096, false, tight_ctx});
+        expect_item(reader, 0);
+        check(reader.stats().entries == 0 && tight_ctx->usage().retained_bytes == 0,
+              "skip retaining cache entry when context retained budget is exhausted");
+    }
+
+    constexpr std::array payload{B{5}, B{6}, B{7}};
+    const std::array fields{StandardField{7, "item", ValueType::bytes, payload}};
+    const auto field_bytes = std::get<Bytes>(encode_standard_fields(fields));
+    const std::array chunks{BlobChunkInput{payload}};
+    const auto blob_bytes = std::get<Bytes>(encode_blob(chunks));
+
+    CancellationToken token;
+    auto cancel_ctx = OperationContext::create({}, token);
+    const LazyReader list_lazy(
+        std::get<DocumentReader>(DocumentReader::open_memory(list_bytes, {.context = cancel_ctx})),
+        {LazyCachePolicy::lru, 4096, false, cancel_ctx});
+    const LazyReader field_lazy(
+        std::get<DocumentReader>(DocumentReader::open_memory(field_bytes, {.context = cancel_ctx})),
+        {LazyCachePolicy::lru, 4096, false, cancel_ctx});
+    const LazyReader blob_lazy(
+        std::get<DocumentReader>(DocumentReader::open_memory(blob_bytes, {.context = cancel_ctx})),
+        {LazyCachePolicy::lru, 4096, false, cancel_ctx});
+
+    expect_item(list_lazy, 0);
+    check(std::holds_alternative<Value>(field_lazy.field(7)), "warm field cache");
+    check(std::get<Bytes>(blob_lazy.blob_range(0, 2)) == Bytes{B{5}, B{6}}, "warm blob cache");
+
+    token.cancel();
+    check(std::get<DocumentError>(list_lazy.at(0)).code == DocumentErrorCode::cancelled,
+          "cancelled list lookup fails even on cache hit");
+    check(std::get<DocumentError>(field_lazy.field(7)).code == DocumentErrorCode::cancelled,
+          "cancelled field lookup fails even on cache hit");
+    check(std::get<DocumentError>(blob_lazy.blob_range(0, 2)).code == DocumentErrorCode::cancelled,
+          "cancelled blob lookup fails even on cache hit");
+}
+
 }  // namespace
 
 int main() {
@@ -179,4 +239,5 @@ int main() {
     test_prefetch();
     test_fields();
     test_record_blob_and_concurrency();
+    test_operation_context();
 }

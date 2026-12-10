@@ -17,6 +17,7 @@ struct LazyOptions {
     // Synchronously read at most one extra item after two consecutive
     // successful list reads or reads of the same field across records.
     bool sequential_prefetch = false;
+    std::shared_ptr<OperationContext> context{};
 };
 
 struct LazyStats {

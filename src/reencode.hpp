@@ -4,6 +4,7 @@
 
 #include "ddm/binary.hpp"
 #include "ddm/writer.hpp"
+#include "error_boundary.hpp"
 #include "header.hpp"
 
 #include <algorithm>
@@ -17,9 +18,9 @@ namespace ddm::detail {
 class ValueReencoder {
 public:
     ValueReencoder(const DocumentReader& source, MetadataWidths widths, std::size_t limit,
-                   std::size_t max_depth)
+                   std::size_t max_depth, std::shared_ptr<OperationContext> context = {})
         : source_(source), info_(source.info()), widths_(widths), limit_(limit),
-          max_depth_(std::min<std::size_t>(max_depth, 256)) {}
+          max_depth_(std::min<std::size_t>(max_depth, 256)), context_(std::move(context)) {}
 
     [[nodiscard]] DocumentResult<std::vector<std::byte>> encode(
         ValueType type, std::span<const std::byte> input) {
@@ -31,15 +32,20 @@ public:
         std::span<const std::uint64_t> replace_path = {},
         std::span<const std::byte> replacement_payload = {},
         const std::unordered_map<std::uint64_t, std::uint64_t>* field_types = nullptr) {
-        try {
+        return translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+            context_checkpoint(context_);
+            if (context_) {
+                auto [status, acquired] = OperationContext::AllocationLease::acquire(context_, 0);
+                require_status(status);
+                alloc_lease_ = std::move(acquired);
+            }
             output_.clear();
             replacement_payload_ = replacement_payload;
             field_types_ = field_types;
             value(raw_type, input, 0, replace_path);
+            alloc_lease_.release();
             return std::move(output_);
-        } catch (const DocumentError& error) {
-            return error;
-        }
+        });
     }
 
 private:
@@ -50,10 +56,14 @@ private:
     }
 
     std::span<std::byte> append(std::size_t size) {
+        context_checkpoint(context_, output_.size());
         const auto start = output_.size();
         const auto max_size = std::min(limit_, output_.max_size());
         if (size > max_size - start) {
             fail(Code::resource_limit);
+        }
+        if (context_) {
+            require_status(alloc_lease_.add(size), output_.size());
         }
         const auto end = start + size;
         if (end > output_.capacity()) {
@@ -111,6 +121,7 @@ private:
 
     void children(ValueType type, std::span<const std::byte> input, std::size_t depth,
                   std::span<const std::uint64_t> replace_path) {
+        context_checkpoint(context_, output_.size());
         if (depth >= max_depth_) {
             fail(Code::resource_limit);
         }
@@ -131,6 +142,7 @@ private:
         }
         bool replaced_member = false;
         for (std::uint64_t i = 0; i < count; ++i) {
+            context_checkpoint(context_, output_.size());
             std::uint64_t child_id = 0;
             std::uint64_t raw_type = 0;
             if (type == ValueType::record) {
@@ -180,6 +192,11 @@ private:
 
     void value(std::uint64_t raw_type, std::span<const std::byte> input, std::size_t depth,
                std::span<const std::uint64_t> replace_path) {
+        context_checkpoint(context_, output_.size());
+        if (context_) {
+            require_status(context_->check_recursion(depth), output_.size());
+            require_status(context_->charge_work(1), output_.size());
+        }
         const auto type = resolve_type(raw_type);
         if (type == ValueType::dynamic) {
             BinaryReader reader(input);
@@ -229,6 +246,8 @@ private:
     MetadataWidths widths_;
     std::size_t limit_;
     std::size_t max_depth_;
+    std::shared_ptr<OperationContext> context_;
+    OperationContext::AllocationLease alloc_lease_;
     std::vector<std::byte> output_;
     std::span<const std::byte> replacement_payload_{};
     const std::unordered_map<std::uint64_t, std::uint64_t>* field_types_ = nullptr;

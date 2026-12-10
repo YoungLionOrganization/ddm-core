@@ -2,6 +2,7 @@
 
 #include "ddm/numeric.hpp"
 #include "ddm/binary.hpp"
+#include "error_boundary.hpp"
 
 #include <utility>
 
@@ -15,11 +16,24 @@ DocumentError numeric_error(Code code) {
 }
 
 DocumentError integer_error(IntegerError reason) {
+    if (reason == IntegerError::cancelled) {
+        return numeric_error(Code::cancelled);
+    }
     return numeric_error(reason == IntegerError::resource_limit ? Code::resource_limit : Code::invalid_structure);
 }
 
 DocumentError decimal_error(DecimalError reason) {
+    if (reason == DecimalError::cancelled) {
+        return numeric_error(Code::cancelled);
+    }
     return numeric_error(reason == DecimalError::resource_limit ? Code::resource_limit : Code::invalid_structure);
+}
+
+DecimalLimits inherit_context(const DocumentReader& reader, DecimalLimits limits) {
+    if (!limits.integer.context) {
+        limits.integer.context = reader.operation_context();
+    }
+    return limits;
 }
 
 DocumentResult<Decimal> as_decimal(const DocumentReader& context, const FieldValue& value, DecimalLimits limits) {
@@ -46,113 +60,133 @@ DocumentResult<Decimal> as_decimal(const DocumentReader& context, const FieldVal
 }  // namespace
 
 DocumentResult<Integer> decode_integer(const FieldValue& value, IntegerLimits limits) {
-    if (value.type != ValueType::integer && value.type != ValueType::unsigned_integer) {
-        return numeric_error(Code::unsupported_feature);
-    }
-    const auto kind = value.type == ValueType::integer ? IntegerKind::signed_integer : IntegerKind::unsigned_integer;
-    Integer result(kind);
-    if (const auto outcome = Integer::from_bytes(value.bytes, kind, result, limits); outcome != IntegerError::none) {
-        return integer_error(outcome);
-    }
-    return result;
+    return detail::translate_document_result([&]() -> DocumentResult<Integer> {
+        if (value.type != ValueType::integer && value.type != ValueType::unsigned_integer) {
+            return numeric_error(Code::unsupported_feature);
+        }
+        detail::context_checkpoint(limits.context);
+        const auto kind = value.type == ValueType::integer ? IntegerKind::signed_integer : IntegerKind::unsigned_integer;
+        Integer result(kind);
+        if (const auto outcome = Integer::from_bytes(value.bytes, kind, result, limits); outcome != IntegerError::none) {
+            return integer_error(outcome);
+        }
+        return result;
+    });
 }
 
 DocumentResult<FieldValue> encode_integer(const Integer& value, IntegerLimits limits) {
-    FieldValue result{value.kind() == IntegerKind::signed_integer ? ValueType::integer : ValueType::unsigned_integer, {}};
-    if (const auto outcome = value.to_bytes(result.bytes, limits); outcome != IntegerError::none) {
-        return integer_error(outcome);
-    }
-    return result;
+    return detail::translate_document_result([&]() -> DocumentResult<FieldValue> {
+        detail::context_checkpoint(limits.context);
+        FieldValue result{value.kind() == IntegerKind::signed_integer ? ValueType::integer : ValueType::unsigned_integer, {}};
+        if (const auto outcome = value.to_bytes(result.bytes, limits); outcome != IntegerError::none) {
+            return integer_error(outcome);
+        }
+        return result;
+    });
 }
 
 DocumentResult<Decimal> decode_decimal(const DocumentReader& context, const FieldValue& value, DecimalLimits limits) {
-    if (value.type != ValueType::decimal) {
-        return numeric_error(Code::unsupported_feature);
-    }
-    const auto parts = context.decimal_parts(value);
-    if (const auto* error = std::get_if<DocumentError>(&parts)) {
-        return *error;
-    }
-    const auto& [coefficient_bytes, exponent_bytes] = std::get<DecimalParts>(parts);
-    Integer coefficient;
-    Integer exponent;
-    for (const auto& [bytes, result] : {
-             std::pair{coefficient_bytes, &coefficient}, std::pair{exponent_bytes, &exponent}}) {
-        const auto outcome = Integer::from_bytes(bytes, IntegerKind::signed_integer, *result, limits.integer);
-        if (outcome != IntegerError::none) {
-            return integer_error(outcome);
+    return detail::translate_document_result([&]() -> DocumentResult<Decimal> {
+        limits = inherit_context(context, std::move(limits));
+        detail::context_checkpoint(limits.integer.context);
+        if (value.type != ValueType::decimal) {
+            return numeric_error(Code::unsupported_feature);
         }
-    }
-    Decimal result;
-    if (const auto outcome = Decimal::from_parts(coefficient, exponent, result, limits); outcome != DecimalError::none) {
-        return decimal_error(outcome);
-    }
-    return result;
+        const auto parts = context.decimal_parts(value);
+        if (const auto* error = std::get_if<DocumentError>(&parts)) {
+            return *error;
+        }
+        const auto& [coefficient_bytes, exponent_bytes] = std::get<DecimalParts>(parts);
+        Integer coefficient;
+        Integer exponent;
+        for (const auto& [bytes, result] : {
+                 std::pair{coefficient_bytes, &coefficient}, std::pair{exponent_bytes, &exponent}}) {
+            const auto outcome = Integer::from_bytes(bytes, IntegerKind::signed_integer, *result, limits.integer);
+            if (outcome != IntegerError::none) {
+                return integer_error(outcome);
+            }
+        }
+        Decimal result;
+        if (const auto outcome = Decimal::from_parts(coefficient, exponent, result, limits); outcome != DecimalError::none) {
+            return decimal_error(outcome);
+        }
+        return result;
+    });
 }
 
 DocumentResult<FieldValue> encode_decimal(const Decimal& value, std::size_t length_width, DecimalLimits limits) {
-    if (length_width == 0 || length_width > sizeof(std::uint64_t)) {
-        return numeric_error(Code::invalid_width);
-    }
-    std::vector<std::byte> coefficient;
-    std::vector<std::byte> exponent;
-    if (const auto result = value.coefficient().to_bytes(coefficient, limits.integer); result != IntegerError::none) {
-        return integer_error(result);
-    }
-    if (const auto result = value.exponent().to_bytes(exponent, limits.integer); result != IntegerError::none) {
-        return integer_error(result);
-    }
-    const auto fits_width = [length_width](std::size_t size) {
-        return length_width == sizeof(std::uint64_t) ||
-               static_cast<std::uint64_t>(size) < (std::uint64_t{1} << (length_width * 8));
-    };
-    if (!fits_width(coefficient.size()) || !fits_width(exponent.size())) {
-        return numeric_error(Code::invalid_width);
-    }
-    FieldValue result{ValueType::decimal, {}};
-    const auto header = length_width * 2;
-    if (coefficient.size() > result.bytes.max_size() - header ||
-        exponent.size() > result.bytes.max_size() - header - coefficient.size()) {
-        return numeric_error(Code::resource_limit);
-    }
-    result.bytes.resize(header + coefficient.size() + exponent.size());
-    BinaryWriter writer(result.bytes);
-    if (writer.write_uint_le(length_width, coefficient.size()) != BinaryError::none ||
-        writer.write_bytes(coefficient) != BinaryError::none ||
-        writer.write_uint_le(length_width, exponent.size()) != BinaryError::none ||
-        writer.write_bytes(exponent) != BinaryError::none) {
-        return numeric_error(Code::invalid_structure);
-    }
-    return result;
+    return detail::translate_document_result([&]() -> DocumentResult<FieldValue> {
+        detail::context_checkpoint(limits.integer.context);
+        if (length_width == 0 || length_width > sizeof(std::uint64_t)) {
+            return numeric_error(Code::invalid_width);
+        }
+        std::vector<std::byte> coefficient;
+        std::vector<std::byte> exponent;
+        if (const auto result = value.coefficient().to_bytes(coefficient, limits.integer); result != IntegerError::none) {
+            return integer_error(result);
+        }
+        if (const auto result = value.exponent().to_bytes(exponent, limits.integer); result != IntegerError::none) {
+            return integer_error(result);
+        }
+        const auto fits_width = [length_width](std::size_t size) {
+            return length_width == sizeof(std::uint64_t) ||
+                   static_cast<std::uint64_t>(size) < (std::uint64_t{1} << (length_width * 8));
+        };
+        if (!fits_width(coefficient.size()) || !fits_width(exponent.size())) {
+            return numeric_error(Code::invalid_width);
+        }
+        FieldValue result{ValueType::decimal, {}};
+        const auto header = length_width * 2;
+        if (coefficient.size() > result.bytes.max_size() - header ||
+            exponent.size() > result.bytes.max_size() - header - coefficient.size()) {
+            return numeric_error(Code::resource_limit);
+        }
+        auto [alloc_status, alloc_lease] = OperationContext::AllocationLease::acquire(
+            limits.integer.context, header + coefficient.size() + exponent.size());
+        detail::require_status(alloc_status);
+        result.bytes.resize(header + coefficient.size() + exponent.size());
+        BinaryWriter writer(result.bytes);
+        if (writer.write_uint_le(length_width, coefficient.size()) != BinaryError::none ||
+            writer.write_bytes(coefficient) != BinaryError::none ||
+            writer.write_uint_le(length_width, exponent.size()) != BinaryError::none ||
+            writer.write_bytes(exponent) != BinaryError::none) {
+            return numeric_error(Code::invalid_structure);
+        }
+        return result;
+    });
 }
 
 DocumentResult<std::strong_ordering> compare_numeric(
     const DocumentReader& context, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits) {
-    if (lhs.type != ValueType::decimal && rhs.type != ValueType::decimal) {
-        const auto left = decode_integer(lhs, limits.integer);
+    return detail::translate_document_result([&]() -> DocumentResult<std::strong_ordering> {
+        limits = inherit_context(context, std::move(limits));
+        detail::context_checkpoint(limits.integer.context);
+        if (lhs.type != ValueType::decimal && rhs.type != ValueType::decimal) {
+            const auto left = decode_integer(lhs, limits.integer);
+            if (const auto* error = std::get_if<DocumentError>(&left)) {
+                return *error;
+            }
+            const auto right = decode_integer(rhs, limits.integer);
+            if (const auto* error = std::get_if<DocumentError>(&right)) {
+                return *error;
+            }
+            return std::get<Integer>(left) <=> std::get<Integer>(right);
+        }
+        const auto left = as_decimal(context, lhs, limits);
         if (const auto* error = std::get_if<DocumentError>(&left)) {
             return *error;
         }
-        const auto right = decode_integer(rhs, limits.integer);
+        const auto right = as_decimal(context, rhs, limits);
         if (const auto* error = std::get_if<DocumentError>(&right)) {
             return *error;
         }
-        return std::get<Integer>(left) <=> std::get<Integer>(right);
-    }
-    const auto left = as_decimal(context, lhs, limits);
-    if (const auto* error = std::get_if<DocumentError>(&left)) {
-        return *error;
-    }
-    const auto right = as_decimal(context, rhs, limits);
-    if (const auto* error = std::get_if<DocumentError>(&right)) {
-        return *error;
-    }
-    auto order = std::strong_ordering::equal;
-    const auto outcome = std::get<Decimal>(left).compare(std::get<Decimal>(right), order, limits);
-    if (outcome != DecimalError::none) {
-        return decimal_error(outcome);
-    }
-    return order;
+        auto order = std::strong_ordering::equal;
+        const auto outcome = std::get<Decimal>(left).compare(std::get<Decimal>(right), order, limits);
+        if (outcome != DecimalError::none) {
+            return decimal_error(outcome);
+        }
+        return order;
+    });
 }
 
 }  // namespace ddm

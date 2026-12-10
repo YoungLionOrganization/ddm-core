@@ -9,6 +9,7 @@
 #include <array>
 #include <istream>
 #include <limits>
+#include <new>
 #include <ostream>
 
 namespace ddm::detail {
@@ -38,6 +39,9 @@ inline StreamTransferResult read_exact_checked(
     }
     try {
         input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    } catch (const std::bad_alloc&) {
+        const auto count = input.gcount() > 0 ? static_cast<std::uint64_t>(input.gcount()) : std::uint64_t{0};
+        return {DocumentError{DocumentErrorCode::resource_limit, offset + count, std::nullopt}, count};
     } catch (...) {
         const auto count = input.gcount() > 0 ? static_cast<std::uint64_t>(input.gcount()) : std::uint64_t{0};
         if (input.bad() || !input.eof()) {
@@ -69,6 +73,8 @@ inline StreamTransferResult write_exact_checked(
                 written += count;
                 continue;
             }
+        } catch (const std::bad_alloc&) {
+            return {DocumentError{DocumentErrorCode::resource_limit, offset, std::nullopt}, written};
         } catch (...) {
             return {DocumentError{DocumentErrorCode::io_error, offset, std::nullopt}, written};
         }
@@ -99,6 +105,8 @@ inline std::optional<DocumentError> read_exact_at(
         if (input.seekg(static_cast<std::streamoff>(offset))) {
             return read_exact(input, offset, bytes);
         }
+    } catch (const std::bad_alloc&) {
+        return DocumentError{DocumentErrorCode::resource_limit, offset, std::nullopt};
     } catch (...) {
         return DocumentError{DocumentErrorCode::io_error, offset, std::nullopt};
     }
@@ -123,6 +131,8 @@ public:
             if (!input_.seekg(static_cast<std::streamoff>(offset))) {
                 return DocumentError{DocumentErrorCode::io_error, offset, std::nullopt};
             }
+        } catch (const std::bad_alloc&) {
+            return DocumentError{DocumentErrorCode::resource_limit, offset, std::nullopt};
         } catch (...) {
             return DocumentError{DocumentErrorCode::io_error, offset, std::nullopt};
         }
@@ -183,6 +193,8 @@ public:
             if (!output_.seekp(static_cast<std::streamoff>(offset))) {
                 return DocumentError{DocumentErrorCode::io_error, offset, std::nullopt};
             }
+        } catch (const std::bad_alloc&) {
+            return DocumentError{DocumentErrorCode::resource_limit, offset, std::nullopt};
         } catch (...) {
             return DocumentError{DocumentErrorCode::io_error, offset, std::nullopt};
         }

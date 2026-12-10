@@ -7,6 +7,7 @@
 #include <charconv>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <utility>
 
 namespace ddm {
@@ -20,12 +21,62 @@ using enum IntegerError;
 
 struct Work {
     std::size_t left;
+    std::shared_ptr<OperationContext> context{};
+    IntegerError status = none;
+    std::uint64_t transient_bytes = 0;
 
-    bool take(std::size_t units, std::size_t times = 1) {
-        if (times != 0 && units > left / times) {
+    Work(std::size_t budget, std::shared_ptr<OperationContext> ctx = {}) noexcept
+        : left(budget), context(std::move(ctx)) {}
+
+    Work(const Work&) = delete;
+    Work& operator=(const Work&) = delete;
+
+    ~Work() {
+        if (context && transient_bytes != 0) {
+            context->release_allocation(transient_bytes);
+        }
+    }
+
+    bool checkpoint() noexcept {
+        if (context && context->checkpoint() != OperationStatus::ok) {
+            status = cancelled;
             return false;
         }
-        left -= units * times;
+        return true;
+    }
+
+    bool allocate(std::size_t bytes) noexcept {
+        if (!checkpoint()) {
+            return false;
+        }
+        if (context && bytes != 0) {
+            const auto charge = context->charge_allocation(bytes);
+            if (charge != OperationStatus::ok) {
+                status = charge == OperationStatus::cancelled ? cancelled : resource_limit;
+                return false;
+            }
+            transient_bytes += bytes;
+        }
+        return true;
+    }
+
+    bool take(std::size_t units, std::size_t times = 1) noexcept {
+        if (!checkpoint()) {
+            return false;
+        }
+        if (times != 0 && units > left / times) {
+            status = resource_limit;
+            return false;
+        }
+        const auto total = units * times;
+        if (context) {
+            const auto charge = context->charge_work(total);
+            if (charge != OperationStatus::ok) {
+                status = charge == OperationStatus::cancelled ? cancelled : resource_limit;
+                return false;
+            }
+        }
+        left -= total;
         return true;
     }
 };
@@ -34,7 +85,7 @@ std::size_t limb_count(std::size_t bits) {
     return bits / limb_bits + (bits % limb_bits != 0);
 }
 
-bool valid_limits(IntegerLimits limits) {
+bool valid_limits(const IntegerLimits& limits) {
     return limits.max_bits <= std::numeric_limits<std::size_t>::max() / 8;
 }
 
@@ -113,11 +164,11 @@ struct IntegerMath {
         value.negative_ = value.negative_ && !limbs(value).empty();
     }
 
-    static bool fits(const Integer& value, IntegerLimits limits) {
+    static bool fits(const Integer& value, const IntegerLimits& limits) {
         return valid_limits(limits) && value.bit_width() <= limits.max_bits;
     }
 
-    static IntegerError finish(Integer value, Integer& result, IntegerLimits limits) {
+    static IntegerError finish(Integer value, Integer& result, const IntegerLimits& limits) {
         if (!fits(value, limits)) {
             return resource_limit;
         }
@@ -143,14 +194,14 @@ struct IntegerMath {
 
     static IntegerError add(
         const Integer& lhs, const Integer& rhs, bool negative_rhs, Integer& result,
-        IntegerLimits limits, Work& work) {
+        const IntegerLimits& limits, Work& work) {
         auto left = limbs(lhs);
         auto right = limbs(rhs);
         bool negative = lhs.negative_;
         const bool subtract = negative != negative_rhs;
         if (!work.take(std::max(left.size(), right.size())) ||
             (subtract && left.size() == right.size() && !work.take(left.size()))) {
-            return resource_limit;
+            return work.status;
         }
         if (subtract && compare(left, right) < 0) {
             std::swap(left, right);
@@ -162,7 +213,11 @@ struct IntegerMath {
                 native(lhs) <= std::numeric_limits<Wide>::max() - native(rhs)) {
                 return finish(from_native(native(lhs) + native(rhs), negative, lhs.kind_), result, limits);
             }
-            auto output = buffer(out, std::max(left.size(), right.size()) + 1);
+            const auto out_limbs = std::max(left.size(), right.size()) + 1;
+            if (out_limbs > out.small_.size() && !work.allocate(out_limbs * sizeof(Limb))) {
+                return work.status;
+            }
+            auto output = buffer(out, out_limbs);
             Wide carry = 0;
             for (std::size_t i = 0; i < output.size(); ++i) {
                 carry += Wide{word(left, i)} + word(right, i);
@@ -170,6 +225,9 @@ struct IntegerMath {
                 carry >>= limb_bits;
             }
         } else {
+            if (left.size() > out.small_.size() && !work.allocate(left.size() * sizeof(Limb))) {
+                return work.status;
+            }
             auto output = buffer(out, left.size());
             subtract_words(left, right, output);
         }
@@ -193,7 +251,7 @@ struct IntegerMath {
     }
 
     static IntegerError multiply(
-        const Integer& lhs, const Integer& rhs, Integer& result, IntegerLimits limits, Work& work) {
+        const Integer& lhs, const Integer& rhs, Integer& result, const IntegerLimits& limits, Work& work) {
         const auto left = limbs(lhs);
         const auto right = limbs(rhs);
         const bool negative = lhs.negative_ != rhs.negative_;
@@ -201,9 +259,11 @@ struct IntegerMath {
             result = Integer(lhs.kind_);
             return none;
         }
-        if (lhs.bit_width() + rhs.bit_width() - 1 > limits.max_bits ||
-            !work.take(left.size(), right.size())) {
+        if (lhs.bit_width() + rhs.bit_width() - 1 > limits.max_bits) {
             return resource_limit;
+        }
+        if (!work.take(left.size(), right.size())) {
+            return work.status;
         }
         if (lhs.large_.empty() && rhs.large_.empty() &&
             native(lhs) <= std::numeric_limits<Wide>::max() / native(rhs)) {
@@ -211,7 +271,11 @@ struct IntegerMath {
         }
 
         Integer out(lhs.kind_);
-        auto output = buffer(out, left.size() + right.size());
+        const auto out_limbs = left.size() + right.size();
+        if (out_limbs > out.small_.size() && !work.allocate(out_limbs * sizeof(Limb))) {
+            return work.status;
+        }
+        auto output = buffer(out, out_limbs);
         for (std::size_t i = 0; i < left.size(); ++i) {
             Wide carry = 0;
             for (std::size_t j = 0; j < right.size(); ++j) {
@@ -236,14 +300,14 @@ struct IntegerMath {
         const bool negative = remainder ? lhs.negative_ : lhs.negative_ != rhs.negative_;
         if (lhs.large_.empty() && rhs.large_.empty()) {
             if (!work.take(1)) {
-                return resource_limit;
+                return work.status;
             }
             const Wide magnitude = remainder ? native(lhs) % native(rhs) : native(lhs) / native(rhs);
             result = from_native(magnitude, negative, lhs.kind_);
             return none;
         }
         if (!work.take(std::max(left.size(), right.size()))) {
-            return resource_limit;
+            return work.status;
         }
         if (compare(left, right) < 0) {
             result = remainder ? lhs : Integer(lhs.kind_);
@@ -251,14 +315,24 @@ struct IntegerMath {
         }
         const std::size_t bits = lhs.bit_width();
         if (!work.take(bits, (right.size() + 1) * 3)) {
-            return resource_limit;
+            return work.status;
         }
 
         Integer quotient(lhs.kind_);
         Integer residual(lhs.kind_);
-        const auto q = buffer(quotient, remainder ? 0 : left.size());
-        const auto r = buffer(residual, right.size() + 1);
+        const auto q_limbs = remainder ? 0 : left.size();
+        const auto r_limbs = right.size() + 1;
+        const auto alloc_limbs = (q_limbs > quotient.small_.size() ? q_limbs : 0) +
+                                 (r_limbs > residual.small_.size() ? r_limbs : 0);
+        if (alloc_limbs != 0 && !work.allocate(alloc_limbs * sizeof(Limb))) {
+            return work.status;
+        }
+        const auto q = buffer(quotient, q_limbs);
+        const auto r = buffer(residual, r_limbs);
         for (std::size_t i = bits; i-- > 0;) {
+            if ((i & 63u) == 0 && !work.checkpoint()) {
+                return work.status;
+            }
             Limb carry = bit(left, i);
             for (Limb& limb : r) {
                 const Limb high = limb >> (limb_bits - 1);
@@ -292,7 +366,7 @@ struct IntegerMath {
 
     static IntegerError bitwise(
         const Integer& lhs, const Integer& rhs, IntegerOperation operation, Integer& result,
-        IntegerLimits limits, Work& work) {
+        const IntegerLimits& limits, Work& work) {
         const auto left = limbs(lhs);
         const auto right = limbs(rhs);
         if (lhs.large_.empty() && rhs.large_.empty()) {
@@ -303,7 +377,7 @@ struct IntegerMath {
             const Wide bits = bitwise_word(a, b, operation);
             if (!negative || bits != 0) {
                 if (!work.take(std::max(left.size(), right.size()))) {
-                    return resource_limit;
+                    return work.status;
                 }
                 return finish(from_native(negative ? Wide{0} - bits : bits, negative, lhs.kind_),
                               result, limits);
@@ -311,9 +385,12 @@ struct IntegerMath {
         }
         const std::size_t count = std::max(left.size(), right.size()) + 1;
         if (!work.take(count)) {
-            return resource_limit;
+            return work.status;
         }
         Integer out(lhs.kind_);
+        if (count > out.small_.size() && !work.allocate(count * sizeof(Limb))) {
+            return work.status;
+        }
         const auto output = buffer(out, count);
         Wide left_carry = 1;
         Wide right_carry = 1;
@@ -436,468 +513,598 @@ bool Integer::operator==(const Integer& other) const noexcept {
 
 IntegerError Integer::apply(
     IntegerOperation operation, const Integer& other, Integer& result, IntegerLimits limits) const {
-    if (kind_ != other.kind_) {
-        return type_mismatch;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    if (!IntegerMath::fits(*this, limits) || !IntegerMath::fits(other, limits)) {
+    try {
+        if (kind_ != other.kind_) {
+            return type_mismatch;
+        }
+        if (!IntegerMath::fits(*this, limits) || !IntegerMath::fits(other, limits)) {
+            return resource_limit;
+        }
+        Work work{limits.max_work, limits.context};
+        switch (operation) {
+            case IntegerOperation::add:
+                return IntegerMath::add(*this, other, other.negative_, result, limits, work);
+            case IntegerOperation::subtract:
+                return IntegerMath::add(
+                    *this, other, other.bit_width() != 0 && !other.negative_, result, limits, work);
+            case IntegerOperation::multiply:
+                return IntegerMath::multiply(*this, other, result, limits, work);
+            case IntegerOperation::divide:
+            case IntegerOperation::modulo:
+                return IntegerMath::divide(*this, other, operation == IntegerOperation::modulo, result, work);
+            case IntegerOperation::bitwise_and:
+            case IntegerOperation::bitwise_or:
+            case IntegerOperation::bitwise_xor:
+                return IntegerMath::bitwise(*this, other, operation, result, limits, work);
+        }
+        return invalid_input;
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    Work work{limits.max_work};
-    switch (operation) {
-        case IntegerOperation::add:
-            return IntegerMath::add(*this, other, other.negative_, result, limits, work);
-        case IntegerOperation::subtract:
-            return IntegerMath::add(
-                *this, other, other.bit_width() != 0 && !other.negative_, result, limits, work);
-        case IntegerOperation::multiply:
-            return IntegerMath::multiply(*this, other, result, limits, work);
-        case IntegerOperation::divide:
-        case IntegerOperation::modulo:
-            return IntegerMath::divide(*this, other, operation == IntegerOperation::modulo, result, work);
-        case IntegerOperation::bitwise_and:
-        case IntegerOperation::bitwise_or:
-        case IntegerOperation::bitwise_xor:
-            return IntegerMath::bitwise(*this, other, operation, result, limits, work);
-    }
-    return invalid_input;
 }
 
 IntegerError Integer::power(const Integer& exponent, Integer& result, IntegerLimits limits) const {
-    if (exponent.negative_) {
-        return negative_exponent;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    if (!IntegerMath::fits(*this, limits) || !IntegerMath::fits(exponent, limits)) {
-        return resource_limit;
-    }
-    const auto bits = exponent.bit_width();
-    const auto exponent_words = IntegerMath::limbs(exponent);
-    const auto base_bits = bit_width();
-    if (bits == 0 || base_bits <= 1) {
-        const auto magnitude = static_cast<Wide>(bits == 0 || base_bits != 0);
-        const bool negative = negative_ && IntegerMath::bit(exponent_words, 0);
-        return IntegerMath::finish(IntegerMath::from_native(magnitude, negative, kind_), result, limits);
-    }
-    if (exponent_words.size() > 2 ||
-        IntegerMath::native(exponent) > (limits.max_bits - 1) / (base_bits - 1)) {
-        return resource_limit;
-    }
-    Work work{limits.max_work};
-    if (!work.take(bits)) {
-        return resource_limit;
-    }
-    Integer out = IntegerMath::from_native(1, false, kind_);
-    Integer factor(*this);
-    for (std::size_t i = 0; i < bits; ++i) {
-        if (IntegerMath::bit(exponent_words, i)) {
-            const auto error = IntegerMath::multiply(out, factor, out, limits, work);
-            if (error != none) {
-                return error;
+    try {
+        if (exponent.negative_) {
+            return negative_exponent;
+        }
+        if (!IntegerMath::fits(*this, limits) || !IntegerMath::fits(exponent, limits)) {
+            return resource_limit;
+        }
+        const auto bits = exponent.bit_width();
+        const auto exponent_words = IntegerMath::limbs(exponent);
+        const auto base_bits = bit_width();
+        if (bits == 0 || base_bits <= 1) {
+            const auto magnitude = static_cast<Wide>(bits == 0 || base_bits != 0);
+            const bool negative = negative_ && IntegerMath::bit(exponent_words, 0);
+            return IntegerMath::finish(IntegerMath::from_native(magnitude, negative, kind_), result, limits);
+        }
+        if (exponent_words.size() > 2 ||
+            IntegerMath::native(exponent) > (limits.max_bits - 1) / (base_bits - 1)) {
+            return resource_limit;
+        }
+        Work work{limits.max_work, limits.context};
+        if (!work.take(bits)) {
+            return work.status;
+        }
+        Integer out = IntegerMath::from_native(1, false, kind_);
+        Integer factor(*this);
+        for (std::size_t i = 0; i < bits; ++i) {
+            if (!work.checkpoint()) {
+                return work.status;
+            }
+            if (IntegerMath::bit(exponent_words, i)) {
+                const auto error = IntegerMath::multiply(out, factor, out, limits, work);
+                if (error != none) {
+                    return error;
+                }
+            }
+            if (i + 1 < bits) {
+                const auto error = IntegerMath::multiply(factor, factor, factor, limits, work);
+                if (error != none) {
+                    return error;
+                }
             }
         }
-        if (i + 1 < bits) {
-            const auto error = IntegerMath::multiply(factor, factor, factor, limits, work);
-            if (error != none) {
-                return error;
-            }
-        }
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
+        return resource_limit;
     }
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::negate(Integer& result, IntegerLimits limits) const {
-    if (!IntegerMath::fits(*this, limits) || !Work{limits.max_work}.take(IntegerMath::limbs(*this).size())) {
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
+    }
+    try {
+        Work work{limits.max_work, limits.context};
+        if (!IntegerMath::fits(*this, limits)) {
+            return resource_limit;
+        }
+        if (!work.take(IntegerMath::limbs(*this).size())) {
+            return work.status;
+        }
+        if (kind_ == IntegerKind::unsigned_integer && bit_width() != 0) {
+            return negative_unsigned;
+        }
+        Integer out(*this);
+        out.negative_ = bit_width() != 0 && !negative_;
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    if (kind_ == IntegerKind::unsigned_integer && bit_width() != 0) {
-        return negative_unsigned;
-    }
-    Integer out(*this);
-    out.negative_ = bit_width() != 0 && !negative_;
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::abs(Integer& result, IntegerLimits limits) const {
-    if (!IntegerMath::fits(*this, limits) || !Work{limits.max_work}.take(IntegerMath::limbs(*this).size())) {
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
+    }
+    try {
+        Work work{limits.max_work, limits.context};
+        if (!IntegerMath::fits(*this, limits)) {
+            return resource_limit;
+        }
+        if (!work.take(IntegerMath::limbs(*this).size())) {
+            return work.status;
+        }
+        Integer out(*this);
+        out.negative_ = false;
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    Integer out(*this);
-    out.negative_ = false;
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::shift_left(std::int64_t count, Integer& result, IntegerLimits limits) const {
-    if (count < 0) {
-        return negative_shift;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    if (!IntegerMath::fits(*this, limits)) {
-        return resource_limit;
-    }
-    const auto bits = bit_width();
-    if (bits == 0) {
-        result = Integer(kind_);
+    try {
+        if (count < 0) {
+            return negative_shift;
+        }
+        if (!IntegerMath::fits(*this, limits)) {
+            return resource_limit;
+        }
+        const auto bits = bit_width();
+        if (bits == 0) {
+            result = Integer(kind_);
+            return none;
+        }
+        if (static_cast<Wide>(count) > limits.max_bits - bits) {
+            return resource_limit;
+        }
+        const auto amount = static_cast<std::size_t>(count);
+        const auto words = IntegerMath::limbs(*this);
+        const auto size = limb_count(bits + amount);
+        Work work{limits.max_work, limits.context};
+        if (!work.take(size)) {
+            return work.status;
+        }
+        Integer out(kind_);
+        if (size > out.small_.size() && !work.allocate(size * sizeof(Limb))) {
+            return work.status;
+        }
+        auto output = IntegerMath::buffer(out, size);
+        const auto offset = amount / limb_bits;
+        const auto shift = amount % limb_bits;
+        Wide carry = 0;
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            carry |= Wide{words[i]} << shift;
+            output[i + offset] = static_cast<Limb>(carry);
+            carry >>= limb_bits;
+        }
+        if (size > words.size() + offset) {
+            output.back() = static_cast<Limb>(carry);
+        }
+        out.negative_ = negative_;
+        result = std::move(out);
         return none;
-    }
-    if (static_cast<Wide>(count) > limits.max_bits - bits) {
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    const auto amount = static_cast<std::size_t>(count);
-    const auto words = IntegerMath::limbs(*this);
-    const auto size = limb_count(bits + amount);
-    if (!Work{limits.max_work}.take(size)) {
-        return resource_limit;
-    }
-    Integer out(kind_);
-    auto output = IntegerMath::buffer(out, size);
-    const auto offset = amount / limb_bits;
-    const auto shift = amount % limb_bits;
-    Wide carry = 0;
-    for (std::size_t i = 0; i < words.size(); ++i) {
-        carry |= Wide{words[i]} << shift;
-        output[i + offset] = static_cast<Limb>(carry);
-        carry >>= limb_bits;
-    }
-    if (size > words.size() + offset) {
-        output.back() = static_cast<Limb>(carry);
-    }
-    out.negative_ = negative_;
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::shift_right(std::int64_t count, Integer& result, IntegerLimits limits) const {
-    if (count < 0) {
-        return negative_shift;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    if (!IntegerMath::fits(*this, limits)) {
-        return resource_limit;
-    }
-    if (static_cast<Wide>(count) >= bit_width()) {
-        result = IntegerMath::from_native(negative_ ? 1 : 0, negative_, kind_);
+    try {
+        if (count < 0) {
+            return negative_shift;
+        }
+        if (!IntegerMath::fits(*this, limits)) {
+            return resource_limit;
+        }
+        if (static_cast<Wide>(count) >= bit_width()) {
+            result = IntegerMath::from_native(negative_ ? 1 : 0, negative_, kind_);
+            return none;
+        }
+        const auto amount = static_cast<std::size_t>(count);
+        const auto words = IntegerMath::limbs(*this);
+        Work work{limits.max_work, limits.context};
+        if (!work.take(words.size())) {
+            return work.status;
+        }
+        const auto offset = amount / limb_bits;
+        const auto shift = amount % limb_bits;
+        const auto size = limb_count(bit_width() - amount);
+        Integer out(kind_);
+        // A negative result rounded toward minus infinity can gain one bit.
+        const auto out_limbs = negative_ ? limb_count(bit_width() - amount + 1) : size;
+        if (out_limbs > out.small_.size() && !work.allocate(out_limbs * sizeof(Limb))) {
+            return work.status;
+        }
+        auto output = IntegerMath::buffer(out, out_limbs);
+        for (std::size_t i = 0; i < size; ++i) {
+            const Wide adjacent = (Wide{IntegerMath::word(words, i + offset + 1)} << limb_bits) |
+                words[i + offset];
+            output[i] = static_cast<Limb>(adjacent >> shift);
+        }
+        const Limb discarded_mask = static_cast<Limb>((Wide{1} << shift) - 1);
+        if (negative_ && ((words[offset] & discarded_mask) != 0 ||
+                          std::any_of(words.first(offset).begin(), words.first(offset).end(),
+                                      [](Limb word) { return word != 0; }))) {
+            IntegerMath::add_one(output);
+        }
+        out.negative_ = negative_;
+        IntegerMath::normalize(out);
+        result = std::move(out);
         return none;
-    }
-    const auto amount = static_cast<std::size_t>(count);
-    const auto words = IntegerMath::limbs(*this);
-    if (!Work{limits.max_work}.take(words.size())) {
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    const auto offset = amount / limb_bits;
-    const auto shift = amount % limb_bits;
-    const auto size = limb_count(bit_width() - amount);
-    Integer out(kind_);
-    // A negative result rounded toward minus infinity can gain one bit.
-    auto output = IntegerMath::buffer(out, negative_ ? limb_count(bit_width() - amount + 1) : size);
-    for (std::size_t i = 0; i < size; ++i) {
-        const Wide adjacent = (Wide{IntegerMath::word(words, i + offset + 1)} << limb_bits) |
-            words[i + offset];
-        output[i] = static_cast<Limb>(adjacent >> shift);
-    }
-    const Limb discarded_mask = static_cast<Limb>((Wide{1} << shift) - 1);
-    if (negative_ && ((words[offset] & discarded_mask) != 0 ||
-                      std::any_of(words.first(offset).begin(), words.first(offset).end(),
-                                  [](Limb word) { return word != 0; }))) {
-        IntegerMath::add_one(output);
-    }
-    out.negative_ = negative_;
-    IntegerMath::normalize(out);
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::bitwise_not(
     Integer& result, std::size_t unsigned_width, IntegerLimits limits) const {
-    if (!IntegerMath::fits(*this, limits)) {
-        return resource_limit;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    Work work{limits.max_work};
-    if (kind_ == IntegerKind::signed_integer) {
-        if (unsigned_width != 0) {
+    try {
+        if (!IntegerMath::fits(*this, limits)) {
+            return resource_limit;
+        }
+        Work work{limits.max_work, limits.context};
+        if (kind_ == IntegerKind::signed_integer) {
+            if (unsigned_width != 0) {
+                return invalid_input;
+            }
+            const auto minus_one = from_signed(-1);
+            return IntegerMath::bitwise(*this, minus_one, IntegerOperation::bitwise_xor, result, limits, work);
+        }
+        if (unsigned_width == 0 || unsigned_width < bit_width()) {
             return invalid_input;
         }
-        const auto minus_one = from_signed(-1);
-        return IntegerMath::bitwise(*this, minus_one, IntegerOperation::bitwise_xor, result, limits, work);
-    }
-    if (unsigned_width == 0 || unsigned_width < bit_width()) {
-        return invalid_input;
-    }
-    if (unsigned_width > limits.max_bits || !work.take(limb_count(unsigned_width))) {
+        if (unsigned_width > limits.max_bits) {
+            return resource_limit;
+        }
+        if (!work.take(limb_count(unsigned_width))) {
+            return work.status;
+        }
+        Integer out(kind_);
+        const auto words = IntegerMath::limbs(*this);
+        const auto out_limbs = limb_count(unsigned_width);
+        if (out_limbs > out.small_.size() && !work.allocate(out_limbs * sizeof(Limb))) {
+            return work.status;
+        }
+        const auto output = IntegerMath::buffer(out, out_limbs);
+        for (std::size_t i = 0; i < output.size(); ++i) {
+            output[i] = ~IntegerMath::word(words, i);
+        }
+        if (unsigned_width % limb_bits != 0) {
+            output.back() &= static_cast<Limb>((Wide{1} << (unsigned_width % limb_bits)) - 1);
+        }
+        IntegerMath::normalize(out);
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    Integer out(kind_);
-    const auto words = IntegerMath::limbs(*this);
-    const auto output = IntegerMath::buffer(out, limb_count(unsigned_width));
-    for (std::size_t i = 0; i < output.size(); ++i) {
-        output[i] = ~IntegerMath::word(words, i);
-    }
-    if (unsigned_width % limb_bits != 0) {
-        output.back() &= static_cast<Limb>((Wide{1} << (unsigned_width % limb_bits)) - 1);
-    }
-    IntegerMath::normalize(out);
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::parse(
     std::string_view text, IntegerBase base, IntegerKind kind, Integer& result, IntegerLimits limits) {
-    const unsigned value_base = radix(base);
-    if (value_base == 0 || text.empty()) {
-        return invalid_input;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    if (!valid_limits(limits)) {
-        return resource_limit;
-    }
-    Work work{limits.max_work};
-    if (!work.take(text.size())) {
-        return resource_limit;
-    }
-    const bool negative = text.front() == '-';
-    if (negative || text.front() == '+') {
-        text.remove_prefix(1);
-    }
-    if ((base == IntegerBase::binary && (text.starts_with("0b") || text.starts_with("0B"))) ||
-        (base == IntegerBase::hexadecimal && (text.starts_with("0x") || text.starts_with("0X")))) {
-        text.remove_prefix(2);
-    }
-    if (text.empty()) {
-        return invalid_input;
-    }
-    const auto first = text.find_first_not_of('0');
-    if (first == std::string_view::npos) {
-        result = Integer(kind);
-        return none;
-    }
-    text.remove_prefix(first);
-    Integer out(kind);
-    if (base == IntegerBase::decimal) {
-        constexpr std::array<Limb, 10> powers{
-            1, 10, 100, 1'000, 10'000, 100'000, 1'000'000, 10'000'000, 100'000'000, 1'000'000'000,
-        };
-        while (!text.empty()) {
-            const auto count = std::min<std::size_t>(text.size(), 9);
-            Limb chunk = 0;
-            for (const char ch : text.substr(0, count)) {
-                const int digit = digit_value(ch);
+    try {
+        const unsigned value_base = radix(base);
+        if (value_base == 0 || text.empty()) {
+            return invalid_input;
+        }
+        if (!valid_limits(limits)) {
+            return resource_limit;
+        }
+        Work work{limits.max_work, limits.context};
+        if (!work.take(text.size())) {
+            return work.status;
+        }
+        const bool negative = text.front() == '-';
+        if (negative || text.front() == '+') {
+            text.remove_prefix(1);
+        }
+        if ((base == IntegerBase::binary && (text.starts_with("0b") || text.starts_with("0B"))) ||
+            (base == IntegerBase::hexadecimal && (text.starts_with("0x") || text.starts_with("0X")))) {
+            text.remove_prefix(2);
+        }
+        if (text.empty()) {
+            return invalid_input;
+        }
+        const auto first = text.find_first_not_of('0');
+        if (first == std::string_view::npos) {
+            result = Integer(kind);
+            return none;
+        }
+        text.remove_prefix(first);
+        Integer out(kind);
+        if (base == IntegerBase::decimal) {
+            constexpr std::array<Limb, 10> powers{
+                1, 10, 100, 1'000, 10'000, 100'000, 1'000'000, 10'000'000, 100'000'000, 1'000'000'000,
+            };
+            while (!text.empty()) {
+                const auto count = std::min<std::size_t>(text.size(), 9);
+                Limb chunk = 0;
+                for (const char ch : text.substr(0, count)) {
+                    const int digit = digit_value(ch);
+                    if (digit < 0 || static_cast<unsigned>(digit) >= value_base) {
+                        return invalid_input;
+                    }
+                    chunk = chunk * 10 + static_cast<Limb>(digit);
+                }
+                text.remove_prefix(count);
+                const Wide multiplier = powers[count];
+                if (out.large_.empty()) {
+                    const Wide current = IntegerMath::native(out);
+                    if (current <= (std::numeric_limits<Wide>::max() - chunk) / multiplier) {
+                        out = IntegerMath::from_native(current * multiplier + chunk, false, kind);
+                    } else {
+                        if (!work.allocate(out.small_.size() * sizeof(Limb))) {
+                            return work.status;
+                        }
+                        out.large_.assign(out.small_.begin(), out.small_.end());
+                        out.small_ = {};
+                    }
+                }
+                if (!out.large_.empty()) {
+                    if (!work.take(out.large_.size())) {
+                        return work.status;
+                    }
+                    Wide carry = chunk;
+                    for (Limb& limb : out.large_) {
+                        carry += Wide{limb} * multiplier;
+                        limb = static_cast<Limb>(carry);
+                        carry >>= limb_bits;
+                    }
+                    if (carry != 0) {
+                        out.large_.push_back(static_cast<Limb>(carry));
+                    }
+                }
+                if (out.bit_width() > limits.max_bits) {
+                    return resource_limit;
+                }
+            }
+        } else {
+            const int first_digit = digit_value(text.front());
+            if (first_digit < 0 || static_cast<unsigned>(first_digit) >= value_base) {
+                return invalid_input;
+            }
+            const auto head_bits = static_cast<std::size_t>(std::bit_width(static_cast<unsigned>(first_digit)));
+            const std::size_t digit_bits = base == IntegerBase::binary ? 1 : 4;
+            if (head_bits > limits.max_bits || text.size() - 1 > (limits.max_bits - head_bits) / digit_bits) {
+                return resource_limit;
+            }
+            const auto out_limbs = limb_count((text.size() - 1) * digit_bits + head_bits);
+            if (out_limbs > out.small_.size() && !work.allocate(out_limbs * sizeof(Limb))) {
+                return work.status;
+            }
+            const auto words = IntegerMath::buffer(out, out_limbs);
+            std::size_t offset = 0;
+            for (auto it = text.rbegin(); it != text.rend(); ++it) {
+                const int digit = digit_value(*it);
                 if (digit < 0 || static_cast<unsigned>(digit) >= value_base) {
                     return invalid_input;
                 }
-                chunk = chunk * 10 + static_cast<Limb>(digit);
-            }
-            text.remove_prefix(count);
-            const Wide multiplier = powers[count];
-            if (out.large_.empty()) {
-                const Wide current = IntegerMath::native(out);
-                if (current <= (std::numeric_limits<Wide>::max() - chunk) / multiplier) {
-                    out = IntegerMath::from_native(current * multiplier + chunk, false, kind);
-                } else {
-                    out.large_.assign(out.small_.begin(), out.small_.end());
-                    out.small_ = {};
-                }
-            }
-            if (!out.large_.empty()) {
-                if (!work.take(out.large_.size())) {
-                    return resource_limit;
-                }
-                Wide carry = chunk;
-                for (Limb& limb : out.large_) {
-                    carry += Wide{limb} * multiplier;
-                    limb = static_cast<Limb>(carry);
-                    carry >>= limb_bits;
-                }
-                if (carry != 0) {
-                    out.large_.push_back(static_cast<Limb>(carry));
-                }
-            }
-            if (out.bit_width() > limits.max_bits) {
-                return resource_limit;
+                words[offset / limb_bits] |= static_cast<Limb>(digit) << (offset % limb_bits);
+                offset += digit_bits;
             }
         }
-    } else {
-        const int first_digit = digit_value(text.front());
-        if (first_digit < 0 || static_cast<unsigned>(first_digit) >= value_base) {
-            return invalid_input;
+        if (negative && kind == IntegerKind::unsigned_integer) {
+            return negative_unsigned;
         }
-        const auto head_bits = static_cast<std::size_t>(std::bit_width(static_cast<unsigned>(first_digit)));
-        const std::size_t digit_bits = base == IntegerBase::binary ? 1 : 4;
-        if (head_bits > limits.max_bits || text.size() - 1 > (limits.max_bits - head_bits) / digit_bits) {
-            return resource_limit;
-        }
-        const auto words = IntegerMath::buffer(out, limb_count((text.size() - 1) * digit_bits + head_bits));
-        std::size_t offset = 0;
-        for (auto it = text.rbegin(); it != text.rend(); ++it) {
-            const int digit = digit_value(*it);
-            if (digit < 0 || static_cast<unsigned>(digit) >= value_base) {
-                return invalid_input;
-            }
-            words[offset / limb_bits] |= static_cast<Limb>(digit) << (offset % limb_bits);
-            offset += digit_bits;
-        }
+        out.negative_ = negative;
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
+        return resource_limit;
     }
-    if (negative && kind == IntegerKind::unsigned_integer) {
-        return negative_unsigned;
-    }
-    out.negative_ = negative;
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::to_string(IntegerBase base, std::string& result, IntegerLimits limits) const {
-    if (radix(base) == 0) {
-        return invalid_input;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    if (!IntegerMath::fits(*this, limits)) {
+    try {
+        if (radix(base) == 0) {
+            return invalid_input;
+        }
+        if (!IntegerMath::fits(*this, limits)) {
+            return resource_limit;
+        }
+        const auto bits = bit_width();
+        const auto words = IntegerMath::limbs(*this);
+        Work work{limits.max_work, limits.context};
+        if (bits == 0) {
+            if (!work.take(1)) {
+                return work.status;
+            }
+            result = "0";
+            return none;
+        }
+        std::string out;
+        if (negative_) {
+            if (!work.take(1)) {
+                return work.status;
+            }
+            out.push_back('-');
+        }
+        if (base == IntegerBase::decimal) {
+            constexpr Limb decimal_base = 1'000'000'000;
+            if (large_.empty()) {
+                std::array<char, 20> buffer{};
+                const auto converted = std::to_chars(
+                    buffer.data(), buffer.data() + buffer.size(), IntegerMath::native(*this));
+                const auto count = static_cast<std::size_t>(converted.ptr - buffer.data());
+                if (!work.take(count)) {
+                    return work.status;
+                }
+                out.append(buffer.data(), count);
+            } else {
+                if (!work.take(words.size())) {
+                    return work.status;
+                }
+                if (!work.allocate(words.size() * sizeof(Limb))) {
+                    return work.status;
+                }
+                std::vector<Limb> remaining(words.begin(), words.end());
+                const auto digits_start = out.size();
+                while (!remaining.empty()) {
+                    if (!work.take(remaining.size())) {
+                        return work.status;
+                    }
+                    Wide carry = 0;
+                    for (auto it = remaining.rbegin(); it != remaining.rend(); ++it) {
+                        const Wide value = (carry << limb_bits) | *it;
+                        *it = static_cast<Limb>(value / decimal_base);
+                        carry = value % decimal_base;
+                    }
+                    while (!remaining.empty() && remaining.back() == 0) {
+                        remaining.pop_back();
+                    }
+                    std::array<char, 9> buffer{};
+                    const auto converted = std::to_chars(buffer.data(), buffer.data() + buffer.size(), carry);
+                    const auto count = static_cast<std::size_t>(converted.ptr - buffer.data());
+                    if (!work.take(remaining.empty() ? count : buffer.size())) {
+                        return work.status;
+                    }
+                    out.append(std::make_reverse_iterator(converted.ptr),
+                               std::make_reverse_iterator(buffer.data()));
+                    if (!remaining.empty()) {
+                        out.append(buffer.size() - count, '0');
+                    }
+                }
+                std::reverse(out.begin() + static_cast<std::string::difference_type>(digits_start), out.end());
+            }
+        } else {
+            constexpr std::string_view digits = "0123456789abcdef";
+            const std::size_t digit_bits = base == IntegerBase::binary ? 1 : 4;
+            const auto count = (bits - 1) / digit_bits + 1;
+            if (!work.take(count)) {
+                return work.status;
+            }
+            if (!work.allocate(count)) {
+                return work.status;
+            }
+            out.reserve(count + out.size());
+            for (std::size_t digit = count; digit-- > 0;) {
+                const auto offset = digit * digit_bits;
+                out.push_back(digits[(words[offset / limb_bits] >> (offset % limb_bits)) &
+                                     (radix(base) - 1)]);
+            }
+        }
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    const auto bits = bit_width();
-    const auto words = IntegerMath::limbs(*this);
-    Work work{limits.max_work};
-    if (bits == 0) {
-        if (!work.take(1)) {
-            return resource_limit;
-        }
-        result = "0";
-        return none;
-    }
-    std::string out;
-    if (negative_) {
-        if (!work.take(1)) {
-            return resource_limit;
-        }
-        out.push_back('-');
-    }
-    if (base == IntegerBase::decimal) {
-        constexpr Limb decimal_base = 1'000'000'000;
-        if (large_.empty()) {
-            std::array<char, 20> buffer{};
-            const auto converted = std::to_chars(
-                buffer.data(), buffer.data() + buffer.size(), IntegerMath::native(*this));
-            const auto count = static_cast<std::size_t>(converted.ptr - buffer.data());
-            if (!work.take(count)) {
-                return resource_limit;
-            }
-            out.append(buffer.data(), count);
-        } else {
-            if (!work.take(words.size())) {
-                return resource_limit;
-            }
-            std::vector<Limb> remaining(words.begin(), words.end());
-            const auto digits_start = out.size();
-            while (!remaining.empty()) {
-                if (!work.take(remaining.size())) {
-                    return resource_limit;
-                }
-                Wide carry = 0;
-                for (auto it = remaining.rbegin(); it != remaining.rend(); ++it) {
-                    const Wide value = (carry << limb_bits) | *it;
-                    *it = static_cast<Limb>(value / decimal_base);
-                    carry = value % decimal_base;
-                }
-                while (!remaining.empty() && remaining.back() == 0) {
-                    remaining.pop_back();
-                }
-                std::array<char, 9> buffer{};
-                const auto converted = std::to_chars(buffer.data(), buffer.data() + buffer.size(), carry);
-                const auto count = static_cast<std::size_t>(converted.ptr - buffer.data());
-                if (!work.take(remaining.empty() ? count : buffer.size())) {
-                    return resource_limit;
-                }
-                out.append(std::make_reverse_iterator(converted.ptr),
-                           std::make_reverse_iterator(buffer.data()));
-                if (!remaining.empty()) {
-                    out.append(buffer.size() - count, '0');
-                }
-            }
-            std::reverse(out.begin() + static_cast<std::string::difference_type>(digits_start), out.end());
-        }
-    } else {
-        constexpr std::string_view digits = "0123456789abcdef";
-        const std::size_t digit_bits = base == IntegerBase::binary ? 1 : 4;
-        const auto count = (bits - 1) / digit_bits + 1;
-        if (!work.take(count)) {
-            return resource_limit;
-        }
-        out.reserve(count + out.size());
-        for (std::size_t digit = count; digit-- > 0;) {
-            const auto offset = digit * digit_bits;
-            out.push_back(digits[(words[offset / limb_bits] >> (offset % limb_bits)) &
-                                 (radix(base) - 1)]);
-        }
-    }
-    result = std::move(out);
-    return none;
 }
 
 IntegerError Integer::from_bytes(
     std::span<const std::byte> bytes, IntegerKind kind, Integer& result, IntegerLimits limits) {
-    if (bytes.empty()) {
-        return invalid_input;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    Work work{limits.max_work};
-    if (!valid_limits(limits) || !work.take(bytes.size())) {
+    try {
+        if (bytes.empty()) {
+            return invalid_input;
+        }
+        Work work{limits.max_work, limits.context};
+        if (!valid_limits(limits)) {
+            return resource_limit;
+        }
+        if (!work.take(bytes.size())) {
+            return work.status;
+        }
+        const bool signed_value = kind == IntegerKind::signed_integer;
+        const bool negative = signed_value && (bytes.back() & std::byte{0x80}) != std::byte{0};
+        const auto extension = negative ? std::byte{0xff} : std::byte{0};
+        while (bytes.size() > 1 && bytes.back() == extension) {
+            const auto next = bytes[bytes.size() - 2];
+            if (signed_value && ((next & std::byte{0x80}) != std::byte{0}) != negative) {
+                break;
+            }
+            bytes = bytes.first(bytes.size() - 1);
+        }
+        const auto max_bytes = (limits.max_bits + 7) / 8;
+        if (bytes.size() > max_bytes + 1) {
+            return resource_limit;
+        }
+        if (!work.take(bytes.size())) {
+            return work.status;
+        }
+        Integer out(kind);
+        const auto out_limbs = (bytes.size() + 3) / 4;
+        if (out_limbs > out.small_.size() && !work.allocate(out_limbs * sizeof(Limb))) {
+            return work.status;
+        }
+        const auto words = IntegerMath::buffer(out, out_limbs);
+        unsigned carry = 1;
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            auto value = std::to_integer<unsigned>(bytes[i]);
+            if (negative) {
+                carry += value ^ 0xff;
+                value = carry & 0xff;
+                carry >>= 8;
+            }
+            words[i / 4] |= static_cast<Limb>(value) << (8 * (i % 4));
+        }
+        out.negative_ = negative;
+        IntegerMath::normalize(out);
+        return IntegerMath::finish(std::move(out), result, limits);
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    const bool signed_value = kind == IntegerKind::signed_integer;
-    const bool negative = signed_value && (bytes.back() & std::byte{0x80}) != std::byte{0};
-    const auto extension = negative ? std::byte{0xff} : std::byte{0};
-    while (bytes.size() > 1 && bytes.back() == extension) {
-        const auto next = bytes[bytes.size() - 2];
-        if (signed_value && ((next & std::byte{0x80}) != std::byte{0}) != negative) {
-            break;
-        }
-        bytes = bytes.first(bytes.size() - 1);
-    }
-    const auto max_bytes = (limits.max_bits + 7) / 8;
-    if (bytes.size() > max_bytes + 1 || !work.take(bytes.size())) {
-        return resource_limit;
-    }
-    Integer out(kind);
-    const auto words = IntegerMath::buffer(out, (bytes.size() + 3) / 4);
-    unsigned carry = 1;
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-        auto value = std::to_integer<unsigned>(bytes[i]);
-        if (negative) {
-            carry += value ^ 0xff;
-            value = carry & 0xff;
-            carry >>= 8;
-        }
-        words[i / 4] |= static_cast<Limb>(value) << (8 * (i % 4));
-    }
-    out.negative_ = negative;
-    IntegerMath::normalize(out);
-    return IntegerMath::finish(std::move(out), result, limits);
 }
 
 IntegerError Integer::to_bytes(std::vector<std::byte>& result, IntegerLimits limits) const {
-    if (!IntegerMath::fits(*this, limits)) {
-        return resource_limit;
+    if (limits.context && limits.context->checkpoint() != OperationStatus::ok) {
+        return cancelled;
     }
-    const auto bits = bit_width();
-    std::size_t count = std::max<std::size_t>(1, (bits + 7) / 8);
-    Work work{limits.max_work};
-    const auto words = IntegerMath::limbs(*this);
-    if (kind_ == IntegerKind::signed_integer && bits != 0 && bits % 8 == 0) {
-        if (negative_ && !work.take(words.size())) {
+    try {
+        if (!IntegerMath::fits(*this, limits)) {
             return resource_limit;
         }
-        count += !negative_ || !IntegerMath::power_of_two(*this);
-    }
-    if (!work.take(count)) {
+        const auto bits = bit_width();
+        std::size_t count = std::max<std::size_t>(1, (bits + 7) / 8);
+        Work work{limits.max_work, limits.context};
+        const auto words = IntegerMath::limbs(*this);
+        if (kind_ == IntegerKind::signed_integer && bits != 0 && bits % 8 == 0) {
+            if (negative_ && !work.take(words.size())) {
+                return work.status;
+            }
+            count += !negative_ || !IntegerMath::power_of_two(*this);
+        }
+        if (!work.take(count)) {
+            return work.status;
+        }
+        if (!work.allocate(count)) {
+            return work.status;
+        }
+        std::vector<std::byte> out(count);
+        unsigned carry = 1;
+        for (std::size_t i = 0; i < count; ++i) {
+            auto value = (IntegerMath::word(words, i / 4) >> (8 * (i % 4))) & 0xff;
+            if (negative_) {
+                carry += value ^ 0xff;
+                value = carry & 0xff;
+                carry >>= 8;
+            }
+            out[i] = static_cast<std::byte>(value);
+        }
+        result = std::move(out);
+        return none;
+    } catch (const std::bad_alloc&) {
         return resource_limit;
     }
-    std::vector<std::byte> out(count);
-    unsigned carry = 1;
-    for (std::size_t i = 0; i < count; ++i) {
-        auto value = (IntegerMath::word(words, i / 4) >> (8 * (i % 4))) & 0xff;
-        if (negative_) {
-            carry += value ^ 0xff;
-            value = carry & 0xff;
-            carry >>= 8;
-        }
-        out[i] = static_cast<std::byte>(value);
-    }
-    result = std::move(out);
-    return none;
 }
 
 }  // namespace ddm

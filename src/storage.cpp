@@ -4,6 +4,7 @@
 #include "ddm/blocks.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
+#include "error_boundary.hpp"
 #include "stream_io.hpp"
 #include "header.hpp"
 
@@ -32,11 +33,19 @@ namespace {
 
 struct TemporaryFile {
     std::filesystem::path path;
+    OperationContext::TempStorageLease temp_lease;
+
+    void clear_committed() noexcept {
+        path.clear();
+        temp_lease.release();
+    }
+
     ~TemporaryFile() {
         if (!path.empty()) {
             std::error_code ignored;
             std::filesystem::remove(path, ignored);
         }
+        temp_lease.release();
     }
 };
 
@@ -46,7 +55,14 @@ DocumentError io_error(std::uint64_t offset = 0) {
 
 #ifdef _WIN32
 std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
-                                       std::span<const std::byte> bytes, TemporaryFile& temp) {
+                                       std::span<const std::byte> bytes, TemporaryFile& temp,
+                                       const std::shared_ptr<OperationContext>& context = {}) {
+    detail::context_checkpoint(context);
+    if (context) {
+        auto [status, lease] = OperationContext::TempStorageLease::acquire(context, bytes.size());
+        detail::require_status(status);
+        temp.temp_lease = std::move(lease);
+    }
     std::random_device random;
     HANDLE file = INVALID_HANDLE_VALUE;
     for (int i = 0; i < 64; ++i) {
@@ -67,6 +83,7 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
     }
     std::size_t offset = 0;
     while (offset < bytes.size()) {
+        detail::context_checkpoint(context, offset);
         constexpr DWORD chunk_size = 1024 * 1024;
         const auto count = static_cast<DWORD>(std::min<std::size_t>(chunk_size, bytes.size() - offset));
         DWORD written = 0;
@@ -99,7 +116,14 @@ bool sync_file(int fd) {
 }
 
 std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
-                                       std::span<const std::byte> bytes, TemporaryFile& temp) {
+                                       std::span<const std::byte> bytes, TemporaryFile& temp,
+                                       const std::shared_ptr<OperationContext>& context = {}) {
+    detail::context_checkpoint(context);
+    if (context) {
+        auto [status, lease] = OperationContext::TempStorageLease::acquire(context, bytes.size());
+        detail::require_status(status);
+        temp.temp_lease = std::move(lease);
+    }
     auto pattern = (directory / ".ddm-XXXXXX").native();
     const auto file = mkstemp(pattern.data());
     if (file < 0) {
@@ -108,6 +132,7 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
     temp.path = std::move(pattern);
     std::size_t offset = 0;
     while (offset < bytes.size()) {
+        detail::context_checkpoint(context, offset);
         const auto count = std::min(bytes.size() - offset,
                                     static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
         const auto written = write(file, bytes.data() + offset, count);
@@ -131,7 +156,9 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
 namespace {
 
 std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesystem::path& target,
-                                         bool replace) {
+                                         bool replace,
+                                         const std::shared_ptr<OperationContext>& context = {}) {
+    detail::context_checkpoint(context);
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
     if (!MoveFileExW(temp.path.c_str(), target.c_str(), flags)) {
@@ -141,7 +168,7 @@ std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesys
         }
         return io_error();
     }
-    temp.path.clear();
+    temp.clear_committed();
     return std::nullopt;
 #else
     if (!replace) {
@@ -154,13 +181,13 @@ std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesys
         // Remove the staging name before syncing a durable directory.
         // If unlink fails the scope guard will make a second cleanup attempt.
         if (::unlink(temp.path.c_str()) == 0) {
-            temp.path.clear();
+            temp.clear_committed();
         }
     } else {
         if (std::rename(temp.path.c_str(), target.c_str()) != 0) {
             return io_error();
         }
-        temp.path.clear();
+        temp.clear_committed();
     }
     return std::nullopt;
 #endif
@@ -192,44 +219,50 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
                                           std::span<const std::byte> bytes,
                                           ReadLimits limits, bool replace, bool durable = false,
                                           PayloadKind payload = PayloadKind::document) {
-    if (target.filename().empty()) {
-        return io_error();
-    }
-    const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
-#ifdef _WIN32
-    if (durable) {
-        return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
-    }
-#else
-    const DirectoryHandle directory_handle{
-        durable ? ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1,
-    };
-    if (durable && directory_handle.fd < 0) {
-        return io_error();
-    }
-#endif
-    TemporaryFile temp;
-    if (const auto error = write_temp(directory, bytes, temp)) {
-        return error;
-    }
-    if (payload == PayloadKind::document) {
-        const auto opened = DocumentReader::open_file(temp.path, limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) {
-            return *error;
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(limits.context);
+        if (target.filename().empty()) {
+            return io_error();
         }
-        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+        const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+#ifdef _WIN32
+        if (durable) {
+            return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+        }
+#else
+        const DirectoryHandle directory_handle{
+            durable ? ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1,
+        };
+        if (durable && directory_handle.fd < 0) {
+            return io_error();
+        }
+#endif
+        TemporaryFile temp;
+        if (const auto error = write_temp(directory, bytes, temp, limits.context)) {
             return error;
         }
-    }
-    if (const auto error = move_staged(temp, target, replace)) {
-        return error;
-    }
+        if (payload == PayloadKind::document) {
+            const auto opened = DocumentReader::open_file(temp.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) {
+                return *error;
+            }
+            if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+                return error;
+            }
+        }
+        if (const auto error = move_staged(temp, target, replace, limits.context)) {
+            return error;
+        }
+        if (limits.context) {
+            detail::require_status(limits.context->charge_output(bytes.size()));
+        }
 #ifndef _WIN32
-    if (durable && !sync_file(directory_handle.fd)) {
-        return DocumentError{DocumentErrorCode::durability_uncertain, 0, std::nullopt};
-    }
+        if (durable && !sync_file(directory_handle.fd)) {
+            return DocumentError{DocumentErrorCode::durability_uncertain, 0, std::nullopt};
+        }
 #endif
-    return std::nullopt;
+        return std::nullopt;
+    });
 }
 
 }  // namespace
@@ -237,13 +270,13 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
 std::optional<DocumentError> publish_document(const std::filesystem::path& target,
                                               std::span<const std::byte> bytes,
                                               ReadLimits limits) {
-    return publish_impl(target, bytes, limits, true);
+    return publish_impl(target, bytes, std::move(limits), true);
 }
 
 std::optional<DocumentError> publish_snapshot(const std::filesystem::path& target,
                                               std::span<const std::byte> bytes,
                                               ReadLimits limits) {
-    return publish_impl(target, bytes, limits, false);
+    return publish_impl(target, bytes, std::move(limits), false);
 }
 
 std::optional<DocumentError> publish_durable_document(const std::filesystem::path& target,
@@ -263,6 +296,10 @@ namespace {
 DocumentResult<std::vector<std::byte>> reconstruct_snapshot(
     std::span<const std::byte> base, const Sha256Digest& expected_base,
     std::span<const DeltaEdit> edits, std::size_t max_output_bytes, const ReadLimits& limits) {
+    detail::context_checkpoint(limits.context);
+    if (limits.context) {
+        detail::require_status(limits.context->charge_work(base.size()));
+    }
     const auto digest = sha256(base);
     if (const auto* error = std::get_if<TransformError>(&digest)) {
         return *error == TransformError::provider_unavailable
@@ -279,16 +316,26 @@ DocumentResult<std::vector<std::byte>> reconstruct_snapshot(
         return *error;
     }
     std::vector<std::byte> output;
+    OperationContext::AllocationLease alloc_lease;
+    if (limits.context) {
+        auto [alloc_status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+        detail::require_status(alloc_status);
+        alloc_lease = std::move(acquired);
+    }
     const auto append = [&](std::span<const std::byte> bytes) {
         if (bytes.size() > max_output_bytes - output.size() ||
             bytes.size() > output.max_size() - output.size()) {
             return false;
+        }
+        if (limits.context) {
+            detail::require_status(alloc_lease.add(bytes.size()), output.size());
         }
         output.insert(output.end(), bytes.begin(), bytes.end());
         return true;
     };
     std::size_t cursor = 0;
     for (const auto& edit : edits) {
+        detail::context_checkpoint(limits.context, edit.offset);
         if (edit.offset < cursor || edit.offset > base.size() ||
             edit.remove_bytes > base.size() - edit.offset) {
             return DocumentError{DocumentErrorCode::invalid_structure, edit.offset, std::nullopt};
@@ -302,6 +349,9 @@ DocumentResult<std::vector<std::byte>> reconstruct_snapshot(
     if (!append(base.subspan(cursor))) {
         return DocumentError{DocumentErrorCode::resource_limit, cursor, std::nullopt};
     }
+    if (limits.context) {
+        detail::require_status(limits.context->charge_output(output.size()));
+    }
     return output;
 }
 
@@ -311,383 +361,449 @@ std::optional<DocumentError> apply_snapshot_delta(
     std::span<const std::byte> base, const Sha256Digest& expected_base,
     std::span<const DeltaEdit> edits, const std::filesystem::path& target,
     std::size_t max_output_bytes, ReadLimits limits) {
-    auto output = reconstruct_snapshot(base, expected_base, edits, max_output_bytes, limits);
-    if (const auto* error = std::get_if<DocumentError>(&output)) {
-        return *error;
-    }
-    return publish_snapshot(target, std::get<std::vector<std::byte>>(output), limits);
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        auto output = reconstruct_snapshot(base, expected_base, edits, max_output_bytes, limits);
+        if (const auto* error = std::get_if<DocumentError>(&output)) {
+            return *error;
+        }
+        return publish_snapshot(target, std::get<std::vector<std::byte>>(output), limits);
+    });
 }
 
 DocumentResult<std::vector<std::byte>> reconstruct_delta_document(
     std::span<const std::byte> base, const DocumentReader& delta,
     std::size_t max_output_bytes, ReadLimits limits) {
-    const auto info = delta.delta_info();
-    if (!info || info->base_bytes != base.size()) {
-        return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
-    }
-    const auto count = delta.info().entry_count;
-    if (info->target_bytes > max_output_bytes || count > limits.max_fields) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-    }
-    std::vector<StoredDeltaEdit> stored;
-    for (std::uint64_t i = 0; i < count; ++i) {
-        auto edit = delta.delta_edit(i);
-        if (const auto* error = std::get_if<DocumentError>(&edit)) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        if (!limits.context) {
+            limits.context = delta.operation_context();
+        }
+        detail::context_checkpoint(limits.context);
+        const auto info = delta.delta_info();
+        if (!info || info->base_bytes != base.size()) {
+            return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
+        }
+        const auto count = delta.info().entry_count;
+        if (info->target_bytes > max_output_bytes || count > limits.max_fields) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        std::vector<StoredDeltaEdit> stored;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            detail::context_checkpoint(limits.context);
+            auto edit = delta.delta_edit(i);
+            if (const auto* error = std::get_if<DocumentError>(&edit)) {
+                return *error;
+            }
+            auto& entry = std::get<std::optional<StoredDeltaEdit>>(edit).value();
+            if (entry.inserted.size() > limits.max_value_bytes) {
+                return DocumentError{DocumentErrorCode::resource_limit, entry.offset, std::nullopt};
+            }
+            stored.push_back(std::move(entry));
+        }
+        std::vector<DeltaEdit> edits;
+        edits.reserve(stored.size());
+        for (const auto& edit : stored) {
+            edits.push_back(DeltaEdit{edit.offset, edit.remove_bytes, edit.inserted});
+        }
+        auto output = reconstruct_snapshot(base, info->base_digest, edits, max_output_bytes, limits);
+        if (const auto* error = std::get_if<DocumentError>(&output)) {
             return *error;
         }
-        auto& entry = std::get<std::optional<StoredDeltaEdit>>(edit).value();
-        if (entry.inserted.size() > limits.max_value_bytes) {
-            return DocumentError{DocumentErrorCode::resource_limit, entry.offset, std::nullopt};
+        const auto& bytes = std::get<std::vector<std::byte>>(output);
+        const auto digest = sha256(bytes);
+        const auto* target_digest = std::get_if<Sha256Digest>(&digest);
+        if (bytes.size() != info->target_bytes || !target_digest || *target_digest != info->target_digest) {
+            return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
         }
-        stored.push_back(std::move(entry));
-    }
-    std::vector<DeltaEdit> edits;
-    edits.reserve(stored.size());
-    for (const auto& edit : stored) {
-        edits.push_back(DeltaEdit{edit.offset, edit.remove_bytes, edit.inserted});
-    }
-    auto output = reconstruct_snapshot(base, info->base_digest, edits, max_output_bytes, limits);
-    if (const auto* error = std::get_if<DocumentError>(&output)) {
-        return *error;
-    }
-    const auto& bytes = std::get<std::vector<std::byte>>(output);
-    const auto digest = sha256(bytes);
-    const auto* target_digest = std::get_if<Sha256Digest>(&digest);
-    if (bytes.size() != info->target_bytes || !target_digest || *target_digest != info->target_digest) {
-        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
-    }
-    const auto document = DocumentReader::open_memory(bytes, limits);
-    if (const auto* error = std::get_if<DocumentError>(&document)) {
-        return *error;
-    }
-    if (const auto error = std::get<DocumentReader>(document).validate_all()) {
-        return *error;
-    }
-    return output;
+        const auto document = DocumentReader::open_memory(bytes, limits);
+        if (const auto* error = std::get_if<DocumentError>(&document)) {
+            return *error;
+        }
+        if (const auto error = std::get<DocumentReader>(document).validate_all()) {
+            return *error;
+        }
+        return output;
+    });
 }
 
 std::optional<DocumentError> apply_delta_document(
     std::span<const std::byte> base, const DocumentReader& delta, const std::filesystem::path& target,
     std::size_t max_output_bytes, ReadLimits limits) {
-    const auto reconstructed = reconstruct_delta_document(base, delta, max_output_bytes, limits);
-    if (const auto* error = std::get_if<DocumentError>(&reconstructed)) {
-        return *error;
-    }
-    return publish_snapshot(target, std::get<std::vector<std::byte>>(reconstructed), limits);
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!limits.context) {
+            limits.context = delta.operation_context();
+        }
+        const auto reconstructed = reconstruct_delta_document(base, delta, max_output_bytes, limits);
+        if (const auto* error = std::get_if<DocumentError>(&reconstructed)) {
+            return *error;
+        }
+        return publish_snapshot(target, std::get<std::vector<std::byte>>(reconstructed), limits);
+    });
 }
 
 std::optional<DocumentError> create_delta_file_streaming(
     const std::filesystem::path& base, const std::filesystem::path& revised,
     const std::filesystem::path& delta, std::size_t max_file_bytes, ReadLimits limits) {
-    using Code = DocumentErrorCode;
-    const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
-    limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
-    std::error_code status;
-    if (delta.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
-        !std::filesystem::is_regular_file(revised, status)) {
-        return io_error();
-    }
-    std::ifstream left(base, std::ios::binary);
-    std::ifstream right(revised, std::ios::binary);
-    if (!left || !right) {
-        return io_error();
-    }
-    std::array<std::uint64_t, 2> sizes{};
-    std::array<Sha256Digest, 2> hashes{};
-    const std::array paths{&base, &revised};
-    const std::array streams{&left, &right};
-    for (std::size_t i = 0; i < paths.size(); ++i) {
-        const auto opened = DocumentReader::open_file(*paths[i], limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) {
-            return *error;
-        }
-        const auto& document = std::get<DocumentReader>(opened);
-        if (const auto error = document.validate_all()) {
-            return error;
-        }
-        sizes[i] = document.info().file_bytes;
-        const auto hash = sha256_stream(*streams[i], sizes[i]);
-        if (const auto* error = std::get_if<TransformError>(&hash)) {
-            return failure(*error == TransformError::provider_unavailable ? Code::provider_unavailable
-                                                                           : Code::io_error);
-        }
-        hashes[i] = std::get<Sha256Digest>(hash);
-    }
-
-    std::array<std::byte, 64 * 1024> before;
-    std::array<std::byte, 64 * 1024> after;
-    const auto common = [&](std::uint64_t length, bool from_end) -> std::optional<std::uint64_t> {
-        std::uint64_t matched = 0;
-        while (matched < length) {
-            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(length - matched, before.size()));
-            const auto left_pos = from_end ? sizes[0] - matched - count : matched;
-            const auto right_pos = from_end ? sizes[1] - matched - count : matched;
-            const auto a = std::span{before}.first(count);
-            const auto b = std::span{after}.first(count);
-            if (detail::read_exact_at(left, left_pos, a) || detail::read_exact_at(right, right_pos, b)) {
-                return std::nullopt;
-            }
-            const auto overlap = from_end
-                ? static_cast<std::size_t>(std::mismatch(a.rbegin(), a.rend(), b.rbegin()).first - a.rbegin())
-                : static_cast<std::size_t>(std::mismatch(a.begin(), a.end(), b.begin()).first - a.begin());
-            matched += overlap;
-            if (overlap != count) {
-                break;
-            }
-        }
-        return matched;
-    };
-    const auto shortest = std::min(sizes[0], sizes[1]);
-    const auto prefix = common(shortest, false);
-    const auto suffix = prefix ? common(shortest - *prefix, true) : std::nullopt;
-    if (!prefix || !suffix) {
-        return io_error();
-    }
-
-    const auto removed = sizes[0] - *prefix - *suffix;
-    auto inserted = sizes[1] - *prefix - *suffix;
-    const auto piece = std::min(after.size(), limits.max_value_bytes);
-    if (inserted != 0 && piece == 0) {
-        return failure(Code::resource_limit);
-    }
-    const auto edits = inserted == 0 ? static_cast<std::uint64_t>(removed != 0)
-                                     : inserted / piece + (inserted % piece != 0);
-    constexpr std::size_t header_size = 113;
-    constexpr std::size_t entry_size = 24;
-    const auto budget = limits.max_file_bytes;
-    if (budget < header_size || inserted > budget - header_size ||
-        edits > (budget - header_size - inserted) / entry_size || edits > limits.max_fields) {
-        return failure(Code::resource_limit);
-    }
-
-    const auto directory = delta.has_parent_path() ? delta.parent_path() : std::filesystem::path(".");
-    TemporaryFile temp;
-    if (const auto error = write_temp(directory, {}, temp)) {
-        return error;
-    }
-    std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
-    std::uint64_t output_offset = 0;
-    const auto write = [&](std::span<const std::byte> bytes) {
-        if (detail::write_exact(output, output_offset, bytes)) {
-            return false;
-        }
-        output_offset += bytes.size();
-        return true;
-    };
-    std::array<std::byte, header_size> header{};
-    if (detail::write_bootstrap(std::span{header}.first<detail::bootstrap_size>(), {1, 1}, Profile::delta,
-                                RootKind::list, MetadataWidths{1, 1, 8, 1, 8},
-                                static_cast<std::uint16_t>(detail::bootstrap_size + 8)) !=
-        std::nullopt) {
-        return io_error();
-    }
-    BinaryWriter writer(std::span{header}.subspan(detail::bootstrap_size));
-    if (writer.write_uint_le(8, 0) != BinaryError::none ||
-        writer.write_uint_le(1, 11) != BinaryError::none ||
-        writer.write_uint_le(8, edits) != BinaryError::none ||
-        writer.write_uint_le(8, sizes[0]) != BinaryError::none ||
-        writer.write_uint_le(8, sizes[1]) != BinaryError::none ||
-        writer.write_bytes(hashes[0]) != BinaryError::none ||
-        writer.write_bytes(hashes[1]) != BinaryError::none || !write(header) ||
-        !right.seekg(static_cast<std::streamoff>(*prefix))) {
-        return io_error();
-    }
-
-    for (std::uint64_t i = 0; i < edits; ++i) {
-        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(inserted, piece));
-        const auto offset = i == 0 ? *prefix : *prefix + removed;
-        std::array<std::byte, entry_size> entry;
-        BinaryWriter fields(entry);
-        if (fields.write_uint_le(8, offset) != BinaryError::none ||
-            fields.write_uint_le(8, i == 0 ? removed : 0) != BinaryError::none ||
-            fields.write_uint_le(8, count) != BinaryError::none || !write(entry)) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
+        detail::context_checkpoint(limits.context);
+        limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
+        std::error_code status;
+        if (delta.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
+            !std::filesystem::is_regular_file(revised, status)) {
             return io_error();
         }
-        const auto bytes = std::span{after}.first(count);
-        if (count != 0 && (detail::read_exact(right, sizes[1] - *suffix - inserted, bytes) ||
-                          !write(bytes))) {
+        std::ifstream left(base, std::ios::binary);
+        std::ifstream right(revised, std::ios::binary);
+        if (!left || !right) {
             return io_error();
         }
-        inserted -= count;
-    }
-    output.close();
-    if (!output || !flush_staged(temp.path)) {
-        return io_error();
-    }
-    {
-        const auto opened = DocumentReader::open_file(temp.path, limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) {
-            return *error;
+        std::array<std::uint64_t, 2> sizes{};
+        std::array<Sha256Digest, 2> hashes{};
+        const std::array paths{&base, &revised};
+        const std::array streams{&left, &right};
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            detail::context_checkpoint(limits.context);
+            const auto opened = DocumentReader::open_file(*paths[i], limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) {
+                return *error;
+            }
+            const auto& document = std::get<DocumentReader>(opened);
+            if (const auto error = document.validate_all()) {
+                return error;
+            }
+            sizes[i] = document.info().file_bytes;
+            if (limits.context) {
+                detail::require_status(limits.context->charge_work(sizes[i]));
+            }
+            const auto hash = sha256_stream(*streams[i], sizes[i]);
+            if (const auto* error = std::get_if<TransformError>(&hash)) {
+                return failure(*error == TransformError::provider_unavailable ? Code::provider_unavailable
+                                                                               : Code::io_error);
+            }
+            hashes[i] = std::get<Sha256Digest>(hash);
         }
-        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+
+        std::array<std::byte, 64 * 1024> before;
+        std::array<std::byte, 64 * 1024> after;
+        const auto common = [&](std::uint64_t length, bool from_end) -> std::optional<std::uint64_t> {
+            std::uint64_t matched = 0;
+            while (matched < length) {
+                detail::context_checkpoint(limits.context, matched);
+                const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(length - matched, before.size()));
+                const auto left_pos = from_end ? sizes[0] - matched - count : matched;
+                const auto right_pos = from_end ? sizes[1] - matched - count : matched;
+                const auto a = std::span{before}.first(count);
+                const auto b = std::span{after}.first(count);
+                if (detail::read_exact_at(left, left_pos, a) || detail::read_exact_at(right, right_pos, b)) {
+                    return std::nullopt;
+                }
+                const auto overlap = from_end
+                    ? static_cast<std::size_t>(std::mismatch(a.rbegin(), a.rend(), b.rbegin()).first - a.rbegin())
+                    : static_cast<std::size_t>(std::mismatch(a.begin(), a.end(), b.begin()).first - a.begin());
+                matched += overlap;
+                if (overlap != count) {
+                    break;
+                }
+            }
+            return matched;
+        };
+        const auto shortest = std::min(sizes[0], sizes[1]);
+        const auto prefix = common(shortest, false);
+        const auto suffix = prefix ? common(shortest - *prefix, true) : std::nullopt;
+        if (!prefix || !suffix) {
+            return io_error();
+        }
+
+        const auto removed = sizes[0] - *prefix - *suffix;
+        auto inserted = sizes[1] - *prefix - *suffix;
+        const auto piece = std::min(after.size(), limits.max_value_bytes);
+        if (inserted != 0 && piece == 0) {
+            return failure(Code::resource_limit);
+        }
+        const auto edits = inserted == 0 ? static_cast<std::uint64_t>(removed != 0)
+                                         : inserted / piece + (inserted % piece != 0);
+        constexpr std::size_t header_size = 113;
+        constexpr std::size_t entry_size = 24;
+        const auto budget = limits.max_file_bytes;
+        if (budget < header_size || inserted > budget - header_size ||
+            edits > (budget - header_size - inserted) / entry_size || edits > limits.max_fields) {
+            return failure(Code::resource_limit);
+        }
+
+        const auto directory = delta.has_parent_path() ? delta.parent_path() : std::filesystem::path(".");
+        TemporaryFile temp;
+        if (const auto error = write_temp(directory, {}, temp, limits.context)) {
             return error;
         }
-    }
-    return move_staged(temp, delta, false);
+        std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+        std::uint64_t output_offset = 0;
+        const auto write = [&](std::span<const std::byte> bytes) {
+            if (limits.context) {
+                detail::require_status(temp.temp_lease.add(bytes.size()), output_offset);
+            }
+            if (detail::write_exact(output, output_offset, bytes)) {
+                return false;
+            }
+            output_offset += bytes.size();
+            return true;
+        };
+        std::array<std::byte, header_size> header{};
+        if (detail::write_bootstrap(std::span{header}.first<detail::bootstrap_size>(), {1, 1}, Profile::delta,
+                                    RootKind::list, MetadataWidths{1, 1, 8, 1, 8},
+                                    static_cast<std::uint16_t>(detail::bootstrap_size + 8)) !=
+            std::nullopt) {
+            return io_error();
+        }
+        BinaryWriter writer(std::span{header}.subspan(detail::bootstrap_size));
+        if (writer.write_uint_le(8, 0) != BinaryError::none ||
+            writer.write_uint_le(1, 11) != BinaryError::none ||
+            writer.write_uint_le(8, edits) != BinaryError::none ||
+            writer.write_uint_le(8, sizes[0]) != BinaryError::none ||
+            writer.write_uint_le(8, sizes[1]) != BinaryError::none ||
+            writer.write_bytes(hashes[0]) != BinaryError::none ||
+            writer.write_bytes(hashes[1]) != BinaryError::none || !write(header) ||
+            !right.seekg(static_cast<std::streamoff>(*prefix))) {
+            return io_error();
+        }
+
+        for (std::uint64_t i = 0; i < edits; ++i) {
+            detail::context_checkpoint(limits.context, output_offset);
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(inserted, piece));
+            const auto offset = i == 0 ? *prefix : *prefix + removed;
+            std::array<std::byte, entry_size> entry;
+            BinaryWriter fields(entry);
+            if (fields.write_uint_le(8, offset) != BinaryError::none ||
+                fields.write_uint_le(8, i == 0 ? removed : 0) != BinaryError::none ||
+                fields.write_uint_le(8, count) != BinaryError::none || !write(entry)) {
+                return io_error();
+            }
+            const auto bytes = std::span{after}.first(count);
+            if (count != 0 && (detail::read_exact(right, sizes[1] - *suffix - inserted, bytes) ||
+                              !write(bytes))) {
+                return io_error();
+            }
+            inserted -= count;
+        }
+        output.close();
+        if (!output || !flush_staged(temp.path)) {
+            return io_error();
+        }
+        {
+            const auto opened = DocumentReader::open_file(temp.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) {
+                return *error;
+            }
+            if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+                return error;
+            }
+        }
+        if (const auto error = move_staged(temp, delta, false, limits.context)) {
+            return error;
+        }
+        if (limits.context) {
+            detail::require_status(limits.context->charge_output(output_offset));
+        }
+        return std::nullopt;
+    });
 }
 
 std::optional<DocumentError> apply_delta_file(
     const std::filesystem::path& base, const std::filesystem::path& delta,
     const std::filesystem::path& target, std::size_t max_file_bytes, ReadLimits limits) {
-    using Code = DocumentErrorCode;
-    const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
-    std::error_code status;
-    if (target.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
-        !std::filesystem::is_regular_file(delta, status)) {
-        return io_error();
-    }
-    limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
-    std::ifstream input(base, std::ios::binary | std::ios::ate);
-    const auto end = input.tellg();
-    if (end < 0) {
-        return io_error();
-    }
-    const auto base_size = static_cast<std::uint64_t>(end);
-    if (base_size > limits.max_file_bytes) {
-        return failure(Code::resource_limit);
-    }
-    const auto opened = DocumentReader::open_file(delta, limits);
-    if (const auto* error = std::get_if<DocumentError>(&opened)) {
-        return *error;
-    }
-    const auto& patch = std::get<DocumentReader>(opened);
-    const auto info = patch.delta_info();
-    if (!info || info->base_bytes != base_size) {
-        return failure(Code::invalid_structure);
-    }
-    if (info->target_bytes > limits.max_file_bytes) {
-        return failure(Code::resource_limit);
-    }
-    const auto verify_digest = [&](std::istream& stream, std::uint64_t length,
-                                   const Sha256Digest& expected) -> std::optional<DocumentError> {
-        const auto value = sha256_stream(stream, length);
-        if (const auto* problem = std::get_if<TransformError>(&value)) {
-            return failure(*problem == TransformError::provider_unavailable ? Code::provider_unavailable
-                                                                              : Code::io_error);
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
+        detail::context_checkpoint(limits.context);
+        std::error_code status;
+        if (target.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
+            !std::filesystem::is_regular_file(delta, status)) {
+            return io_error();
         }
-        if (std::get<Sha256Digest>(value) != expected) {
-            return failure(Code::integrity_failure);
+        limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
+        std::ifstream input(base, std::ios::binary | std::ios::ate);
+        const auto end = input.tellg();
+        if (end < 0) {
+            return io_error();
         }
-        return std::nullopt;
-    };
-    if (!input.seekg(0)) {
-        return io_error();
-    }
-    if (const auto error = verify_digest(input, base_size, info->base_digest)) {
-        return error;
-    }
-    const auto validate_file = [&](const std::filesystem::path& path) -> std::optional<DocumentError> {
-        const auto document = DocumentReader::open_file(path, limits);
-        if (const auto* error = std::get_if<DocumentError>(&document)) {
-            return *error;
-        }
-        return std::get<DocumentReader>(document).validate_all();
-    };
-    if (const auto error = validate_file(base)) {
-        return error;
-    }
-    if (!input.seekg(0)) {
-        return io_error();
-    }
-
-    const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
-    TemporaryFile temp;
-    if (const auto error = write_temp(directory, {}, temp)) {
-        return error;
-    }
-    std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        return io_error();
-    }
-    std::array<char, 64 * 1024> buffer;
-    auto cursor = std::uint64_t{0};
-    const auto copy_to = [&](std::uint64_t destination) {
-        while (cursor < destination) {
-            const auto count = static_cast<std::streamsize>(
-                std::min<std::uint64_t>(destination - cursor, buffer.size()));
-            if (!input.read(buffer.data(), count) || !output.write(buffer.data(), count)) {
-                return false;
-            }
-            cursor += static_cast<std::uint64_t>(count);
-        }
-        return true;
-    };
-    for (std::uint64_t index = 0; index < patch.info().entry_count; ++index) {
-        const auto result = patch.delta_edit(index);
-        if (const auto* error = std::get_if<DocumentError>(&result)) {
-            return *error;
-        }
-        const auto& edit = std::get<std::optional<StoredDeltaEdit>>(result).value();
-        if (!copy_to(edit.offset)) {
-            return io_error(cursor);
-        }
-        cursor += edit.remove_bytes; // The delta reader validates base-coordinate extents.
-        if (!input.seekg(static_cast<std::streamoff>(cursor))) {
-            return io_error(cursor);
-        }
-        if (edit.inserted.size() > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+        const auto base_size = static_cast<std::uint64_t>(end);
+        if (base_size > limits.max_file_bytes) {
             return failure(Code::resource_limit);
         }
-        if (!edit.inserted.empty() && !output.write(reinterpret_cast<const char*>(edit.inserted.data()),
-                                                    static_cast<std::streamsize>(edit.inserted.size()))) {
-            return io_error(cursor);
+        if (limits.context) {
+            detail::require_status(limits.context->charge_input(base_size));
         }
-    }
-    if (!copy_to(base_size)) {
-        return io_error(cursor);
-    }
-    output.close();
-    if (!output || !flush_staged(temp.path)) {
-        return io_error();
-    }
-    {
-        std::ifstream staged(temp.path, std::ios::binary | std::ios::ate);
-        const auto size = staged.tellg();
-        if (size < 0 || static_cast<std::uint64_t>(size) != info->target_bytes || !staged.seekg(0)) {
-            return failure(Code::integrity_failure);
+        const auto opened = DocumentReader::open_file(delta, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
         }
-        if (const auto error = verify_digest(staged, info->target_bytes, info->target_digest)) {
+        const auto& patch = std::get<DocumentReader>(opened);
+        const auto info = patch.delta_info();
+        if (!info || info->base_bytes != base_size) {
+            return failure(Code::invalid_structure);
+        }
+        if (info->target_bytes > limits.max_file_bytes) {
+            return failure(Code::resource_limit);
+        }
+        const auto verify_digest = [&](std::istream& stream, std::uint64_t length,
+                                       const Sha256Digest& expected) -> std::optional<DocumentError> {
+            detail::context_checkpoint(limits.context);
+            if (limits.context) {
+                detail::require_status(limits.context->charge_work(length));
+            }
+            const auto value = sha256_stream(stream, length);
+            if (const auto* problem = std::get_if<TransformError>(&value)) {
+                return failure(*problem == TransformError::provider_unavailable ? Code::provider_unavailable
+                                                                                  : Code::io_error);
+            }
+            if (std::get<Sha256Digest>(value) != expected) {
+                return failure(Code::integrity_failure);
+            }
+            return std::nullopt;
+        };
+        if (!input.seekg(0)) {
+            return io_error();
+        }
+        if (const auto error = verify_digest(input, base_size, info->base_digest)) {
             return error;
         }
-    }
-    if (const auto error = validate_file(temp.path)) {
-        return error;
-    }
-    return move_staged(temp, target, false);
+        const auto validate_file = [&](const std::filesystem::path& path) -> std::optional<DocumentError> {
+            const auto document = DocumentReader::open_file(path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&document)) {
+                return *error;
+            }
+            return std::get<DocumentReader>(document).validate_all();
+        };
+        if (const auto error = validate_file(base)) {
+            return error;
+        }
+        if (!input.seekg(0)) {
+            return io_error();
+        }
+
+        const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        TemporaryFile temp;
+        if (const auto error = write_temp(directory, {}, temp, limits.context)) {
+            return error;
+        }
+        std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            return io_error();
+        }
+        std::array<char, 64 * 1024> buffer;
+        auto cursor = std::uint64_t{0};
+        const auto copy_to = [&](std::uint64_t destination) {
+            while (cursor < destination) {
+                detail::context_checkpoint(limits.context, cursor);
+                const auto count = static_cast<std::streamsize>(
+                    std::min<std::uint64_t>(destination - cursor, buffer.size()));
+                if (limits.context) {
+                    detail::require_status(temp.temp_lease.add(static_cast<std::uint64_t>(count)), cursor);
+                }
+                if (!input.read(buffer.data(), count) || !output.write(buffer.data(), count)) {
+                    return false;
+                }
+                cursor += static_cast<std::uint64_t>(count);
+            }
+            return true;
+        };
+        for (std::uint64_t index = 0; index < patch.info().entry_count; ++index) {
+            detail::context_checkpoint(limits.context, cursor);
+            const auto result = patch.delta_edit(index);
+            if (const auto* error = std::get_if<DocumentError>(&result)) {
+                return *error;
+            }
+            const auto& edit = std::get<std::optional<StoredDeltaEdit>>(result).value();
+            if (!copy_to(edit.offset)) {
+                return io_error(cursor);
+            }
+            cursor += edit.remove_bytes; // The delta reader validates base-coordinate extents.
+            if (!input.seekg(static_cast<std::streamoff>(cursor))) {
+                return io_error(cursor);
+            }
+            if (edit.inserted.size() > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+                return failure(Code::resource_limit);
+            }
+            if (limits.context && !edit.inserted.empty()) {
+                detail::require_status(temp.temp_lease.add(edit.inserted.size()), cursor);
+            }
+            if (!edit.inserted.empty() && !output.write(reinterpret_cast<const char*>(edit.inserted.data()),
+                                                        static_cast<std::streamsize>(edit.inserted.size()))) {
+                return io_error(cursor);
+            }
+        }
+        if (!copy_to(base_size)) {
+            return io_error(cursor);
+        }
+        output.close();
+        if (!output || !flush_staged(temp.path)) {
+            return io_error();
+        }
+        {
+            std::ifstream staged(temp.path, std::ios::binary | std::ios::ate);
+            const auto size = staged.tellg();
+            if (size < 0 || static_cast<std::uint64_t>(size) != info->target_bytes || !staged.seekg(0)) {
+                return failure(Code::integrity_failure);
+            }
+            if (const auto error = verify_digest(staged, info->target_bytes, info->target_digest)) {
+                return error;
+            }
+        }
+        if (const auto error = validate_file(temp.path)) {
+            return error;
+        }
+        if (const auto error = move_staged(temp, target, false, limits.context)) {
+            return error;
+        }
+        if (limits.context) {
+            detail::require_status(limits.context->charge_output(info->target_bytes));
+        }
+        return std::nullopt;
+    });
 }
 
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,
                                                    const std::filesystem::path& target,
                                                    std::size_t max_file_bytes,
                                                    ReadLimits limits) {
-    std::vector<std::byte> bytes;
-    {
-        std::ifstream input(source, std::ios::binary | std::ios::ate);
-        const auto end = input.tellg();
-        if (end < 0) {
-            return io_error();
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(limits.context);
+        std::vector<std::byte> bytes;
+        OperationContext::AllocationLease alloc_lease;
+        {
+            std::ifstream input(source, std::ios::binary | std::ios::ate);
+            const auto end = input.tellg();
+            if (end < 0) {
+                return io_error();
+            }
+            const auto size = static_cast<std::uint64_t>(end);
+            if (size > max_file_bytes || size > bytes.max_size() ||
+                size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+                return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+            }
+            if (limits.context) {
+                detail::require_status(limits.context->charge_input(size));
+                auto [alloc_status, acquired] = OperationContext::AllocationLease::acquire(limits.context, size);
+                detail::require_status(alloc_status);
+                alloc_lease = std::move(acquired);
+            }
+            bytes.resize(static_cast<std::size_t>(size));
+            if (!input.seekg(0) ||
+                (!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()),
+                                              static_cast<std::streamsize>(bytes.size())))) {
+                return io_error();
+            }
         }
-        const auto size = static_cast<std::uint64_t>(end);
-        if (size > max_file_bytes || size > bytes.max_size() ||
-            size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
-            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        const auto opened = DocumentReader::open_memory(bytes, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
         }
-        bytes.resize(static_cast<std::size_t>(size));
-        if (!input.seekg(0) ||
-            (!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()),
-                                          static_cast<std::streamsize>(bytes.size())))) {
-            return io_error();
+        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+            return error;
         }
-    }
-    const auto opened = DocumentReader::open_memory(bytes, limits);
-    if (const auto* error = std::get_if<DocumentError>(&opened)) {
-        return *error;
-    }
-    if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
-        return error;
-    }
-    bytes[5] = std::byte{1};
-    return publish_document(target, bytes, limits);
+        bytes[5] = std::byte{1};
+        return publish_document(target, bytes, limits);
+    });
 }
 
 namespace {
@@ -712,46 +828,16 @@ std::filesystem::path block_path(const std::filesystem::path& directory, const S
     return directory / (name + ".ddm-block");
 }
 
-}  // namespace
-
-DocumentResult<Bytes> load_block(const std::filesystem::path& directory, const Sha256Digest& digest,
-                                std::size_t max_block_bytes) {
-    const auto path = block_path(directory, digest);
-    std::error_code status_error;
-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, status_error))) {
-        return io_error();
-    }
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    const auto end = stream.tellg();
-    if (end < 0) {
-        return io_error();
-    }
-    const auto size = static_cast<std::uintmax_t>(end);
-    Bytes bytes;
-    if (size > max_block_bytes || size > bytes.max_size() ||
-        size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-    }
-    bytes.resize(static_cast<std::size_t>(size));
-    if (!stream.seekg(0) || (!bytes.empty() && !stream.read(
-            reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))) {
-        return io_error();
-    }
-    const auto actual = sha256(bytes);
-    if (const auto* error = std::get_if<TransformError>(&actual)) {
-        return block_error(*error);
-    }
-    if (std::get<Sha256Digest>(actual) != digest) {
-        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
-    }
-    return bytes;
-}
-
-DocumentResult<Sha256Digest> store_block(const std::filesystem::path& directory,
-                                        std::span<const std::byte> bytes,
-                                        std::size_t max_block_bytes) {
+DocumentResult<Sha256Digest> store_block_with_limits(const std::filesystem::path& directory,
+                                                     std::span<const std::byte> bytes,
+                                                     std::size_t max_block_bytes,
+                                                     const ReadLimits& limits) {
+    detail::context_checkpoint(limits.context);
     if (bytes.size() > max_block_bytes) {
         return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    if (limits.context) {
+        detail::require_status(limits.context->charge_work(bytes.size()));
     }
     const auto hashed = sha256(bytes);
     if (const auto* error = std::get_if<TransformError>(&hashed)) {
@@ -761,7 +847,7 @@ DocumentResult<Sha256Digest> store_block(const std::filesystem::path& directory,
     const auto path = block_path(directory, digest);
     std::error_code status_error;
     if (!std::filesystem::exists(std::filesystem::symlink_status(path, status_error))) {
-        const auto publication = publish_impl(path, bytes, {}, false, false, PayloadKind::content_block);
+        const auto publication = publish_impl(path, bytes, limits, false, false, PayloadKind::content_block);
         if (!publication) {
             return digest;
         }
@@ -779,25 +865,80 @@ DocumentResult<Sha256Digest> store_block(const std::filesystem::path& directory,
     return digest;
 }
 
+}  // namespace
+
+DocumentResult<Bytes> load_block(const std::filesystem::path& directory, const Sha256Digest& digest,
+                                std::size_t max_block_bytes) {
+    return detail::translate_document_result([&]() -> DocumentResult<Bytes> {
+        const auto path = block_path(directory, digest);
+        std::error_code status_error;
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, status_error))) {
+            return io_error();
+        }
+        std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        const auto end = stream.tellg();
+        if (end < 0) {
+            return io_error();
+        }
+        const auto size = static_cast<std::uintmax_t>(end);
+        Bytes bytes;
+        if (size > max_block_bytes || size > bytes.max_size() ||
+            size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        bytes.resize(static_cast<std::size_t>(size));
+        if (!stream.seekg(0) || (!bytes.empty() && !stream.read(
+                reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))) {
+            return io_error();
+        }
+        const auto actual = sha256(bytes);
+        if (const auto* error = std::get_if<TransformError>(&actual)) {
+            return block_error(*error);
+        }
+        if (std::get<Sha256Digest>(actual) != digest) {
+            return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+        }
+        return bytes;
+    });
+}
+
+DocumentResult<Sha256Digest> store_block(const std::filesystem::path& directory,
+                                        std::span<const std::byte> bytes,
+                                        std::size_t max_block_bytes) {
+    return detail::translate_document_result([&]() -> DocumentResult<Sha256Digest> {
+        return store_block_with_limits(directory, bytes, max_block_bytes, {});
+    });
+}
+
 namespace {
 
 template<class ReadBlock>
 DocumentResult<BlockSnapshot> collect_snapshot(const std::filesystem::path& directory,
                                                std::uint64_t size, std::size_t block_bytes,
                                                const ReadLimits& limits, ReadBlock read) {
+    detail::context_checkpoint(limits.context);
     const auto count = size / block_bytes + (size % block_bytes != 0);
     BlockSnapshot snapshot{size, block_bytes, {}, {}};
     if (count > limits.max_fields || count > snapshot.blocks.max_size()) {
         return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
     }
+    OperationContext::AllocationLease alloc_lease;
+    if (limits.context) {
+        auto [alloc_status, acquired] = OperationContext::AllocationLease::acquire(
+            limits.context, count * sizeof(Sha256Digest));
+        detail::require_status(alloc_status);
+        alloc_lease = std::move(acquired);
+    }
     snapshot.blocks.reserve(static_cast<std::size_t>(count));
     for (std::uint64_t offset = 0; offset < size;) {
+        detail::context_checkpoint(limits.context, offset);
         const auto length = static_cast<std::size_t>(std::min<std::uint64_t>(block_bytes, size - offset));
         const auto input = read(offset, length);
         if (const auto* error = std::get_if<DocumentError>(&input)) {
             return *error;
         }
-        const auto stored = store_block(directory, std::get<std::span<const std::byte>>(input), block_bytes);
+        const auto stored = store_block_with_limits(
+            directory, std::get<std::span<const std::byte>>(input), block_bytes, limits);
         if (const auto* error = std::get_if<DocumentError>(&stored)) {
             return *error;
         }
@@ -817,130 +958,149 @@ DocumentResult<BlockSnapshot> collect_snapshot(const std::filesystem::path& dire
 DocumentResult<BlockSnapshot> store_block_snapshot(
     const std::filesystem::path& directory, std::span<const std::byte> document,
     std::size_t block_bytes, ReadLimits limits) {
-    if (block_bytes == 0) {
-        return DocumentError{DocumentErrorCode::invalid_width, 0, std::nullopt};
-    }
-    const auto count = document.size() / block_bytes + (document.size() % block_bytes != 0);
-    if (count > limits.max_fields) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-    }
-    const auto opened = DocumentReader::open_memory(document, limits);
-    if (const auto* error = std::get_if<DocumentError>(&opened)) {
-        return *error;
-    }
-    if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
-        return *error;
-    }
-    return collect_snapshot(directory, document.size(), block_bytes, limits,
-        [document](std::uint64_t offset, std::size_t length) -> DocumentResult<std::span<const std::byte>> {
-            return document.subspan(static_cast<std::size_t>(offset), length);
-        });
+    return detail::translate_document_result([&]() -> DocumentResult<BlockSnapshot> {
+        detail::context_checkpoint(limits.context);
+        if (block_bytes == 0) {
+            return DocumentError{DocumentErrorCode::invalid_width, 0, std::nullopt};
+        }
+        const auto count = document.size() / block_bytes + (document.size() % block_bytes != 0);
+        if (count > limits.max_fields) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        const auto opened = DocumentReader::open_memory(document, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+            return *error;
+        }
+        return collect_snapshot(directory, document.size(), block_bytes, limits,
+            [document](std::uint64_t offset, std::size_t length) -> DocumentResult<std::span<const std::byte>> {
+                return document.subspan(static_cast<std::size_t>(offset), length);
+            });
+    });
 }
 
 DocumentResult<BlockSnapshot> store_block_snapshot_file(
     const std::filesystem::path& directory, const std::filesystem::path& source,
     std::size_t block_bytes, ReadLimits limits) {
-    if (block_bytes == 0) {
-        return DocumentError{DocumentErrorCode::invalid_width, 0, std::nullopt};
-    }
-    std::error_code status;
-    if (!std::filesystem::is_regular_file(source, status)) {
-        return io_error();
-    }
-    const auto opened = DocumentReader::open_file(source, limits);
-    if (const auto* error = std::get_if<DocumentError>(&opened)) {
-        return *error;
-    }
-    const auto& document = std::get<DocumentReader>(opened);
-    const auto size = document.info().file_bytes;
-    if (size / block_bytes + (size % block_bytes != 0) > limits.max_fields) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-    }
-    if (const auto error = document.validate_all()) {
-        return *error;
-    }
-    std::ifstream input(source, std::ios::binary | std::ios::ate);
-    const auto end = input.tellg();
-    if (end < 0 || static_cast<std::uint64_t>(end) != size || !input.seekg(0)) {
-        return io_error();
-    }
-    Bytes buffer;
-    const auto capacity = std::min<std::uint64_t>(block_bytes, size);
-    if (capacity > buffer.max_size() || capacity > detail::max_stream_transfer) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-    }
-    return collect_snapshot(directory, size, block_bytes, limits,
-        [&](std::uint64_t offset, std::size_t length) -> DocumentResult<std::span<const std::byte>> {
-            buffer.resize(length);
-            if (const auto error = detail::read_exact(input, offset, buffer)) {
-                return *error;
-            }
-            return std::span<const std::byte>{buffer};
-        });
+    return detail::translate_document_result([&]() -> DocumentResult<BlockSnapshot> {
+        detail::context_checkpoint(limits.context);
+        if (block_bytes == 0) {
+            return DocumentError{DocumentErrorCode::invalid_width, 0, std::nullopt};
+        }
+        std::error_code status;
+        if (!std::filesystem::is_regular_file(source, status)) {
+            return io_error();
+        }
+        const auto opened = DocumentReader::open_file(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        const auto& document = std::get<DocumentReader>(opened);
+        const auto size = document.info().file_bytes;
+        if (size / block_bytes + (size % block_bytes != 0) > limits.max_fields) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        if (const auto error = document.validate_all()) {
+            return *error;
+        }
+        std::ifstream input(source, std::ios::binary | std::ios::ate);
+        const auto end = input.tellg();
+        if (end < 0 || static_cast<std::uint64_t>(end) != size || !input.seekg(0)) {
+            return io_error();
+        }
+        Bytes buffer;
+        const auto capacity = std::min<std::uint64_t>(block_bytes, size);
+        if (capacity > buffer.max_size() || capacity > detail::max_stream_transfer) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        return collect_snapshot(directory, size, block_bytes, limits,
+            [&](std::uint64_t offset, std::size_t length) -> DocumentResult<std::span<const std::byte>> {
+                buffer.resize(length);
+                if (const auto error = detail::read_exact(input, offset, buffer)) {
+                    return *error;
+                }
+                return std::span<const std::byte>{buffer};
+            });
+    });
 }
 
 std::optional<DocumentError> restore_block_snapshot(
     const std::filesystem::path& directory, const BlockSnapshot& snapshot,
     const std::filesystem::path& target, std::size_t max_output_bytes, ReadLimits limits) {
-    if (snapshot.block_bytes == 0 || snapshot.logical_bytes == 0 ||
-        snapshot.blocks.size() != snapshot.logical_bytes / snapshot.block_bytes +
-                                  (snapshot.logical_bytes % snapshot.block_bytes != 0)) {
-        return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
-    }
-    if (snapshot.logical_bytes > max_output_bytes || snapshot.logical_bytes > limits.max_file_bytes ||
-        snapshot.blocks.size() > limits.max_fields) {
-        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-    }
-    const auto root = merkle_root(snapshot.blocks);
-    if (const auto* error = std::get_if<TransformError>(&root)) {
-        return block_error(*error);
-    }
-    if (std::get<Sha256Digest>(root) != snapshot.merkle) {
-        return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
-    }
-    if (target.filename().empty()) {
-        return io_error();
-    }
-    const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
-    TemporaryFile staged;
-    if (const auto error = write_temp(parent, {}, staged)) {
-        return error;
-    }
-    std::ofstream output(staged.path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        return io_error();
-    }
-    std::uint64_t offset = 0;
-    for (const auto& digest : snapshot.blocks) {
-        const auto length = static_cast<std::size_t>(
-            std::min<std::uint64_t>(snapshot.block_bytes, snapshot.logical_bytes - offset));
-        const auto block = load_block(directory, digest, length);
-        if (const auto* error = std::get_if<DocumentError>(&block)) {
-            return *error;
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(limits.context);
+        if (snapshot.block_bytes == 0 || snapshot.logical_bytes == 0 ||
+            snapshot.blocks.size() != snapshot.logical_bytes / snapshot.block_bytes +
+                                      (snapshot.logical_bytes % snapshot.block_bytes != 0)) {
+            return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
         }
-        const auto& bytes = std::get<Bytes>(block);
-        if (bytes.size() != length) {
-            return DocumentError{DocumentErrorCode::integrity_failure, offset, std::nullopt};
+        if (snapshot.logical_bytes > max_output_bytes || snapshot.logical_bytes > limits.max_file_bytes ||
+            snapshot.blocks.size() > limits.max_fields) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
         }
-        if (const auto error = detail::write_exact(output, offset, bytes)) {
+        const auto root = merkle_root(snapshot.blocks);
+        if (const auto* error = std::get_if<TransformError>(&root)) {
+            return block_error(*error);
+        }
+        if (std::get<Sha256Digest>(root) != snapshot.merkle) {
+            return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
+        }
+        if (target.filename().empty()) {
+            return io_error();
+        }
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        TemporaryFile staged;
+        if (const auto error = write_temp(parent, {}, staged, limits.context)) {
             return error;
         }
-        offset += length;
-    }
-    output.close();
-    if (!output || !flush_staged(staged.path)) {
-        return io_error(offset);
-    }
-    {
-        const auto opened = DocumentReader::open_file(staged.path, limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) {
-            return *error;
+        std::ofstream output(staged.path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            return io_error();
         }
-        if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+        std::uint64_t offset = 0;
+        for (const auto& digest : snapshot.blocks) {
+            detail::context_checkpoint(limits.context, offset);
+            const auto length = static_cast<std::size_t>(
+                std::min<std::uint64_t>(snapshot.block_bytes, snapshot.logical_bytes - offset));
+            const auto block = load_block(directory, digest, length);
+            if (const auto* error = std::get_if<DocumentError>(&block)) {
+                return *error;
+            }
+            const auto& bytes = std::get<Bytes>(block);
+            if (bytes.size() != length) {
+                return DocumentError{DocumentErrorCode::integrity_failure, offset, std::nullopt};
+            }
+            if (limits.context) {
+                detail::require_status(staged.temp_lease.add(bytes.size()), offset);
+            }
+            if (const auto error = detail::write_exact(output, offset, bytes)) {
+                return error;
+            }
+            offset += length;
+        }
+        output.close();
+        if (!output || !flush_staged(staged.path)) {
+            return io_error(offset);
+        }
+        {
+            const auto opened = DocumentReader::open_file(staged.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) {
+                return *error;
+            }
+            if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
+                return error;
+            }
+        }
+        if (const auto error = move_staged(staged, target, false, limits.context)) {
             return error;
         }
-    }
-    return move_staged(staged, target, false);
+        if (limits.context) {
+            detail::require_status(limits.context->charge_output(offset));
+        }
+        return std::nullopt;
+    });
 }
 
 }  // namespace ddm

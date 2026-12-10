@@ -54,7 +54,8 @@ struct DeltaEdit {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_delta_document(
     DeltaInfo info, std::span<const DeltaEdit> edits,
     std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 // Verify both digests and validate the reconstructed document in memory.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> reconstruct_delta_document(

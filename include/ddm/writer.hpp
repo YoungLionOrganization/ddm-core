@@ -19,7 +19,8 @@ struct StandardField {
 // Encode one standalone candidate StandardDDM field root. Select minimal
 // shared metadata widths while preserving the supplied payload bytes.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_standard_fields(
-    std::span<const StandardField> fields, std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::span<const StandardField> fields, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 struct MetadataWidths {
     std::size_t id;
@@ -33,11 +34,13 @@ struct MetadataWidths {
 // Context-dependent payloads require the exact widths with which they were encoded.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features = {},
-    std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     std::span<const StandardField> fields, std::span<const FeatureEnvelope> features,
-    MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024);
+    MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 // Build the required 1.1 registry envelope. Definitions
 // are supplied in ascending local ID order. Include it in a StandardDDM root.
@@ -60,7 +63,8 @@ struct FieldInput {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(
     std::span<const FieldDefinition> registry, std::span<const FieldInput> values,
     MetadataWidths widths, std::span<const FeatureEnvelope> features = {},
-    std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 // Change metadata widths of a StandardDDM field root. Nested framing is
 // re-encoded, while stable field IDs, declarations and scalar bytes survive.
@@ -175,7 +179,8 @@ struct EncodedPackedUInt {
 // Ties prefer fixed, then bit-packed, then run-length storage.
 [[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 struct ContainerSection {
     std::uint64_t id;
@@ -205,7 +210,8 @@ struct BlobCodecChunk {
     std::span<const FeatureEnvelope> features = {},
     std::optional<MetadataWidths> current_widths = std::nullopt,
     WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
-    std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 // Re-encode one StandardDDM field section inside a container (supporting
 // REFERENCE width migration) and rebuild the enclosing container directory.
@@ -255,20 +261,24 @@ struct ContainerMutation {
 // Prepare an encrypted extent for a directory entry with the same identity.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_encrypted_section(
     ContainerSection plaintext, std::uint64_t key_id, const Aes256Key& key,
-    std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob(
-    std::span<const BlobChunkInput> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::span<const BlobChunkInput> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_blob_with_codecs(
     std::span<const BlobCodecChunk> chunks, std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 // Encrypt each encoded chunk independently with a fresh nonce. The caller
 // supplies a unique identity for every independently authored blob under a key.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_authenticated_blob(
     std::span<const BlobCodecChunk> chunks, const BlobIdentity& identity, std::uint64_t key_id,
     const Aes256Key& key, std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 struct RecordValueInput {
     ValueType type;
@@ -295,7 +305,8 @@ enum class SchemaLayout {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_schema_records(
     SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 enum class SequenceLayout {
     heterogeneous = 0, variable = 1, fixed = 2, adaptive = 3, offsets = 4,
@@ -306,7 +317,8 @@ enum class SequenceLayout {
     Profile profile, SequenceLayout layout, ValueType element_type,
     std::span<const RecordValueInput> values, MetadataWidths widths,
     std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 // Write a StandardDDM or PackedDDM list whose nested RECORD fields use a
 // single required, document-local registry descriptor.
@@ -314,16 +326,19 @@ enum class SequenceLayout {
     Profile profile, SequenceLayout layout, ValueType element_type,
     std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
     MetadataWidths widths, std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_record_sequence(
     Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields,
     std::span<const RecordInput> records, SchemaLayout layout, MetadataWidths widths,
     std::size_t max_output_bytes = 64 * 1024 * 1024,
-    std::span<const FeatureEnvelope> features = {});
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {});
 
 [[nodiscard]] DocumentResult<std::vector<std::byte>> repack_sequence(
     const DocumentReader& source, Profile target, SequenceLayout layout,
-    std::size_t max_output_bytes = 64 * 1024 * 1024);
+    std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
 
 }  // namespace ddm

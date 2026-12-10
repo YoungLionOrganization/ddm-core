@@ -2,10 +2,13 @@
 
 #pragma once
 
+#include "ddm/context.hpp"
+
 #include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +29,7 @@ enum class IntegerError {
     negative_shift,
     native_overflow,
     resource_limit,
+    cancelled,
 };
 
 enum class IntegerOperation {
@@ -44,6 +48,7 @@ struct IntegerLimits {
     // limb and digit operations performed by a single call.
     std::size_t max_bits = 65'536;
     std::size_t max_work = 64 * 1024 * 1024;
+    std::shared_ptr<OperationContext> context{};
 };
 
 // Stores an INT or UINT independently of its physical DDM payload width.
