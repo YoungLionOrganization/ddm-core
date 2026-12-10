@@ -1407,6 +1407,384 @@ void test_width_planning_and_boundaries() {
     }
 }
 
+void test_lazy_composite_and_streaming_canonical() {
+    const auto push_u16 = [](std::vector<B>& out, std::uint16_t v) {
+        out.push_back(static_cast<B>(v & 0xffu));
+        out.push_back(static_cast<B>((v >> 8) & 0xffu));
+    };
+    const auto push_u32 = [](std::vector<B>& out, std::uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i) {
+            out.push_back(static_cast<B>((v >> (i * 8u)) & 0xffu));
+        }
+    };
+    const auto typed_item2 = [&](std::uint16_t type, std::span<const B> payload) {
+        std::vector<B> out;
+        push_u16(out, type);
+        push_u16(out, static_cast<std::uint16_t>(payload.size()));
+        out.insert(out.end(), payload.begin(), payload.end());
+        return out;
+    };
+    const auto rec_field2 = [&](std::uint8_t id, std::span<const B> payload) {
+        std::vector<B> out;
+        out.push_back(static_cast<B>(id));
+        push_u16(out, static_cast<std::uint16_t>(payload.size()));
+        out.insert(out.end(), payload.begin(), payload.end());
+        return out;
+    };
+    const auto make_seq2 = [&](std::span<const std::vector<B>> items, bool is_map = false) {
+        std::vector<B> out;
+        push_u16(out, static_cast<std::uint16_t>(is_map ? items.size() / 2 : items.size()));
+        for (const auto& item : items) {
+            out.insert(out.end(), item.begin(), item.end());
+        }
+        return out;
+    };
+
+    constexpr ddm::TypeRegistryIdentity catalog{{B{1}, B{2}}, 1};
+    const std::array custom_types{
+        ddm::TypeDefinition{0x0100, {B{9}}, 3, ddm::ValueType::unsigned_integer, "demo", "counter"},
+    };
+    const auto type_env = std::get<ddm::FeatureEnvelope>(ddm::encode_type_registry(catalog, custom_types));
+    const std::array features{type_env};
+    std::vector<std::string> extra_names;
+    extra_names.reserve(24);
+    std::vector<ddm::FieldDefinition> defs;
+    defs.push_back({1, "root", ddm::ValueType::record});
+    defs.push_back({2, "dyn", ddm::ValueType::dynamic});
+    defs.push_back({3, "mp", ddm::ValueType::map});
+    defs.push_back({4, "lst", ddm::ValueType::list});
+    defs.push_back({5, "txt", ddm::ValueType::string});
+    defs.push_back({6, "uni", ddm::ValueType::union_value});
+    defs.push_back({7, "cu", static_cast<ddm::ValueType>(0x0100)});
+    for (std::uint64_t fid = 8; fid <= 30; ++fid) {
+        const auto& name = extra_names.emplace_back("u" + std::to_string(fid));
+        defs.push_back({fid, name, ddm::ValueType::unsigned_integer});
+    }
+
+    const auto x_bytes = std::as_bytes(std::span{"x", 1});
+    const auto y_bytes = std::as_bytes(std::span{"y", 1});
+    const auto a_bytes = std::as_bytes(std::span{"a", 1});
+    const auto b_bytes = std::as_bytes(std::span{"b", 1});
+    const std::array inner_list_items{
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::string), x_bytes),
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::string), y_bytes),
+    };
+    const auto inner_list = make_seq2(inner_list_items);
+    const std::array seven_bytes{B{7}};
+    const std::array map_items{
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::string), b_bytes),
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::list), inner_list),
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::string), a_bytes),
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::unsigned_integer), seven_bytes),
+    };
+    const auto map_val = make_seq2(map_items, true);
+    constexpr std::array bool_one{B{1}};
+    constexpr std::array raw_ab{B{0xaa}, B{0xbb}};
+    const std::array tuple_items{
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::boolean), bool_one),
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::bytes), raw_ab),
+    };
+    const auto tuple_val = make_seq2(tuple_items);
+    const auto uni_val = typed_item2(static_cast<std::uint16_t>(ddm::ValueType::tuple), tuple_val);
+    constexpr std::array cu_val{B{9}, B{0}};
+    std::vector<B> dyn_list_payload;
+    push_u16(dyn_list_payload, 0x0100);
+    dyn_list_payload.insert(dyn_list_payload.end(), cu_val.begin(), cu_val.end());
+
+    const std::array root_fields{
+        rec_field2(6, uni_val),
+        rec_field2(3, map_val),
+        rec_field2(2, dyn_list_payload),
+        rec_field2(5, std::as_bytes(std::span{"hello", 5})),
+    };
+    const auto root_bytes = make_seq2(root_fields);
+    const auto doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        defs, std::array{ddm::FieldInput{1, root_bytes}}, {1, 2, 2, 1, 1}, features));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(doc));
+    check(!reader.validate_all(), "validate lazy/streaming test fixture");
+
+    // 1. Zero-copy borrowed views and bounds checks.
+    const auto root_view = std::get<std::optional<ddm::FieldValueView>>(reader.field_view(1));
+    check(root_view.has_value(), "load root field_view zero-copy");
+    const auto root_span = root_view->payload.bytes();
+    const ddm::BorrowedFieldValue root_borrowed{root_view->type, root_span};
+    const auto within_root = [&](std::span<const B> s) {
+        return !s.empty() && s.data() >= root_span.data() &&
+               s.data() + s.size() <= root_span.data() + root_span.size();
+    };
+    const auto mv = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_field_view(root_borrowed, 3));
+    check(mv && within_root(mv->bytes), "nested_field_view borrows zero-copy span inside parent");
+    const auto me0 = std::get<std::optional<ddm::BorrowedMapEntry>>(reader.map_entry_view(*mv, 0));
+    check(me0 && within_root(me0->key.bytes) && within_root(me0->value.bytes) &&
+              std::ranges::equal(me0->key.bytes, b_bytes),
+          "map_entry_view borrows key and composite value spans zero-copy");
+    const auto elem1 = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_at_view(me0->value, 1));
+    check(elem1 && within_root(elem1->bytes) && std::ranges::equal(elem1->bytes, y_bytes),
+          "nested_at_view borrows list element span zero-copy");
+    const auto cu_v = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_field_view(root_borrowed, 2));
+    check(cu_v && static_cast<unsigned>(cu_v->type) == 0x0100 && std::ranges::equal(cu_v->bytes, cu_val),
+          "nested_field_view unwraps dynamic custom scalar zero-copy");
+    const auto uv = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_field_view(root_borrowed, 6));
+    const auto u_tup = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_at_view(*uv, 0));
+    const auto u_b = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_at_view(*u_tup, 1));
+    check(u_b && within_root(u_b->bytes) && std::ranges::equal(u_b->bytes, raw_ab),
+          "nested_at_view traverses union and tuple zero-copy");
+    check(!std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_field_view(root_borrowed, 99)),
+          "absent nested field view returns nullopt");
+    check(!std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_at_view(me0->value, 99)),
+          "out-of-bounds nested_at_view returns nullopt");
+    check(!std::get<std::optional<ddm::BorrowedMapEntry>>(reader.map_entry_view(*mv, 99)),
+          "out-of-bounds map_entry_view returns nullopt");
+    check(std::get<DocumentError>(reader.nested_at_view(root_borrowed, 0)).code == DocumentErrorCode::invalid_structure &&
+          std::get<DocumentError>(reader.nested_field_view(*mv, 1)).code == DocumentErrorCode::invalid_structure &&
+          std::get<DocumentError>(reader.map_entry_view(root_borrowed, 0)).code == DocumentErrorCode::invalid_structure,
+          "wrong container type fails cleanly in borrowed views");
+
+    // Lazy skipping of unrequested invalid trailing element and early-stop traversal.
+    const std::array bad_tail_items{
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::string), a_bytes),
+        typed_item2(static_cast<std::uint16_t>(ddm::ValueType::string), std::array{B{0xff}}),
+    };
+    const auto bad_list = make_seq2(bad_tail_items);
+    const ddm::BorrowedFieldValue bad_borrowed{ddm::ValueType::list, bad_list};
+    check(std::ranges::equal(
+              std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_at_view(bad_borrowed, 0))->bytes, a_bytes),
+          "nested_at_view returns index 0 without validating invalid element 1");
+    check(std::get<DocumentError>(reader.nested_at_view(bad_borrowed, 1)).code == DocumentErrorCode::invalid_utf8,
+          "nested_at_view rejects malformed requested element");
+
+    // 2. Iterative composite traversal order, early stop, depth/node/cancellation limits.
+    std::vector<std::uint64_t> visit_depths;
+    std::vector<bool> map_flags;
+    check(!reader.visit_composite_iterative(root_borrowed, [&](const ddm::CompositeNodeView& node) {
+        visit_depths.push_back(node.depth);
+        if (node.container_type == ddm::ValueType::map) {
+            map_flags.push_back(node.is_map_key);
+        }
+        return true;
+    }),
+          "iterative traversal succeeds across mixed nested composites");
+    check(visit_depths.front() == 0 && !visit_depths.empty() &&
+              std::ranges::count(map_flags, true) == 2 && std::ranges::count(map_flags, false) == 2,
+          "visit_composite_iterative tracks depth and map key/value flags");
+    std::size_t stopped_count = 0;
+    check(!reader.visit_composite_iterative(bad_borrowed, [&](const ddm::CompositeNodeView&) {
+        ++stopped_count;
+        return stopped_count < 2;
+    }) && stopped_count == 2,
+          "visit_composite_iterative stops cleanly before invalid sibling on early false");
+
+    ddm::ReadLimits shallow_limits;
+    shallow_limits.max_value_depth = 1;
+    const auto shallow_reader = std::get<DocumentReader>(DocumentReader::open_memory(doc, shallow_limits));
+    check(shallow_reader.visit_composite_iterative(root_borrowed, [](const ddm::CompositeNodeView&) { return true; })
+              ->code == DocumentErrorCode::resource_limit,
+          "visit_composite_iterative enforces max_value_depth");
+
+    const auto node_ctx = ddm::OperationContext::create({.max_nodes = 2});
+    ddm::ReadLimits node_limits;
+    node_limits.context = node_ctx;
+    const auto node_reader = std::get<DocumentReader>(DocumentReader::open_memory(doc, node_limits));
+    check(node_reader.visit_composite_iterative(root_borrowed, [](const ddm::CompositeNodeView&) { return true; })
+              ->code == DocumentErrorCode::resource_limit,
+          "visit_composite_iterative enforces OperationLimits::max_nodes");
+
+    const auto cancel_ctx = ddm::OperationContext::create();
+    ddm::ReadLimits cancel_limits;
+    cancel_limits.context = cancel_ctx;
+    const auto cancel_reader = std::get<DocumentReader>(DocumentReader::open_memory(doc, cancel_limits));
+    check(cancel_reader.visit_composite_iterative(root_borrowed, [&](const ddm::CompositeNodeView&) {
+        cancel_ctx->cancel();
+        return true;
+    })->code == DocumentErrorCode::cancelled,
+          "visit_composite_iterative observes mid-traversal cancellation");
+
+    // 3. Streaming canonical parity across all scalar types, unsorted composites, and >8-item batched sorting.
+    const auto stream_collect = [&](const DocumentReader& r, ddm::BorrowedFieldValue v) {
+        std::vector<B> collected;
+        const auto err = r.stream_canonical_bytes(v, [&](std::span<const B> chunk) {
+            collected.insert(collected.end(), chunk.begin(), chunk.end());
+            return true;
+        });
+        check(!err, "stream_canonical_bytes succeeds");
+        return collected;
+    };
+    const auto assert_canonical_parity = [&](const ddm::FieldValue& fv, const char* label) {
+        const auto expected = std::get<std::vector<B>>(reader.canonical_bytes(fv));
+        const auto actual = stream_collect(reader, {fv.type, fv.bytes});
+        check(actual == expected, label);
+    };
+
+    const float fneg0 = -0.0f;
+    const float f1 = 1.5f;
+    const std::uint32_t snan32 = 0x7f800001u;
+    const double dneg0 = -0.0;
+    const auto as_vec = [](auto val) {
+        const auto bytes = std::as_bytes(std::span{&val, 1});
+        return std::vector<B>(bytes.begin(), bytes.end());
+    };
+    assert_canonical_parity({ddm::ValueType::null, {}}, "canonical stream parity: null");
+    assert_canonical_parity({ddm::ValueType::boolean, {B{1}}}, "canonical stream parity: bool");
+    assert_canonical_parity({ddm::ValueType::integer, {B{0x80}, B{0xff}}}, "canonical stream parity: negative trimmed int");
+    assert_canonical_parity({ddm::ValueType::integer, {B{0x7f}, B{0x00}, B{0x00}}}, "canonical stream parity: positive padded int");
+    assert_canonical_parity({ddm::ValueType::unsigned_integer, {B{1}, B{0}, B{0}}}, "canonical stream parity: uint padded");
+    assert_canonical_parity({ddm::ValueType::timestamp, {B{0x10}, B{0}}}, "canonical stream parity: timestamp");
+    assert_canonical_parity({ddm::ValueType::duration, {B{0xff}, B{0xff}}}, "canonical stream parity: duration");
+    assert_canonical_parity({ddm::ValueType::floating, as_vec(fneg0)}, "canonical stream parity: float32 -0.0");
+    assert_canonical_parity({ddm::ValueType::floating, as_vec(f1)}, "canonical stream parity: float32 1.5");
+    assert_canonical_parity({ddm::ValueType::floating, as_vec(snan32)}, "canonical stream parity: float32 NaN");
+    assert_canonical_parity({ddm::ValueType::floating, as_vec(dneg0)}, "canonical stream parity: float64 -0.0");
+    assert_canonical_parity({ddm::ValueType::decimal, {B{1}, B{0}, B{120}, B{2}, B{0}, B{0xfe}, B{0xff}}},
+                            "canonical stream parity: decimal");
+    assert_canonical_parity({ddm::ValueType::string, {B{'d'}, B{'d'}, B{'m'}}}, "canonical stream parity: string");
+    assert_canonical_parity({ddm::ValueType::bytes, {B{0}, B{0xff}, B{1}}}, "canonical stream parity: bytes");
+    assert_canonical_parity({static_cast<ddm::ValueType>(0x0100), {B{9}, B{0}}},
+                            "canonical stream parity: custom scalar 0x0100");
+    assert_canonical_parity(std::get<std::optional<ddm::FieldValue>>(reader.field(1)).value(),
+                            "canonical stream parity: nested composite root");
+
+    // Multi-batch (> 8 items) unsorted RECORD, SET, and MAP parity + late duplicate rejection.
+    std::vector<std::vector<B>> many_rec_fields;
+    std::vector<std::vector<B>> many_set_items;
+    std::vector<std::vector<B>> many_map_items;
+    for (int i = 20; i >= 1; --i) {
+        const std::array val_b{static_cast<B>(i)};
+        many_rec_fields.push_back(rec_field2(static_cast<std::uint8_t>(i + 7), val_b));
+        const std::vector<B> key_bytes = i == 1 ? std::vector<B>{B{0}, B{1}} : std::vector<B>{static_cast<B>(i)};
+        many_set_items.push_back(typed_item2(static_cast<std::uint16_t>(ddm::ValueType::unsigned_integer), key_bytes));
+        many_map_items.push_back(typed_item2(static_cast<std::uint16_t>(ddm::ValueType::unsigned_integer), key_bytes));
+        many_map_items.push_back(typed_item2(static_cast<std::uint16_t>(ddm::ValueType::list), inner_list));
+    }
+    const auto big_rec = make_seq2(many_rec_fields);
+    const auto big_set = make_seq2(many_set_items);
+    const auto big_map = make_seq2(many_map_items, true);
+    assert_canonical_parity({ddm::ValueType::record, big_rec}, "canonical stream parity: 20-entry unsorted RECORD");
+    assert_canonical_parity({ddm::ValueType::set, big_set}, "canonical stream parity: 20-entry unsorted SET");
+    assert_canonical_parity({ddm::ValueType::map, big_map}, "canonical stream parity: 20-entry unsorted MAP");
+
+    auto dup_set_items = many_set_items;
+    dup_set_items[18] = typed_item2(static_cast<std::uint16_t>(ddm::ValueType::unsigned_integer), std::array{B{20}});
+    const auto dup_set = make_seq2(dup_set_items);
+    std::size_t dup_emitted = 0;
+    const auto dup_err = reader.stream_canonical_bytes(
+        ddm::BorrowedFieldValue{ddm::ValueType::set, dup_set},
+        [&](std::span<const B>) { ++dup_emitted; return true; });
+    check(dup_err && dup_err->code == DocumentErrorCode::invalid_structure && dup_emitted == 0,
+          "multi-batch unsorted SET duplicate fails before streaming any bytes");
+
+    std::size_t stream_stops = 0;
+    check(!reader.stream_canonical_bytes(root_borrowed, [&](std::span<const B>) {
+        ++stream_stops;
+        return false;
+    }) && stream_stops == 1,
+          "stream_canonical_bytes stops cleanly when sink returns false");
+
+    check(reader.stream_canonical_bytes(
+              ddm::BorrowedFieldValue{ddm::ValueType::opaque, bool_one}, [](std::span<const B>) { return true; })
+              ->code == DocumentErrorCode::unsupported_feature &&
+          reader.stream_canonical_bytes(
+              ddm::BorrowedFieldValue{ddm::ValueType::reference, bool_one}, [](std::span<const B>) { return true; })
+              ->code == DocumentErrorCode::unsupported_feature,
+          "stream_canonical_bytes rejects opaque and reference types");
+
+    const auto streamed_digest = reader.canonical_sha256(root_borrowed);
+    if (ddm::aes_gcm_available()) {
+        check(std::get<ddm::Sha256Digest>(streamed_digest) ==
+                  std::get<ddm::Sha256Digest>(reader.canonical_hash(
+                      std::get<std::optional<ddm::FieldValue>>(reader.field(1)).value())),
+              "canonical_sha256 matches canonical_hash without materializing buffer");
+    } else {
+        check(std::get<DocumentError>(streamed_digest).code == DocumentErrorCode::provider_unavailable,
+              "canonical_sha256 reports provider_unavailable when SHA-256 disabled");
+    }
+
+    // 4. < 4096 peak allocated bytes on 32+ KiB nested composite payload.
+    std::vector<B> large_doc;
+    {
+        const std::vector<B> chunk_2k(2048, B{'k'});
+        std::vector<B> big_list_bytes;
+        push_u32(big_list_bytes, 16);
+        for (int i = 0; i < 16; ++i) {
+            std::vector<B> rec_inner;
+            push_u32(rec_inner, 1);
+            rec_inner.push_back(B{2});  // field id 2 = BYTES
+            push_u32(rec_inner, static_cast<std::uint32_t>(chunk_2k.size()));
+            rec_inner.insert(rec_inner.end(), chunk_2k.begin(), chunk_2k.end());
+            push_u16(big_list_bytes, static_cast<std::uint16_t>(ddm::ValueType::record));
+            push_u32(big_list_bytes, static_cast<std::uint32_t>(rec_inner.size()));
+            big_list_bytes.insert(big_list_bytes.end(), rec_inner.begin(), rec_inner.end());
+        }
+        const std::array ldefs{
+            ddm::FieldDefinition{1, "big", ddm::ValueType::list},
+            ddm::FieldDefinition{2, "buf", ddm::ValueType::bytes},
+        };
+        large_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            ldefs, std::array{ddm::FieldInput{1, big_list_bytes}}, {1, 2, 4, 1, 1}));
+    }
+    const auto unlim_reader = std::get<DocumentReader>(DocumentReader::open_memory(large_doc));
+    const auto unlim_view = std::get<std::optional<ddm::FieldValueView>>(unlim_reader.field_view(1));
+    check(unlim_view.has_value() && unlim_view->payload.size() > 32 * 1024, "32 KiB+ zero-copy nested field view");
+    const ddm::BorrowedFieldValue large_borrowed{unlim_view->type, unlim_view->payload.bytes()};
+    const auto bounded_ctx = ddm::OperationContext::create({
+        .max_allocated_bytes = 4096,
+        .max_live_allocated_bytes = 4096,
+        .max_materialized_bytes = 4096,
+    });
+    {
+        ddm::ReadLimits tight_limits;
+        tight_limits.context = bounded_ctx;
+        const auto large_reader = std::get<DocumentReader>(DocumentReader::open_memory(large_doc, tight_limits));
+        const auto before = bounded_ctx->usage();
+        std::size_t visited_large = 0;
+        check(!large_reader.visit_composite_iterative(large_borrowed, [&](const ddm::CompositeNodeView&) {
+            ++visited_large;
+            return true;
+        }) && visited_large == 33,
+              "iterative traversal visits all 33 nodes under 4096-byte cap");
+        std::size_t streamed_total = 0;
+        check(!large_reader.stream_canonical_bytes(large_borrowed, [&](std::span<const B> chunk) {
+            streamed_total += chunk.size();
+            return true;
+        }) && streamed_total > 32 * 1024,
+              "stream_canonical_bytes processes 32 KiB+ tree under 4096-byte allocation/materialization caps");
+        const auto during = bounded_ctx->usage();
+        check(during.peak_allocated_bytes < 4096 &&
+                  during.live_allocated_bytes == before.live_allocated_bytes &&
+                  during.materialized_bytes == before.materialized_bytes,
+              "32 KiB+ lazy/streaming canonical operations stay under 4096 peak bytes with zero materialization");
+    }
+    check(bounded_ctx->usage().live_allocated_bytes == 0,
+          "all operation allocations are released after reader destruction");
+
+    if (ddm::aes_gcm_available()) {
+        const auto sha_ctx = ddm::OperationContext::create({
+            .max_allocated_bytes = 4096,
+            .max_live_allocated_bytes = 4096,
+            .max_materialized_bytes = 4096,
+        });
+        {
+            ddm::ReadLimits sha_limits;
+            sha_limits.context = sha_ctx;
+            const auto sha_reader = std::get<DocumentReader>(DocumentReader::open_memory(large_doc, sha_limits));
+            const auto sha_before = sha_ctx->usage();
+            const auto large_sha = sha_reader.canonical_sha256(large_borrowed);
+            check(std::holds_alternative<ddm::Sha256Digest>(large_sha),
+                  "canonical_sha256 hashes 32 KiB+ tree under 4096-byte allocation cap");
+            const auto unlim_val = std::get<std::optional<ddm::FieldValue>>(unlim_reader.field(1));
+            check(std::get<ddm::Sha256Digest>(large_sha) ==
+                      std::get<ddm::Sha256Digest>(unlim_reader.canonical_hash(*unlim_val)),
+                  "bounded canonical_sha256 matches unlimited canonical_hash on 32 KiB+ payload");
+            const auto sha_during = sha_ctx->usage();
+            check(sha_during.peak_allocated_bytes < 4096 &&
+                      sha_during.live_allocated_bytes == sha_before.live_allocated_bytes &&
+                      sha_during.materialized_bytes == sha_before.materialized_bytes,
+                  "canonical_sha256 stays under 4096 peak bytes with zero materialization");
+        }
+        check(sha_ctx->usage().live_allocated_bytes == 0,
+              "all sha_ctx operation allocations are released after reader destruction");
+    }
+}
+
 void test_automatic_width_growth(const std::filesystem::path& path) {
     // 6.1.6.1: Automatic 255->256 and 65535->65536 LEN growth via mutate_standard_fields.
     const std::array defs{
@@ -2298,6 +2676,7 @@ int main(int argc, char** argv) {
     test_snapshot_delta(path);
     test_persistent_delta(path);
     test_operation_context_and_diagnostics(path);
+    test_lazy_composite_and_streaming_canonical();
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

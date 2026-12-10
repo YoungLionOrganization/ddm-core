@@ -903,6 +903,1284 @@ struct DocumentReader::State {
         }
     }
 
+    struct DecimalCanonicalParts {
+        std::vector<Byte> coefficient;
+        std::vector<Byte> exponent;
+    };
+
+    static std::uint64_t canonical_float_bits(std::span<const Byte> bytes, std::uint64_t offset) {
+        BinaryReader reader(bytes);
+        std::uint64_t bits = 0;
+        if (reader.read_uint_le(bytes.size(), bits) != BinaryError::none) {
+            fail(Code::invalid_structure, offset);
+        }
+        constexpr std::uint64_t quiet_nan = 0x7ff8000000000000ULL;
+        if (bytes.size() == 4) {
+            const auto single = static_cast<std::uint32_t>(bits);
+            bits = (single & 0x7fffffffu) > 0x7f800000u ? quiet_nan
+                : std::bit_cast<std::uint64_t>(static_cast<double>(std::bit_cast<float>(single)));
+        }
+        const auto magnitude = bits & 0x7fffffffffffffffULL;
+        return magnitude > 0x7ff0000000000000ULL ? quiet_nan : magnitude == 0 ? 0 : bits;
+    }
+
+    DecimalCanonicalParts canonical_decimal_parts(std::span<const Byte> bytes, std::uint64_t& work) const {
+        spend_work(work, bytes.size(), 0);
+        const auto [coefficient, exponent] = split_decimal(bytes, 0);
+        const auto normalized = scalar_identity({0, ValueType::integer, 0, coefficient}).bytes;
+        const bool negative = normalized.back() >= Byte{0x80};
+
+        OperationContext::AllocationLease scratch_lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(
+                limits.context, normalized.size() + 1);
+            detail::require_status(status, 0);
+            scratch_lease = std::move(acquired);
+        }
+        std::vector<Byte> magnitude(normalized.begin(), normalized.end());
+        if (negative) {
+            negate(magnitude);
+        }
+        while (magnitude.size() > 1 && magnitude.back() == Byte{0}) {
+            magnitude.pop_back();
+        }
+
+        auto removed = std::uint64_t{0};
+        while (magnitude.size() != 1 || magnitude.front() != Byte{0}) {
+            spend_work(work, magnitude.size(), 0);
+            unsigned remainder = 0;
+            for (auto i = magnitude.rbegin(); i != magnitude.rend(); ++i) {
+                remainder = (remainder * 256 + std::to_integer<unsigned>(*i)) % 10;
+            }
+            if (remainder != 0) {
+                break;
+            }
+            spend_work(work, magnitude.size(), 0);
+            for (auto i = magnitude.rbegin(); i != magnitude.rend(); ++i) {
+                const auto value = remainder * 256 + std::to_integer<unsigned>(*i);
+                *i = static_cast<Byte>(value / 10);
+                remainder = value % 10;
+            }
+            if (magnitude.size() > 1 && magnitude.back() == Byte{0}) {
+                magnitude.pop_back();
+            }
+            ++removed;
+        }
+
+        if (magnitude.size() == 1 && magnitude.front() == Byte{0}) {
+            return {{Byte{0}}, {Byte{0}}};
+        }
+        magnitude.push_back(Byte{0});
+        if (negative) {
+            negate(magnitude);
+        }
+        magnitude.resize(scalar_identity({0, ValueType::integer, 0, magnitude}).bytes.size());
+
+        const auto normalized_exponent = scalar_identity({0, ValueType::integer, 0, exponent}).bytes;
+        const auto extension = normalized_exponent.back() >= Byte{0x80} ? Byte{0xff} : Byte{0};
+        const auto adjusted_size = std::max(normalized_exponent.size(), sizeof(removed)) + 1;
+        spend_work(work, adjusted_size, 0);
+        if (limits.context) {
+            detail::require_status(scratch_lease.add(adjusted_size), 0);
+        }
+        std::vector<Byte> adjusted(adjusted_size, extension);
+        std::ranges::copy(normalized_exponent, adjusted.begin());
+        auto carry = removed;
+        for (std::size_t i = 0; i < adjusted.size() && carry != 0; ++i) {
+            const auto sum = std::to_integer<std::uint64_t>(adjusted[i]) + (carry & 0xffu);
+            adjusted[i] = static_cast<Byte>(sum & 0xffu);
+            carry = (carry >> 8) + (sum >> 8);
+        }
+        adjusted.resize(scalar_identity({0, ValueType::integer, 0, adjusted}).bytes.size());
+        return {std::move(magnitude), std::move(adjusted)};
+    }
+
+    const FieldRegistryEntry* find_field_def(std::uint64_t id) const noexcept {
+        const auto entry = field_index.find(id);
+        return entry != field_index.end() ? &definitions[entry->second] : nullptr;
+    }
+
+    void validate_scalar_borrowed(ValueType type, std::span<const Byte> bytes, std::uint64_t offset) const {
+        const auto logical = base_type(type);
+        switch (logical) {
+            case ValueType::floating:
+                if (bytes.size() != 4 && bytes.size() != 8) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::decimal:
+                static_cast<void>(split_decimal(bytes, offset));
+                return;
+            case ValueType::null:
+                if (!bytes.empty()) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::boolean:
+                if (bytes.size() != 1 || bytes.front() > Byte{1}) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::integer:
+            case ValueType::unsigned_integer:
+            case ValueType::timestamp:
+            case ValueType::duration:
+                if (bytes.empty()) {
+                    fail(Code::invalid_structure, offset);
+                }
+                return;
+            case ValueType::string:
+                validate_utf8(bytes, offset);
+                return;
+            case ValueType::bytes:
+            case ValueType::opaque:
+                return;
+            case ValueType::reference:
+                static_cast<void>(reference_id(type, bytes, offset));
+                return;
+            default:
+                fail(Code::unsupported_feature, offset);
+        }
+    }
+
+    static bool map_set_key_type(ValueType logical) noexcept {
+        return logical == ValueType::null || logical == ValueType::boolean ||
+               logical == ValueType::integer || logical == ValueType::unsigned_integer ||
+               logical == ValueType::string || logical == ValueType::bytes ||
+               logical == ValueType::timestamp || logical == ValueType::duration;
+    }
+
+    static std::span<const Byte> canonical_scalar_span(ValueType logical, std::span<const Byte> bytes) noexcept {
+        if (logical == ValueType::unsigned_integer) {
+            auto n = bytes.size();
+            while (n > 1 && bytes[n - 1] == Byte{0}) {
+                --n;
+            }
+            return bytes.first(n);
+        }
+        if (logical == ValueType::integer || logical == ValueType::timestamp || logical == ValueType::duration) {
+            auto n = bytes.size();
+            const bool negative = bytes[n - 1] >= Byte{0x80};
+            while (n > 1) {
+                if (negative) {
+                    if (bytes[n - 1] == Byte{0xff} && bytes[n - 2] >= Byte{0x80}) {
+                        --n;
+                    } else {
+                        break;
+                    }
+                } else if (bytes[n - 1] == Byte{0} && bytes[n - 2] < Byte{0x80}) {
+                    --n;
+                } else {
+                    break;
+                }
+            }
+            return bytes.first(n);
+        }
+        return bytes;
+    }
+
+    std::strong_ordering compare_canonical_scalar(
+        ValueType a_type, std::span<const Byte> a_bytes,
+        ValueType b_type, std::span<const Byte> b_bytes) const noexcept {
+        const auto cmp_le_u64 = [](std::uint64_t x, std::uint64_t y) noexcept -> std::strong_ordering {
+            for (unsigned i = 0; i < 8; ++i) {
+                const auto xb = (x >> (i * 8u)) & 0xffu;
+                const auto yb = (y >> (i * 8u)) & 0xffu;
+                if (xb != yb) {
+                    return xb <=> yb;
+                }
+            }
+            return std::strong_ordering::equal;
+        };
+        const auto* ac = type_definition(static_cast<unsigned>(a_type));
+        const auto* bc = type_definition(static_cast<unsigned>(b_type));
+        const auto a_tag = ac ? 0xffu : static_cast<unsigned>(a_type);
+        const auto b_tag = bc ? 0xffu : static_cast<unsigned>(b_type);
+        if (a_tag != b_tag) {
+            return a_tag <=> b_tag;
+        }
+        if (ac && bc) {
+            const auto a_base = canonical_scalar_span(ac->base, a_bytes);
+            const auto b_base = canonical_scalar_span(bc->base, b_bytes);
+            const auto a_body = static_cast<std::uint64_t>(
+                8 + ac->name_space.size() + ac->stable_id.size() + 8 + 9 + a_base.size());
+            const auto b_body = static_cast<std::uint64_t>(
+                8 + bc->name_space.size() + bc->stable_id.size() + 8 + 9 + b_base.size());
+            if (const auto ord = cmp_le_u64(a_body, b_body); ord != 0) {
+                return ord;
+            }
+            if (const auto ord = cmp_le_u64(ac->name_space.size(), bc->name_space.size()); ord != 0) {
+                return ord;
+            }
+            if (const auto ord = std::lexicographical_compare_three_way(
+                    ac->name_space.begin(), ac->name_space.end(),
+                    bc->name_space.begin(), bc->name_space.end()); ord != 0) {
+                return ord;
+            }
+            if (const auto ord = std::lexicographical_compare_three_way(
+                    ac->stable_id.begin(), ac->stable_id.end(),
+                    bc->stable_id.begin(), bc->stable_id.end()); ord != 0) {
+                return ord;
+            }
+            if (const auto ord = cmp_le_u64(ac->revision, bc->revision); ord != 0) {
+                return ord;
+            }
+            a_type = ac->base;
+            b_type = bc->base;
+        }
+        const auto a_canon = canonical_scalar_span(a_type, a_bytes);
+        const auto b_canon = canonical_scalar_span(b_type, b_bytes);
+        if (const auto ord = cmp_le_u64(a_canon.size(), b_canon.size()); ord != 0) {
+            return ord;
+        }
+        return std::lexicographical_compare_three_way(
+            a_canon.begin(), a_canon.end(), b_canon.begin(), b_canon.end());
+    }
+
+    static std::uint64_t read_cursor_uint(BinaryReader& cursor, std::size_t width, Code on_trunc = Code::truncated_input) {
+        std::uint64_t value = 0;
+        if (cursor.read_uint_le(width, value) != BinaryError::none) {
+            fail(on_trunc, cursor.absolute_position());
+        }
+        return value;
+    }
+
+    ChildValue unwrap_borrowed(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
+                               std::uint64_t key = 0) const {
+        if (!admitted_type_number(static_cast<unsigned>(type)) || !supported_type(type)) {
+            fail(Code::unsupported_feature, offset);
+        }
+        const auto unwrapped = unwrap_dynamic({key, type, offset, bytes});
+        if (!admitted_type_number(static_cast<unsigned>(unwrapped.type)) ||
+            !supported_type(unwrapped.type)) {
+            fail(Code::unsupported_feature, unwrapped.offset);
+        }
+        return unwrapped;
+    }
+
+    std::uint64_t parse_composite_count(ValueType logical, BinaryReader& cursor, std::uint64_t offset) const {
+        const auto count = logical == ValueType::union_value ? std::uint64_t{1}
+                                                             : read_cursor_uint(cursor, length_width);
+        const auto cap = logical == ValueType::map ? limits.max_fields / 2 : limits.max_fields;
+        if (count > cap) {
+            fail(Code::resource_limit, offset);
+        }
+        return count;
+    }
+
+    ChildValue next_composite_child(ValueType container_logical, BinaryReader& cursor, std::uint64_t index) const {
+        const auto entry_offset = cursor.absolute_position();
+        std::uint64_t key = index;
+        std::uint64_t declared_type = 0;
+        if (container_logical == ValueType::record) {
+            key = read_cursor_uint(cursor, id_width);
+            const auto* def = find_field_def(key);
+            if (!def) {
+                fail(Code::invalid_structure, entry_offset);
+            }
+            declared_type = def->type_id;
+        } else {
+            declared_type = read_cursor_uint(cursor, type_width);
+        }
+        if (!admitted_type_number(declared_type)) {
+            fail(Code::unsupported_feature, entry_offset);
+        }
+        const auto len = read_cursor_uint(cursor, length_width);
+        if (len > limits.max_value_bytes) {
+            fail(Code::resource_limit, entry_offset);
+        }
+        std::size_t len_size = 0;
+        std::span<const Byte> payload;
+        if (narrow_to_size(len, len_size) != BinaryError::none ||
+            cursor.read_bytes(len_size, payload) != BinaryError::none) {
+            fail(Code::truncated_input, entry_offset);
+        }
+        const auto payload_offset = cursor.absolute_position() - payload.size();
+        return unwrap_borrowed(static_cast<ValueType>(declared_type), payload, payload_offset, key);
+    }
+
+    std::optional<BorrowedFieldValue> nested_at_borrowed(BorrowedFieldValue value, std::uint64_t index) const {
+        checkpoint(0);
+        const auto actual = unwrap_borrowed(value.type, value.bytes, 0);
+        check_value_size(static_cast<std::uint64_t>(actual.type), actual.offset, actual.bytes.size());
+        const auto logical = base_type(actual.type);
+        if (logical != ValueType::list && logical != ValueType::tuple &&
+            logical != ValueType::set && logical != ValueType::union_value) {
+            fail(Code::invalid_structure, 0);
+        }
+        BinaryReader cursor(actual.bytes);
+        const auto count = parse_composite_count(logical, cursor, 0);
+        auto work = limits.max_canonical_work;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            spend_work(work, 1, cursor.absolute_position());
+            const auto child = next_composite_child(logical, cursor, i);
+            if (i == index) {
+                if (logical == ValueType::union_value && !cursor.at_end()) {
+                    fail(Code::invalid_structure, cursor.absolute_position());
+                }
+                const auto child_logical = base_type(child.type);
+                if (!composite(child_logical)) {
+                    validate_scalar_borrowed(child.type, child.bytes, child.offset);
+                } else {
+                    check_value_size(static_cast<std::uint64_t>(child.type), child.offset, child.bytes.size());
+                }
+                return BorrowedFieldValue{child.type, child.bytes};
+            }
+        }
+        if (!cursor.at_end()) {
+            fail(Code::invalid_structure, cursor.absolute_position());
+        }
+        return std::nullopt;
+    }
+
+    std::optional<BorrowedFieldValue> nested_field_borrowed(BorrowedFieldValue value, std::uint64_t id) const {
+        checkpoint(0);
+        const auto actual = unwrap_borrowed(value.type, value.bytes, 0);
+        check_value_size(static_cast<std::uint64_t>(actual.type), actual.offset, actual.bytes.size());
+        if (base_type(actual.type) != ValueType::record) {
+            fail(Code::invalid_structure, 0);
+        }
+        BinaryReader cursor(actual.bytes);
+        const auto count = read_cursor_uint(cursor, length_width);
+        auto work = limits.max_canonical_work;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            spend_work(work, 1, cursor.absolute_position());
+            const auto child = next_composite_child(ValueType::record, cursor, i);
+            if (child.key == id) {
+                const auto child_logical = base_type(child.type);
+                if (!composite(child_logical)) {
+                    validate_scalar_borrowed(child.type, child.bytes, child.offset);
+                } else {
+                    check_value_size(static_cast<std::uint64_t>(child.type), child.offset, child.bytes.size());
+                }
+                return BorrowedFieldValue{child.type, child.bytes};
+            }
+        }
+        if (!cursor.at_end()) {
+            fail(Code::invalid_structure, cursor.absolute_position());
+        }
+        return std::nullopt;
+    }
+
+    std::optional<BorrowedMapEntry> map_entry_borrowed(BorrowedFieldValue value, std::uint64_t index) const {
+        checkpoint(0);
+        const auto actual = unwrap_borrowed(value.type, value.bytes, 0);
+        check_value_size(static_cast<std::uint64_t>(actual.type), actual.offset, actual.bytes.size());
+        if (base_type(actual.type) != ValueType::map) {
+            fail(Code::invalid_structure, 0);
+        }
+        BinaryReader cursor(actual.bytes);
+        const auto count = read_cursor_uint(cursor, length_width);
+        auto work = limits.max_canonical_work;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            spend_work(work, 1, cursor.absolute_position());
+            const auto key = next_composite_child(ValueType::map, cursor, i * 2);
+            const auto val = next_composite_child(ValueType::map, cursor, i * 2 + 1);
+            if (i == index) {
+                if (!map_set_key_type(key.type)) {
+                    fail(Code::unsupported_feature, key.offset);
+                }
+                validate_scalar_borrowed(key.type, key.bytes, key.offset);
+                const auto val_logical = base_type(val.type);
+                if (!composite(val_logical)) {
+                    validate_scalar_borrowed(val.type, val.bytes, val.offset);
+                } else {
+                    check_value_size(static_cast<std::uint64_t>(val.type), val.offset, val.bytes.size());
+                }
+                return BorrowedMapEntry{{key.type, key.bytes}, {val.type, val.bytes}};
+            }
+        }
+        if (!cursor.at_end()) {
+            fail(Code::invalid_structure, cursor.absolute_position());
+        }
+        return std::nullopt;
+    }
+
+    void visit_composite_borrowed(BorrowedFieldValue value,
+                                  const std::function<bool(const CompositeNodeView&)>& visitor) const {
+        checkpoint(0);
+        const auto root = unwrap_borrowed(value.type, value.bytes, 0);
+        check_value_size(static_cast<std::uint64_t>(root.type), root.offset, root.bytes.size());
+        auto work = limits.max_canonical_work;
+        std::uint64_t visited_nodes = 0;
+        const auto count_node = [&](std::uint64_t offset) {
+            if (visited_nodes == limits.max_fields) {
+                fail(Code::resource_limit, offset);
+            }
+            ++visited_nodes;
+            if (limits.context) {
+                detail::require_status(limits.context->charge_nodes(1), offset);
+            }
+            spend_work(work, 1, offset);
+        };
+
+        const auto root_logical = base_type(root.type);
+        count_node(root.offset);
+        if (!composite(root_logical)) {
+            validate_scalar_borrowed(root.type, root.bytes, root.offset);
+            static_cast<void>(visitor(CompositeNodeView{
+                0, root_logical, 0, std::nullopt, false, {root.type, root.bytes}}));
+            return;
+        }
+        const auto depth_cap = std::min<std::size_t>(limits.max_value_depth, 256);
+        if (0 >= depth_cap) {
+            fail(Code::resource_limit, root.offset);
+        }
+        if (limits.context) {
+            detail::require_status(limits.context->check_recursion(0), root.offset);
+        }
+        BinaryReader root_cursor(root.bytes);
+        const auto root_count = parse_composite_count(root_logical, root_cursor, root.offset);
+        std::uint64_t root_items = root_count;
+        if (root_logical == ValueType::map &&
+            checked_mul<std::uint64_t>(root_count, 2, root_items) != BinaryError::none) {
+            fail(Code::resource_limit, root.offset);
+        }
+        if (!visitor(CompositeNodeView{
+                0, root_logical, 0, std::nullopt, false, {root.type, root.bytes}})) {
+            return;
+        }
+
+        struct IterativeFrame {
+            std::size_t depth = 0;
+            ValueType container_type = ValueType::null;
+            std::uint64_t total_items = 0;
+            std::uint64_t next_index = 0;
+            BinaryReader cursor{std::span<const Byte>{}};
+        };
+        std::vector<IterativeFrame> stack;
+        OperationContext::AllocationLease stack_lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+            detail::require_status(status, root.offset);
+            stack_lease = std::move(acquired);
+        }
+        const auto sync_stack_lease = [&](std::uint64_t offset) {
+            if (limits.context) {
+                detail::require_status(
+                    stack_lease.resize_to(stack.capacity() * sizeof(IterativeFrame)), offset);
+            }
+        };
+        stack.reserve(4);
+        sync_stack_lease(root.offset);
+        stack.push_back({1, root_logical, root_items, 0, root_cursor});
+
+        while (!stack.empty()) {
+            auto& top = stack.back();
+            if (top.next_index >= top.total_items) {
+                if (!top.cursor.at_end()) {
+                    fail(Code::invalid_structure, top.cursor.absolute_position());
+                }
+                stack.pop_back();
+                continue;
+            }
+            const auto child_index = top.next_index++;
+            const auto child = next_composite_child(top.container_type, top.cursor, child_index);
+            count_node(child.offset);
+            const auto child_logical = base_type(child.type);
+            if (!composite(child_logical)) {
+                validate_scalar_borrowed(child.type, child.bytes, child.offset);
+            }
+            const auto node_index = top.container_type == ValueType::map ? child_index / 2 : child_index;
+            const auto field_id = top.container_type == ValueType::record
+                                      ? std::optional<std::uint64_t>{child.key}
+                                      : std::nullopt;
+            const bool is_map_key = top.container_type == ValueType::map && (child_index % 2 == 0);
+            if (is_map_key && !map_set_key_type(child.type)) {
+                fail(Code::unsupported_feature, child.offset);
+            }
+            if (top.container_type == ValueType::set && !map_set_key_type(child.type)) {
+                fail(Code::unsupported_feature, child.offset);
+            }
+            if (!visitor(CompositeNodeView{
+                    top.depth, top.container_type, node_index, field_id, is_map_key,
+                    {child.type, child.bytes}})) {
+                return;
+            }
+            if (composite(child_logical)) {
+                if (top.depth >= depth_cap) {
+                    fail(Code::resource_limit, child.offset);
+                }
+                if (limits.context) {
+                    detail::require_status(limits.context->check_recursion(top.depth), child.offset);
+                }
+                BinaryReader child_cursor(child.bytes);
+                const auto count = parse_composite_count(child_logical, child_cursor, child.offset);
+                auto items = count;
+                if (child_logical == ValueType::map &&
+                    checked_mul<std::uint64_t>(count, 2, items) != BinaryError::none) {
+                    fail(Code::resource_limit, child.offset);
+                }
+                const auto next_depth = top.depth + 1;
+                stack.push_back({next_depth, child_logical, items, 0, child_cursor});
+                sync_stack_lease(child.offset);
+            }
+        }
+    }
+
+    struct SizeFrame {
+        std::size_t depth = 0;
+        ValueType container_type = ValueType::null;
+        std::span<const Byte> raw_payload{};
+        std::uint64_t total_items = 0;
+        std::uint64_t next_index = 0;
+        BinaryReader cursor{std::span<const Byte>{}};
+        std::uint64_t body_bytes = 8;
+        bool sorted_so_far = true;
+        bool has_prev = false;
+        std::uint64_t prev_id = 0;
+        ValueType prev_key_type = ValueType::null;
+        std::span<const Byte> prev_key_bytes{};
+    };
+
+    static std::uint64_t add_checked_len(std::uint64_t a, std::uint64_t b, std::uint64_t offset) {
+        std::uint64_t sum = 0;
+        if (checked_add<std::uint64_t>(a, b, sum) != BinaryError::none) {
+            fail(Code::resource_limit, offset);
+        }
+        return sum;
+    }
+
+    void verify_unique_keys_batched(ValueType container_type, std::span<const Byte> raw_payload,
+                                    std::uint64_t item_count, std::uint64_t& work) const {
+        struct KeySlot {
+            std::uint64_t id = 0;
+            ValueType logical = ValueType::null;
+            std::span<const Byte> bytes{};
+        };
+        const auto cmp_slot = [&](const KeySlot& a, const KeySlot& b) -> std::strong_ordering {
+            if (container_type == ValueType::record) {
+                return a.id <=> b.id;
+            }
+            return compare_canonical_scalar(a.logical, a.bytes, b.logical, b.bytes);
+        };
+        std::array<KeySlot, 8> batch{};
+        bool has_prev = false;
+        KeySlot prev{};
+        std::uint64_t checked = 0;
+        while (checked < item_count) {
+            std::size_t count = 0;
+            BinaryReader cursor(raw_payload);
+            const auto count_hdr = read_cursor_uint(cursor, length_width);
+            static_cast<void>(count_hdr);
+            for (std::uint64_t i = 0; i < item_count; ++i) {
+                spend_work(work, 1, cursor.absolute_position());
+                KeySlot candidate{};
+                if (container_type == ValueType::record) {
+                    const auto child = next_composite_child(ValueType::record, cursor, i);
+                    candidate.id = child.key;
+                } else if (container_type == ValueType::set) {
+                    const auto child = next_composite_child(ValueType::set, cursor, i);
+                    candidate.logical = child.type;
+                    candidate.bytes = child.bytes;
+                } else {
+                    const auto k = next_composite_child(ValueType::map, cursor, i * 2);
+                    const auto v = next_composite_child(ValueType::map, cursor, i * 2 + 1);
+                    static_cast<void>(v);
+                    candidate.logical = k.type;
+                    candidate.bytes = k.bytes;
+                }
+                if (has_prev) {
+                    const auto order = cmp_slot(candidate, prev);
+                    if (order <= 0) {
+                        continue;
+                    }
+                }
+                std::size_t insert_pos = count;
+                for (std::size_t j = 0; j < count; ++j) {
+                    const auto order = cmp_slot(candidate, batch[j]);
+                    if (order == 0) {
+                        fail(Code::invalid_structure, cursor.absolute_position());
+                    }
+                    if (order < 0) {
+                        insert_pos = j;
+                        break;
+                    }
+                }
+                if (count < batch.size()) {
+                    for (std::size_t j = count; j > insert_pos; --j) {
+                        batch[j] = batch[j - 1];
+                    }
+                    batch[insert_pos] = candidate;
+                    ++count;
+                } else if (insert_pos < batch.size()) {
+                    for (std::size_t j = batch.size() - 1; j > insert_pos; --j) {
+                        batch[j] = batch[j - 1];
+                    }
+                    batch[insert_pos] = candidate;
+                }
+            }
+            if (count == 0) {
+                break;
+            }
+            has_prev = true;
+            prev = batch[count - 1];
+            checked += count;
+        }
+    }
+
+    std::uint64_t canonical_scalar_size(ValueType type, std::span<const Byte> bytes, std::uint64_t offset,
+                                        std::uint64_t& work, bool validate) const {
+        if (const auto* custom = type_definition(static_cast<unsigned>(type))) {
+            if (composite(custom->base)) {
+                fail(Code::unsupported_feature, offset);
+            }
+            const auto base_total = canonical_scalar_size(custom->base, bytes, offset, work, validate);
+            const auto header = add_checked_len(
+                8 + static_cast<std::uint64_t>(custom->name_space.size()) + custom->stable_id.size(),
+                8, offset);
+            return add_checked_len(9, add_checked_len(header, base_total, offset), offset);
+        }
+        if (type == ValueType::opaque || type == ValueType::reference ||
+            static_cast<unsigned>(type) > 0xff) {
+            fail(Code::unsupported_feature, offset);
+        }
+        if (type == ValueType::floating) {
+            if (validate) {
+                validate_scalar_borrowed(type, bytes, offset);
+            }
+            return 17;
+        }
+        if (type == ValueType::decimal) {
+            const auto parts = canonical_decimal_parts(bytes, work);
+            return add_checked_len(9, 16 + parts.coefficient.size() + parts.exponent.size(), offset);
+        }
+        if (!map_set_key_type(type)) {
+            fail(Code::unsupported_feature, offset);
+        }
+        if (validate) {
+            validate_scalar_borrowed(type, bytes, offset);
+        }
+        return add_checked_len(9, canonical_scalar_span(type, bytes).size(), offset);
+    }
+
+    std::uint64_t canonical_size_iterative(
+        const ChildValue& root, std::uint64_t& work, std::vector<SizeFrame>& stack,
+        OperationContext::AllocationLease* stack_lease, bool already_validated,
+        std::uint64_t* visited_nodes) const {
+        const auto root_logical = base_type(root.type);
+        if (!composite(root_logical)) {
+            if (visited_nodes) {
+                if (*visited_nodes == limits.max_fields) {
+                    fail(Code::resource_limit, root.offset);
+                }
+                ++(*visited_nodes);
+                if (limits.context) {
+                    detail::require_status(limits.context->charge_nodes(1), root.offset);
+                }
+            }
+            return canonical_scalar_size(root.type, root.bytes, root.offset, work, !already_validated);
+        }
+        if (type_definition(static_cast<unsigned>(root.type))) {
+            fail(Code::unsupported_feature, root.offset);
+        }
+
+        const auto depth_cap = std::min<std::size_t>(limits.max_value_depth, 256);
+        if (0 >= depth_cap) {
+            fail(Code::resource_limit, root.offset);
+        }
+        if (limits.context) {
+            detail::require_status(limits.context->check_recursion(0), root.offset);
+        }
+        if (visited_nodes) {
+            if (*visited_nodes == limits.max_fields) {
+                fail(Code::resource_limit, root.offset);
+            }
+            ++(*visited_nodes);
+            if (limits.context) {
+                detail::require_status(limits.context->charge_nodes(1), root.offset);
+            }
+        }
+        stack.clear();
+        if (stack.capacity() < 4) {
+            stack.reserve(4);
+            if (stack_lease && limits.context) {
+                detail::require_status(
+                    stack_lease->resize_to(stack.capacity() * sizeof(SizeFrame)), root.offset);
+            }
+        }
+        BinaryReader root_cursor(root.bytes);
+        const auto root_count = parse_composite_count(root_logical, root_cursor, root.offset);
+        stack.push_back({1, root_logical, root.bytes, root_count, 0, root_cursor, 8});
+
+        while (!stack.empty()) {
+            auto& top = stack.back();
+            if (top.next_index >= top.total_items) {
+                if (!top.cursor.at_end()) {
+                    fail(Code::invalid_structure, top.cursor.absolute_position());
+                }
+                if (!already_validated && !top.sorted_so_far &&
+                    (top.container_type == ValueType::record ||
+                     top.container_type == ValueType::map ||
+                     top.container_type == ValueType::set)) {
+                    verify_unique_keys_batched(top.container_type, top.raw_payload, top.total_items, work);
+                }
+                const auto total = add_checked_len(9, top.body_bytes, top.cursor.absolute_position());
+                stack.pop_back();
+                if (stack.empty()) {
+                    return total;
+                }
+                auto& parent = stack.back();
+                const auto prefix = parent.container_type == ValueType::record ? std::uint64_t{8} : std::uint64_t{0};
+                parent.body_bytes = add_checked_len(parent.body_bytes, prefix + total, 0);
+                continue;
+            }
+
+            const auto idx = top.next_index++;
+            spend_work(work, 1, top.cursor.absolute_position());
+            if (top.container_type == ValueType::map) {
+                const auto key = next_composite_child(ValueType::map, top.cursor, idx * 2);
+                const auto val = next_composite_child(ValueType::map, top.cursor, idx * 2 + 1);
+                if (visited_nodes) {
+                    for (int n = 0; n < 2; ++n) {
+                        if (*visited_nodes == limits.max_fields) {
+                            fail(Code::resource_limit, key.offset);
+                        }
+                        ++(*visited_nodes);
+                        if (limits.context) {
+                            detail::require_status(limits.context->charge_nodes(1), key.offset);
+                        }
+                    }
+                }
+                if (!map_set_key_type(key.type)) {
+                    fail(Code::unsupported_feature, key.offset);
+                }
+                const auto key_size = canonical_scalar_size(
+                    key.type, key.bytes, key.offset, work, !already_validated);
+                if (!already_validated) {
+                    if (!top.has_prev) {
+                        top.has_prev = true;
+                        top.prev_key_type = key.type;
+                        top.prev_key_bytes = key.bytes;
+                    } else {
+                        const auto order = compare_canonical_scalar(
+                            top.prev_key_type, top.prev_key_bytes, key.type, key.bytes);
+                        if (order == 0) {
+                            fail(Code::invalid_structure, key.offset);
+                        }
+                        if (order > 0) {
+                            top.sorted_so_far = false;
+                        }
+                        top.prev_key_type = key.type;
+                        top.prev_key_bytes = key.bytes;
+                    }
+                }
+                top.body_bytes = add_checked_len(top.body_bytes, key_size, key.offset);
+                const auto val_logical = base_type(val.type);
+                if (!composite(val_logical)) {
+                    const auto val_size = canonical_scalar_size(
+                        val.type, val.bytes, val.offset, work, !already_validated);
+                    top.body_bytes = add_checked_len(top.body_bytes, val_size, val.offset);
+                } else {
+                    if (type_definition(static_cast<unsigned>(val.type))) {
+                        fail(Code::unsupported_feature, val.offset);
+                    }
+                    if (top.depth >= depth_cap) {
+                        fail(Code::resource_limit, val.offset);
+                    }
+                    if (limits.context) {
+                        detail::require_status(limits.context->check_recursion(top.depth), val.offset);
+                    }
+                    BinaryReader val_cursor(val.bytes);
+                    const auto sub_count = parse_composite_count(val_logical, val_cursor, val.offset);
+                    const auto next_depth = top.depth + 1;
+                    stack.push_back({next_depth, val_logical, val.bytes, sub_count, 0, val_cursor, 8});
+                    if (stack_lease && limits.context) {
+                        detail::require_status(
+                            stack_lease->resize_to(stack.capacity() * sizeof(SizeFrame)), val.offset);
+                    }
+                }
+                continue;
+            }
+
+            const auto child = next_composite_child(top.container_type, top.cursor, idx);
+            if (visited_nodes) {
+                if (*visited_nodes == limits.max_fields) {
+                    fail(Code::resource_limit, child.offset);
+                }
+                ++(*visited_nodes);
+                if (limits.context) {
+                    detail::require_status(limits.context->charge_nodes(1), child.offset);
+                }
+            }
+            const auto child_logical = base_type(child.type);
+            if (!already_validated && top.container_type == ValueType::record) {
+                if (!top.has_prev) {
+                    top.has_prev = true;
+                    top.prev_id = child.key;
+                } else if (child.key == top.prev_id) {
+                    fail(Code::invalid_structure, child.offset);
+                } else {
+                    if (child.key < top.prev_id) {
+                        top.sorted_so_far = false;
+                    }
+                    top.prev_id = child.key;
+                }
+            } else if (top.container_type == ValueType::set) {
+                if (!map_set_key_type(child.type)) {
+                    fail(Code::unsupported_feature, child.offset);
+                }
+                if (!already_validated) {
+                    if (!top.has_prev) {
+                        top.has_prev = true;
+                        top.prev_key_type = child.type;
+                        top.prev_key_bytes = child.bytes;
+                    } else {
+                        const auto order = compare_canonical_scalar(
+                            top.prev_key_type, top.prev_key_bytes, child.type, child.bytes);
+                        if (order == 0) {
+                            fail(Code::invalid_structure, child.offset);
+                        }
+                        if (order > 0) {
+                            top.sorted_so_far = false;
+                        }
+                        top.prev_key_type = child.type;
+                        top.prev_key_bytes = child.bytes;
+                    }
+                }
+            }
+
+            if (!composite(child_logical)) {
+                const auto child_size = canonical_scalar_size(
+                    child.type, child.bytes, child.offset, work, !already_validated);
+                const auto prefix = top.container_type == ValueType::record ? std::uint64_t{8} : std::uint64_t{0};
+                top.body_bytes = add_checked_len(top.body_bytes, prefix + child_size, child.offset);
+            } else {
+                if (type_definition(static_cast<unsigned>(child.type))) {
+                    fail(Code::unsupported_feature, child.offset);
+                }
+                if (top.depth >= depth_cap) {
+                    fail(Code::resource_limit, child.offset);
+                }
+                if (limits.context) {
+                    detail::require_status(limits.context->check_recursion(top.depth), child.offset);
+                }
+                BinaryReader child_cursor(child.bytes);
+                const auto sub_count = parse_composite_count(child_logical, child_cursor, child.offset);
+                const auto next_depth = top.depth + 1;
+                stack.push_back({next_depth, child_logical, child.bytes, sub_count, 0, child_cursor, 8});
+                if (stack_lease && limits.context) {
+                    detail::require_status(
+                        stack_lease->resize_to(stack.capacity() * sizeof(SizeFrame)), child.offset);
+                }
+            }
+        }
+        return 0;
+    }
+
+    void stream_canonical_borrowed(
+        BorrowedFieldValue value,
+        const std::function<bool(std::span<const Byte>)>& sink) const {
+        checkpoint(0);
+        const auto root = unwrap_borrowed(value.type, value.bytes, 0);
+        check_value_size(static_cast<std::uint64_t>(root.type), root.offset, root.bytes.size());
+        auto work = limits.max_canonical_work;
+        std::uint64_t visited_nodes = 0;
+
+        OperationContext::AllocationLease stack_lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+            detail::require_status(status, root.offset);
+            stack_lease = std::move(acquired);
+        }
+        std::vector<SizeFrame> size_scratch;
+        const auto root_total = canonical_size_iterative(
+            root, work, size_scratch, &stack_lease, false, &visited_nodes);
+
+        struct StreamWriter {
+            const std::function<bool(std::span<const Byte>)>& sink;
+            const State& state;
+            std::uint64_t& work;
+            std::array<Byte, 4096> buffer{};
+            std::size_t used = 0;
+            bool stopped = false;
+
+            bool flush() {
+                if (stopped || used == 0) {
+                    return !stopped;
+                }
+                state.spend_work(work, used, 0);
+                const bool keep_going = sink(std::span<const Byte>(buffer).first(used));
+                used = 0;
+                if (!keep_going) {
+                    stopped = true;
+                    return false;
+                }
+                return true;
+            }
+
+            bool write(std::span<const Byte> data) {
+                if (stopped || data.empty()) {
+                    return !stopped;
+                }
+                if (data.size() <= buffer.size() - used) {
+                    std::ranges::copy(data, buffer.begin() + static_cast<std::ptrdiff_t>(used));
+                    used += data.size();
+                    return true;
+                }
+                if (!flush()) {
+                    return false;
+                }
+                while (!data.empty()) {
+                    const auto chunk = data.first(std::min<std::size_t>(data.size(), 4096));
+                    state.spend_work(work, chunk.size(), 0);
+                    if (!sink(chunk)) {
+                        stopped = true;
+                        return false;
+                    }
+                    data = data.subspan(chunk.size());
+                }
+                return true;
+            }
+
+            bool write_byte(Byte b) {
+                return write(std::span<const Byte>(&b, 1));
+            }
+
+            bool write_u64(std::uint64_t v) {
+                std::array<Byte, 8> encoded{};
+                BinaryWriter w(encoded);
+                if (w.write_uint_le(8, v) != BinaryError::none) {
+                    fail(Code::invalid_width, 0);
+                }
+                return write(encoded);
+            }
+        } out{sink, *this, work};
+
+        const auto emit_scalar = [&](ValueType type, std::span<const Byte> bytes) -> bool {
+            if (const auto* custom = type_definition(static_cast<unsigned>(type))) {
+                if (composite(custom->base)) {
+                    fail(Code::unsupported_feature, 0);
+                }
+                const auto base_total = canonical_scalar_size(custom->base, bytes, 0, work, false);
+                const auto body_len = static_cast<std::uint64_t>(
+                    8 + custom->name_space.size() + custom->stable_id.size() + 8 + base_total);
+                if (!out.write_byte(Byte{0xff}) || !out.write_u64(body_len) ||
+                    !out.write_u64(custom->name_space.size()) ||
+                    !out.write(std::as_bytes(std::span{custom->name_space})) ||
+                    !out.write(custom->stable_id) ||
+                    !out.write_u64(custom->revision)) {
+                    return false;
+                }
+                type = custom->base;
+            }
+            const auto logical = type;
+            if (!out.write_byte(static_cast<Byte>(logical))) {
+                return false;
+            }
+            if (logical == ValueType::floating) {
+                return out.write_u64(8) && out.write_u64(canonical_float_bits(bytes, 0));
+            }
+            if (logical == ValueType::decimal) {
+                const auto parts = canonical_decimal_parts(bytes, work);
+                const auto body_size = static_cast<std::uint64_t>(
+                    16 + parts.coefficient.size() + parts.exponent.size());
+                return out.write_u64(body_size) &&
+                       out.write_u64(parts.coefficient.size()) && out.write(parts.coefficient) &&
+                       out.write_u64(parts.exponent.size()) && out.write(parts.exponent);
+            }
+            const auto span = canonical_scalar_span(logical, bytes);
+            return out.write_u64(span.size()) && out.write(span);
+        };
+
+        const auto root_logical = base_type(root.type);
+        if (!composite(root_logical)) {
+            if (emit_scalar(root.type, root.bytes)) {
+                static_cast<void>(out.flush());
+            }
+            return;
+        }
+
+        struct BatchItem {
+            std::uint64_t id = 0;
+            ValueType key_logical = ValueType::null;
+            std::span<const Byte> key_bytes{};
+            ValueType val_type = ValueType::null;
+            std::span<const Byte> val_bytes{};
+            std::uint64_t val_offset = 0;
+        };
+
+        struct EmitFrame {
+            ValueType container_type = ValueType::null;
+            std::span<const Byte> raw_payload{};
+            std::uint64_t total_items = 0;
+            std::uint64_t emitted = 0;
+            BinaryReader cursor{std::span<const Byte>{}};
+            bool use_batched_sort = false;
+            bool has_prev = false;
+            std::uint64_t prev_id = 0;
+            ValueType prev_key_logical = ValueType::null;
+            std::span<const Byte> prev_key_bytes{};
+            std::vector<BatchItem> batch{};
+            std::size_t batch_pos = 0;
+            bool expecting_map_value = false;
+            BorrowedFieldValue pending_map_value{ValueType::null, {}};
+            std::uint64_t pending_map_offset = 0;
+        };
+
+        std::vector<EmitFrame> emit_stack;
+        OperationContext::AllocationLease emit_lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+            detail::require_status(status, root.offset);
+            emit_lease = std::move(acquired);
+        }
+        const auto update_emit_lease = [&](std::uint64_t offset) {
+            if (!limits.context) {
+                return;
+            }
+            std::uint64_t total_bytes = emit_stack.capacity() * sizeof(EmitFrame);
+            for (const auto& f : emit_stack) {
+                total_bytes += f.batch.capacity() * sizeof(BatchItem);
+            }
+            detail::require_status(emit_lease.resize_to(total_bytes), offset);
+        };
+
+        const auto is_already_sorted = [&](ValueType container_type, std::span<const Byte> raw_payload,
+                                           std::uint64_t count) -> bool {
+            if (container_type != ValueType::record && container_type != ValueType::map &&
+                container_type != ValueType::set) {
+                return true;
+            }
+            if (count <= 1) {
+                return true;
+            }
+            BinaryReader cursor(raw_payload);
+            static_cast<void>(read_cursor_uint(cursor, length_width));
+            std::uint64_t prev_id = 0;
+            ValueType prev_kt = ValueType::null;
+            std::span<const Byte> prev_kb{};
+            for (std::uint64_t i = 0; i < count; ++i) {
+                if (container_type == ValueType::record) {
+                    const auto child = next_composite_child(ValueType::record, cursor, i);
+                    if (i > 0 && child.key < prev_id) {
+                        return false;
+                    }
+                    prev_id = child.key;
+                } else if (container_type == ValueType::set) {
+                    const auto child = next_composite_child(ValueType::set, cursor, i);
+                    const auto kt = child.type;
+                    if (i > 0 && compare_canonical_scalar(prev_kt, prev_kb, kt, child.bytes) > 0) {
+                        return false;
+                    }
+                    prev_kt = kt;
+                    prev_kb = child.bytes;
+                } else {
+                    const auto k = next_composite_child(ValueType::map, cursor, i * 2);
+                    const auto v = next_composite_child(ValueType::map, cursor, i * 2 + 1);
+                    static_cast<void>(v);
+                    const auto kt = k.type;
+                    if (i > 0 && compare_canonical_scalar(prev_kt, prev_kb, kt, k.bytes) > 0) {
+                        return false;
+                    }
+                    prev_kt = kt;
+                    prev_kb = k.bytes;
+                }
+            }
+            return true;
+        };
+
+        const auto fill_batch = [&](EmitFrame& frame) {
+            frame.batch.clear();
+            frame.batch_pos = 0;
+            const auto cap = static_cast<std::size_t>(std::min<std::uint64_t>(frame.total_items - frame.emitted, 8));
+            if (frame.batch.capacity() < cap) {
+                frame.batch.reserve(cap);
+                update_emit_lease(0);
+            }
+            const auto cmp_items = [&](const BatchItem& a, const BatchItem& b) -> std::strong_ordering {
+                if (frame.container_type == ValueType::record) {
+                    return a.id <=> b.id;
+                }
+                return compare_canonical_scalar(a.key_logical, a.key_bytes, b.key_logical, b.key_bytes);
+            };
+            const auto after_prev = [&](const BatchItem& item) -> bool {
+                if (!frame.has_prev) {
+                    return true;
+                }
+                if (frame.container_type == ValueType::record) {
+                    return item.id > frame.prev_id;
+                }
+                return compare_canonical_scalar(
+                    item.key_logical, item.key_bytes, frame.prev_key_logical, frame.prev_key_bytes) > 0;
+            };
+            BinaryReader cursor(frame.raw_payload);
+            static_cast<void>(read_cursor_uint(cursor, length_width));
+            for (std::uint64_t i = 0; i < frame.total_items; ++i) {
+                spend_work(work, 1, cursor.absolute_position());
+                BatchItem item{};
+                if (frame.container_type == ValueType::record) {
+                    const auto child = next_composite_child(ValueType::record, cursor, i);
+                    item.id = child.key;
+                    item.val_type = child.type;
+                    item.val_bytes = child.bytes;
+                    item.val_offset = child.offset;
+                } else if (frame.container_type == ValueType::set) {
+                    const auto child = next_composite_child(ValueType::set, cursor, i);
+                    item.key_logical = child.type;
+                    item.key_bytes = child.bytes;
+                } else {
+                    const auto k = next_composite_child(ValueType::map, cursor, i * 2);
+                    const auto v = next_composite_child(ValueType::map, cursor, i * 2 + 1);
+                    item.key_logical = k.type;
+                    item.key_bytes = k.bytes;
+                    item.val_type = v.type;
+                    item.val_bytes = v.bytes;
+                    item.val_offset = v.offset;
+                }
+                if (!after_prev(item)) {
+                    continue;
+                }
+                const auto it = std::lower_bound(frame.batch.begin(), frame.batch.end(), item,
+                                                 [&](const BatchItem& lhs, const BatchItem& rhs) {
+                                                     return cmp_items(lhs, rhs) < 0;
+                                                 });
+                const auto pos = static_cast<std::size_t>(it - frame.batch.begin());
+                if (frame.batch.size() < cap) {
+                    frame.batch.insert(it, item);
+                } else if (pos < cap) {
+                    frame.batch.pop_back();
+                    frame.batch.insert(frame.batch.begin() + static_cast<std::ptrdiff_t>(pos), item);
+                }
+            }
+        };
+
+        const auto push_composite_frame = [&](ValueType logical, std::span<const Byte> raw_bytes,
+                                              std::uint64_t body_len, std::uint64_t offset) -> bool {
+            BinaryReader c(raw_bytes);
+            const auto cnt = parse_composite_count(logical, c, offset);
+            if (!out.write_byte(static_cast<Byte>(logical)) ||
+                !out.write_u64(body_len) ||
+                !out.write_u64(cnt)) {
+                return false;
+            }
+            const bool sorted = is_already_sorted(logical, raw_bytes, cnt);
+            EmitFrame frame{};
+            frame.container_type = logical;
+            frame.raw_payload = raw_bytes;
+            frame.total_items = cnt;
+            frame.cursor = c;
+            frame.use_batched_sort = !sorted;
+            emit_stack.push_back(std::move(frame));
+            update_emit_lease(offset);
+            if (emit_stack.back().use_batched_sort) {
+                fill_batch(emit_stack.back());
+            }
+            return true;
+        };
+
+        emit_stack.reserve(4);
+        update_emit_lease(root.offset);
+        if (!push_composite_frame(root_logical, root.bytes, root_total - 9, root.offset)) {
+            return;
+        }
+
+        while (!emit_stack.empty()) {
+            auto& top = emit_stack.back();
+            if (top.expecting_map_value) {
+                top.expecting_map_value = false;
+                const auto val = top.pending_map_value;
+                const auto val_offset = top.pending_map_offset;
+                const auto val_logical = base_type(val.type);
+                if (!composite(val_logical)) {
+                    if (!emit_scalar(val.type, val.bytes)) {
+                        return;
+                    }
+                } else {
+                    const auto sub_total = canonical_size_iterative(
+                        {0, val.type, val_offset, val.bytes}, work, size_scratch, &stack_lease, true, nullptr);
+                    if (!push_composite_frame(val_logical, val.bytes, sub_total - 9, val_offset)) {
+                        return;
+                    }
+                }
+                continue;
+            }
+            if (top.emitted >= top.total_items) {
+                top.batch = {};
+                emit_stack.pop_back();
+                update_emit_lease(0);
+                continue;
+            }
+
+            if (top.use_batched_sort) {
+                if (top.batch_pos >= top.batch.size()) {
+                    top.has_prev = true;
+                    top.prev_id = top.batch.back().id;
+                    top.prev_key_logical = top.batch.back().key_logical;
+                    top.prev_key_bytes = top.batch.back().key_bytes;
+                    fill_batch(top);
+                }
+                const auto item = top.batch[top.batch_pos++];
+                ++top.emitted;
+                if (top.container_type == ValueType::set) {
+                    if (!emit_scalar(item.key_logical, item.key_bytes)) {
+                        return;
+                    }
+                    continue;
+                }
+                if (top.container_type == ValueType::map) {
+                    if (!emit_scalar(item.key_logical, item.key_bytes)) {
+                        return;
+                    }
+                    top.pending_map_value = {item.val_type, item.val_bytes};
+                    top.pending_map_offset = item.val_offset;
+                    top.expecting_map_value = true;
+                    continue;
+                }
+                // RECORD
+                if (!out.write_u64(item.id)) {
+                    return;
+                }
+                const auto val_logical = base_type(item.val_type);
+                if (!composite(val_logical)) {
+                    if (!emit_scalar(item.val_type, item.val_bytes)) {
+                        return;
+                    }
+                } else {
+                    const auto sub_total = canonical_size_iterative(
+                        {0, item.val_type, item.val_offset, item.val_bytes},
+                        work, size_scratch, &stack_lease, true, nullptr);
+                    if (!push_composite_frame(val_logical, item.val_bytes, sub_total - 9, item.val_offset)) {
+                        return;
+                    }
+                }
+                continue;
+            }
+
+            const auto idx = top.emitted++;
+            if (top.container_type == ValueType::map) {
+                const auto k = next_composite_child(ValueType::map, top.cursor, idx * 2);
+                const auto v = next_composite_child(ValueType::map, top.cursor, idx * 2 + 1);
+                if (!emit_scalar(k.type, k.bytes)) {
+                    return;
+                }
+                top.pending_map_value = {v.type, v.bytes};
+                top.pending_map_offset = v.offset;
+                top.expecting_map_value = true;
+                continue;
+            }
+
+            const auto child = next_composite_child(top.container_type, top.cursor, idx);
+            if (top.container_type == ValueType::record && !out.write_u64(child.key)) {
+                return;
+            }
+            const auto child_logical = base_type(child.type);
+            if (!composite(child_logical)) {
+                if (!emit_scalar(child.type, child.bytes)) {
+                    return;
+                }
+            } else {
+                const auto sub_total = canonical_size_iterative(
+                    child, work, size_scratch, &stack_lease, true, nullptr);
+                if (!push_composite_frame(child_logical, child.bytes, sub_total - 9, child.offset)) {
+                    return;
+                }
+            }
+        }
+
+        static_cast<void>(out.flush());
+    }
+
     void canonical_append(std::vector<Byte>& output, std::span<const Byte> bytes,
                           std::uint64_t& work,
                           OperationContext::AllocationLease* alloc_lease) const {
@@ -943,80 +2221,11 @@ struct DocumentReader::State {
     void canonical_decimal(std::vector<Byte>& output, std::span<const Byte> bytes,
                            std::uint64_t& work,
                            OperationContext::AllocationLease* alloc_lease) const {
-        spend_work(work, bytes.size(), 0);
-        const auto [coefficient, exponent] = split_decimal(bytes, 0);
-        const auto normalized = scalar_identity({0, ValueType::integer, 0, coefficient}).bytes;
-        const bool negative = normalized.back() >= Byte{0x80};
-        OperationContext::AllocationLease scratch_lease;
-        if (limits.context) {
-            auto [status, acquired] = OperationContext::AllocationLease::acquire(
-                limits.context, normalized.size() + 1);
-            detail::require_status(status, 0);
-            scratch_lease = std::move(acquired);
-        }
-        std::vector<Byte> magnitude(normalized.begin(), normalized.end());
-        if (negative) {
-            negate(magnitude);
-        }
-        while (magnitude.size() > 1 && magnitude.back() == Byte{0}) {
-            magnitude.pop_back();
-        }
-
-        auto removed = std::uint64_t{0};
-        while (magnitude.size() != 1 || magnitude.front() != Byte{0}) {
-            spend_work(work, magnitude.size(), 0);
-            unsigned remainder = 0;
-            for (auto i = magnitude.rbegin(); i != magnitude.rend(); ++i) {
-                remainder = (remainder * 256 + std::to_integer<unsigned>(*i)) % 10;
-            }
-            if (remainder != 0) {
-                break;
-            }
-            spend_work(work, magnitude.size(), 0);
-            for (auto i = magnitude.rbegin(); i != magnitude.rend(); ++i) {
-                const auto value = remainder * 256 + std::to_integer<unsigned>(*i);
-                *i = static_cast<Byte>(value / 10);
-                remainder = value % 10;
-            }
-            if (magnitude.size() > 1 && magnitude.back() == Byte{0}) {
-                magnitude.pop_back();
-            }
-            ++removed;
-        }
-
-        if (magnitude.size() == 1 && magnitude.front() == Byte{0}) {
-            canonical_number(output, 1, work, alloc_lease);
-            canonical_append(output, magnitude, work, alloc_lease);
-            canonical_number(output, 1, work, alloc_lease);
-            canonical_append(output, magnitude, work, alloc_lease);
-            return;
-        }
-        magnitude.push_back(Byte{0});
-        if (negative) {
-            negate(magnitude);
-        }
-        const auto canonical_coefficient =
-            scalar_identity({0, ValueType::integer, 0, magnitude}).bytes;
-
-        const auto normalized_exponent = scalar_identity({0, ValueType::integer, 0, exponent}).bytes;
-        const auto extension = normalized_exponent.back() >= Byte{0x80} ? Byte{0xff} : Byte{0};
-        const auto adjusted_size = std::max(normalized_exponent.size(), sizeof(removed)) + 1;
-        spend_work(work, adjusted_size, 0);
-        if (limits.context) {
-            detail::require_status(scratch_lease.add(adjusted_size), 0);
-        }
-        std::vector<Byte> adjusted(adjusted_size, extension);
-        std::ranges::copy(normalized_exponent, adjusted.begin());
-        for (auto& byte : adjusted) {
-            const auto next = std::to_integer<std::uint64_t>(byte) + (removed & 0xffu);
-            byte = static_cast<Byte>(next & 0xffu);
-            removed = (removed >> 8) + (next >> 8);
-        }
-        const auto canonical_exponent = scalar_identity({0, ValueType::integer, 0, adjusted}).bytes;
-        canonical_number(output, canonical_coefficient.size(), work, alloc_lease);
-        canonical_append(output, canonical_coefficient, work, alloc_lease);
-        canonical_number(output, canonical_exponent.size(), work, alloc_lease);
-        canonical_append(output, canonical_exponent, work, alloc_lease);
+        const auto parts = canonical_decimal_parts(bytes, work);
+        canonical_number(output, parts.coefficient.size(), work, alloc_lease);
+        canonical_append(output, parts.coefficient, work, alloc_lease);
+        canonical_number(output, parts.exponent.size(), work, alloc_lease);
+        canonical_append(output, parts.exponent, work, alloc_lease);
     }
 
     void canonical_children(std::vector<Byte>& output, ValueType type,
@@ -1119,20 +2328,7 @@ struct DocumentReader::State {
         } else if (type == ValueType::decimal) {
             canonical_decimal(body_bytes, bytes, work, &body_lease);
         } else if (type == ValueType::floating) {
-            BinaryReader reader(bytes);
-            std::uint64_t bits = 0;
-            if (reader.read_uint_le(bytes.size(), bits) != BinaryError::none) {
-                fail(Code::invalid_structure, 0);
-            }
-            constexpr std::uint64_t quiet_nan = 0x7ff8000000000000ULL;
-            if (bytes.size() == 4) {
-                const auto single = static_cast<std::uint32_t>(bits);
-                bits = (single & 0x7fffffffu) > 0x7f800000u ? quiet_nan
-                    : std::bit_cast<std::uint64_t>(static_cast<double>(std::bit_cast<float>(single)));
-            }
-            const auto magnitude = bits & 0x7fffffffffffffffULL;
-            bits = magnitude > 0x7ff0000000000000ULL ? quiet_nan : magnitude == 0 ? 0 : bits;
-            canonical_number(body_bytes, bits, work, &body_lease);
+            canonical_number(body_bytes, canonical_float_bits(bytes, 0), work, &body_lease);
         } else {
             canonical_append(body_bytes, scalar_identity({0, type, 0, bytes}).bytes, work, &body_lease);
         }
@@ -3523,6 +4719,134 @@ DocumentResult<Sha256Digest> DocumentReader::canonical_hash(const FieldValue& va
         state_->annotate_error(*error);
     }
     return result;
+}
+
+DocumentResult<std::optional<BorrowedFieldValue>>
+DocumentReader::nested_at_view(BorrowedFieldValue value, std::uint64_t index) const {
+    auto result = detail::translate_document_result([&]() -> DocumentResult<std::optional<BorrowedFieldValue>> {
+        return state_->nested_at_borrowed(value, index);
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        state_->annotate_error(*error);
+    }
+    return result;
+}
+
+DocumentResult<std::optional<BorrowedFieldValue>>
+DocumentReader::nested_field_view(BorrowedFieldValue value, std::uint64_t id) const {
+    auto result = detail::translate_document_result([&]() -> DocumentResult<std::optional<BorrowedFieldValue>> {
+        return state_->nested_field_borrowed(value, id);
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        if (!error->field_id) {
+            error->field_id = id;
+        }
+        state_->annotate_error(*error);
+    }
+    return result;
+}
+
+DocumentResult<std::optional<BorrowedMapEntry>>
+DocumentReader::map_entry_view(BorrowedFieldValue value, std::uint64_t index) const {
+    auto result = detail::translate_document_result([&]() -> DocumentResult<std::optional<BorrowedMapEntry>> {
+        return state_->map_entry_borrowed(value, index);
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        state_->annotate_error(*error);
+    }
+    return result;
+}
+
+std::optional<DocumentError> DocumentReader::visit_composite_iterative(
+    BorrowedFieldValue value,
+    const std::function<bool(const CompositeNodeView&)>& visitor) const {
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!visitor) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        state_->visit_composite_borrowed(value, visitor);
+        return std::nullopt;
+    });
+    if (error) {
+        state_->annotate_error(*error);
+    }
+    return error;
+}
+
+std::optional<DocumentError> DocumentReader::visit_composite_iterative(
+    const FieldValue& value,
+    const std::function<bool(const CompositeNodeView&)>& visitor) const {
+    return visit_composite_iterative(BorrowedFieldValue{value.type, value.bytes}, visitor);
+}
+
+std::optional<DocumentError> DocumentReader::stream_canonical_bytes(
+    BorrowedFieldValue value,
+    const std::function<bool(std::span<const std::byte>)>& sink) const {
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!sink) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        state_->stream_canonical_borrowed(value, sink);
+        return std::nullopt;
+    });
+    if (error) {
+        state_->annotate_error(*error);
+    }
+    return error;
+}
+
+std::optional<DocumentError> DocumentReader::stream_canonical_bytes(
+    const FieldValue& value,
+    const std::function<bool(std::span<const std::byte>)>& sink) const {
+    return stream_canonical_bytes(BorrowedFieldValue{value.type, value.bytes}, sink);
+}
+
+DocumentResult<Sha256Digest> DocumentReader::canonical_sha256(BorrowedFieldValue value) const {
+    auto result = detail::translate_document_result([&]() -> DocumentResult<Sha256Digest> {
+        state_->checkpoint(0);
+        auto hasher_result = Sha256Hasher::create();
+        if (const auto* err = std::get_if<TransformError>(&hasher_result)) {
+            return DocumentError{
+                *err == TransformError::provider_unavailable ? Code::provider_unavailable : Code::io_error,
+                0, std::nullopt};
+        }
+        auto hasher = std::get<Sha256Hasher>(std::move(hasher_result));
+        TransformError hash_error = TransformError::provider_failure;
+        bool has_hash_error = false;
+        const auto stream_error = stream_canonical_bytes(value, [&](std::span<const Byte> chunk) {
+            const auto updated = hasher.update(chunk);
+            if (const auto* err = std::get_if<TransformError>(&updated)) {
+                hash_error = *err;
+                has_hash_error = true;
+                return false;
+            }
+            return true;
+        });
+        if (stream_error) {
+            return *stream_error;
+        }
+        if (has_hash_error) {
+            return DocumentError{
+                hash_error == TransformError::provider_unavailable ? Code::provider_unavailable : Code::io_error,
+                0, std::nullopt};
+        }
+        const auto finished = hasher.finish();
+        if (const auto* digest = std::get_if<Sha256Digest>(&finished)) {
+            return *digest;
+        }
+        const auto err = std::get<TransformError>(finished);
+        return DocumentError{
+            err == TransformError::provider_unavailable ? Code::provider_unavailable : Code::io_error,
+            0, std::nullopt};
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        state_->annotate_error(*error);
+    }
+    return result;
+}
+
+DocumentResult<Sha256Digest> DocumentReader::canonical_sha256(const FieldValue& value) const {
+    return canonical_sha256(BorrowedFieldValue{value.type, value.bytes});
 }
 
 std::optional<DeltaInfo> DocumentReader::delta_info() const noexcept {

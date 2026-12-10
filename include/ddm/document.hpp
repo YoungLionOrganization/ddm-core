@@ -282,6 +282,31 @@ public:
     [[nodiscard]] std::optional<DocumentError> stream_blob_range(
         std::uint64_t offset, std::uint64_t length, std::ostream& output) const;
 
+    [[nodiscard]] DocumentResult<std::optional<BorrowedFieldValue>>
+    nested_at_view(BorrowedFieldValue value, std::uint64_t index) const;
+    [[nodiscard]] DocumentResult<std::optional<BorrowedFieldValue>>
+    nested_field_view(BorrowedFieldValue value, std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<std::optional<BorrowedMapEntry>>
+    map_entry_view(BorrowedFieldValue value, std::uint64_t index) const;
+
+    // Iterative pre-order composite traversal with explicit bounded stack
+    // and lazy element decoding. Returning false stops traversal early.
+    [[nodiscard]] std::optional<DocumentError> visit_composite_iterative(
+        BorrowedFieldValue value,
+        const std::function<bool(const CompositeNodeView&)>& visitor) const;
+    [[nodiscard]] std::optional<DocumentError> visit_composite_iterative(
+        const FieldValue& value,
+        const std::function<bool(const CompositeNodeView&)>& visitor) const;
+
+    // Stream canonical bytes directly to sink in bounded chunks without
+    // materializing full canonical vectors.
+    [[nodiscard]] std::optional<DocumentError> stream_canonical_bytes(
+        BorrowedFieldValue value,
+        const std::function<bool(std::span<const std::byte>)>& sink) const;
+    [[nodiscard]] std::optional<DocumentError> stream_canonical_bytes(
+        const FieldValue& value,
+        const std::function<bool(std::span<const std::byte>)>& sink) const;
+
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     canonical_bytes(const FieldValue& value) const;
     // Ordering is lexicographic over canonical bytes. Both values use
@@ -291,6 +316,8 @@ public:
     [[nodiscard]] DocumentResult<bool>
     canonical_equal(const FieldValue& lhs, const FieldValue& rhs) const;
     [[nodiscard]] DocumentResult<Sha256Digest> canonical_hash(const FieldValue& value) const;
+    [[nodiscard]] DocumentResult<Sha256Digest> canonical_sha256(BorrowedFieldValue value) const;
+    [[nodiscard]] DocumentResult<Sha256Digest> canonical_sha256(const FieldValue& value) const;
     [[nodiscard]] std::optional<DeltaInfo> delta_info() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<StoredDeltaEdit>> delta_edit(std::uint64_t index) const;
     // An empty optional is a successful validation.

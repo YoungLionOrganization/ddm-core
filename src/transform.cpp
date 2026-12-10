@@ -297,4 +297,90 @@ TransformResult<Sha256Digest> merkle_root(std::span<const Sha256Digest> leaves) 
     return *right;
 }
 
+struct Sha256Hasher::Impl {
+#ifdef DDM_WITH_OPENSSL
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx{nullptr, EVP_MD_CTX_free};
+    bool finished = false;
+#endif
+};
+
+Sha256Hasher::Sha256Hasher(Sha256Hasher&& other) noexcept : impl_(other.impl_) {
+    other.impl_ = nullptr;
+}
+
+Sha256Hasher& Sha256Hasher::operator=(Sha256Hasher&& other) noexcept {
+    if (this != &other) {
+        delete impl_;
+        impl_ = other.impl_;
+        other.impl_ = nullptr;
+    }
+    return *this;
+}
+
+Sha256Hasher::~Sha256Hasher() {
+    delete impl_;
+}
+
+TransformResult<Sha256Hasher> Sha256Hasher::create() {
+#ifdef DDM_WITH_OPENSSL
+    std::unique_ptr<Impl> impl;
+    try {
+        impl = std::make_unique<Impl>();
+    } catch (const std::bad_alloc&) {
+        return TransformError::resource_limit;
+    }
+    impl->ctx.reset(EVP_MD_CTX_new());
+    if (!impl->ctx || EVP_DigestInit_ex(impl->ctx.get(), EVP_sha256(), nullptr) != 1) {
+        return TransformError::provider_failure;
+    }
+    return Sha256Hasher(impl.release());
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+TransformResult<bool> Sha256Hasher::update([[maybe_unused]] std::span<const std::byte> bytes) {
+    if (!impl_) {
+        return TransformError::invalid_input;
+    }
+#ifdef DDM_WITH_OPENSSL
+    if (impl_->finished) {
+        return TransformError::invalid_input;
+    }
+    const auto chunk_limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    while (!bytes.empty()) {
+        const auto chunk = bytes.first(std::min(bytes.size(), chunk_limit));
+        if (EVP_DigestUpdate(impl_->ctx.get(), reinterpret_cast<const unsigned char*>(chunk.data()),
+                             static_cast<int>(chunk.size())) != 1) {
+            return TransformError::provider_failure;
+        }
+        bytes = bytes.subspan(chunk.size());
+    }
+    return true;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
+TransformResult<Sha256Digest> Sha256Hasher::finish() {
+    if (!impl_) {
+        return TransformError::invalid_input;
+    }
+#ifdef DDM_WITH_OPENSSL
+    if (impl_->finished) {
+        return TransformError::invalid_input;
+    }
+    impl_->finished = true;
+    Sha256Digest digest{};
+    unsigned int size = 0;
+    if (EVP_DigestFinal_ex(impl_->ctx.get(), reinterpret_cast<unsigned char*>(digest.data()), &size) != 1 ||
+        size != digest.size()) {
+        return TransformError::provider_failure;
+    }
+    return digest;
+#else
+    return TransformError::provider_unavailable;
+#endif
+}
+
 }  // namespace ddm

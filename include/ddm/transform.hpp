@@ -38,6 +38,25 @@ using Sha256Digest = std::array<std::byte, 32>;
 // Consume exactly size bytes from the current stream position.
 [[nodiscard]] TransformResult<Sha256Digest> sha256_stream(std::istream& input, std::uint64_t size);
 
+// Incremental SHA-256 hasher for streaming digests without buffering full payloads.
+class Sha256Hasher {
+public:
+    Sha256Hasher(Sha256Hasher&& other) noexcept;
+    Sha256Hasher& operator=(Sha256Hasher&& other) noexcept;
+    Sha256Hasher(const Sha256Hasher&) = delete;
+    Sha256Hasher& operator=(const Sha256Hasher&) = delete;
+    ~Sha256Hasher();
+
+    [[nodiscard]] static TransformResult<Sha256Hasher> create();
+    [[nodiscard]] TransformResult<bool> update(std::span<const std::byte> bytes);
+    [[nodiscard]] TransformResult<Sha256Digest> finish();
+
+private:
+    struct Impl;
+    explicit Sha256Hasher(Impl* impl) noexcept : impl_(impl) {}
+    Impl* impl_ = nullptr;
+};
+
 // Merkle root over ordered content digests. Uses SHA256(0x00 || digest)
 // for leaves, SHA256(0x01 || left || right) for branches, and SHA256(empty)
 // for the empty tree. An incomplete subtree is promoted without padding.

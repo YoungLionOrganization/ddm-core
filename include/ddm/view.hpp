@@ -53,6 +53,26 @@ struct FieldValueView {
     ByteView payload;
 };
 
+// Non-owning slice referencing encoded bytes within a parent value, view, or buffer.
+struct BorrowedFieldValue {
+    ValueType type;
+    std::span<const std::byte> bytes{};
+};
+
+struct BorrowedMapEntry {
+    BorrowedFieldValue key;
+    BorrowedFieldValue value;
+};
+
+struct CompositeNodeView {
+    std::size_t depth = 0;
+    ValueType container_type;
+    std::uint64_t index = 0;
+    std::optional<std::uint64_t> field_id{};
+    bool is_map_key = false;
+    BorrowedFieldValue value{};
+};
+
 // A contiguous fixed-width sequence of encoded elements. Its storage and
 // bounds are checked on construction. Raw element bytes retain their encoding.
 class FixedSequenceView {

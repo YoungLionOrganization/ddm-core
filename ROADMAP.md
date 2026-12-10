@@ -114,7 +114,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 3.2.5.1 Review TUPLE and RECORD as composite MAP keys — [Architecture L528–L532](ARCHITECTURE.md#L528-L532)
     - [ ] 3.2.5.2 Review LIST, MAP and custom composite keys — [Architecture L534–L538](ARCHITECTURE.md#L534-L538)
     - [ ] 3.2.5.3 Support composite SET uniqueness — [Architecture L540–L544](ARCHITECTURE.md#L540-L544)
-  - [ ] 3.2.6 Support lazy borrowed composite traversal and streaming canonical hashes — [Architecture L547–L551](ARCHITECTURE.md#L547-L551)
+  - [x] 3.2.6 Support lazy borrowed composite traversal and streaming canonical hashes — verified evidence: include/ddm/transform.hpp, src/transform.cpp (`Sha256Hasher`), include/ddm/view.hpp (`BorrowedFieldValue`, `BorrowedMapEntry`, `CompositeNodeView`), include/ddm/document.hpp, src/document.cpp (`DocumentReader::nested_at_view`, `nested_field_view`, `map_entry_view`, `visit_composite_iterative`, `stream_canonical_bytes`, `canonical_sha256`), tests/transform.cpp, tests/document.cpp (`test_lazy_composite_and_streaming_canonical`; CMake GCC-OFF/ON, Clang-OFF, GCC-ASan 12/12) — [Architecture L547–L551](ARCHITECTURE.md#L547-L551)
   - [ ] 3.2.7 Implement recursive lossless width re-encoding for every supported context — [Architecture L553–L557](ARCHITECTURE.md#L553-L557)
   - [ ] 3.2.8 Add independent canonical fixtures for scalar, composite, custom and reference cases — [Architecture L559–L563](ARCHITECTURE.md#L559-L563)
 

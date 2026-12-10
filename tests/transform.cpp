@@ -103,4 +103,39 @@ int main() {
                ddm::TransformError::provider_unavailable) {
         return EXIT_FAILURE;
     }
+
+    auto hasher_result = ddm::Sha256Hasher::create();
+    if (const auto empty_expected = ddm::sha256({}); std::holds_alternative<ddm::Sha256Digest>(empty_expected)) {
+        if (!std::holds_alternative<ddm::Sha256Hasher>(hasher_result)) {
+            return EXIT_FAILURE;
+        }
+        auto empty_hasher = std::get<ddm::Sha256Hasher>(std::move(hasher_result));
+        auto empty_digest = empty_hasher.finish();
+        if (!std::holds_alternative<ddm::Sha256Digest>(empty_digest) ||
+            std::get<ddm::Sha256Digest>(empty_digest) != std::get<ddm::Sha256Digest>(empty_expected)) {
+            return EXIT_FAILURE;
+        }
+        if (std::get<ddm::TransformError>(empty_hasher.update(input)) != ddm::TransformError::invalid_input ||
+            std::get<ddm::TransformError>(empty_hasher.finish()) != ddm::TransformError::invalid_input) {
+            return EXIT_FAILURE;
+        }
+
+        auto stream = std::get<ddm::Sha256Hasher>(ddm::Sha256Hasher::create());
+        if (!std::holds_alternative<bool>(stream.update(std::span{input}.first(2))) ||
+            !std::holds_alternative<bool>(stream.update(std::span{input}.first(0)))) {
+            return EXIT_FAILURE;
+        }
+        auto moved = std::move(stream);
+        if (std::get<ddm::TransformError>(stream.update(input)) != ddm::TransformError::invalid_input ||
+            !std::holds_alternative<bool>(moved.update(std::span{input}.subspan(2)))) {
+            return EXIT_FAILURE;
+        }
+        const auto expected = std::get<ddm::Sha256Digest>(ddm::sha256(input));
+        const auto actual = std::get<ddm::Sha256Digest>(moved.finish());
+        if (actual != expected) {
+            return EXIT_FAILURE;
+        }
+    } else if (std::get<ddm::TransformError>(hasher_result) != ddm::TransformError::provider_unavailable) {
+        return EXIT_FAILURE;
+    }
 }
