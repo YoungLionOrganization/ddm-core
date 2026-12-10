@@ -214,6 +214,11 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 - Tests: `test_standard_nested_and_list_mutations` in [tests/document.cpp](../tests/document.cpp) covering `RECORD`/`LIST`/`TUPLE`/`MAP`/`SET`/`UNION`/`DYNAMIC` mutations, canonical `expected` and key/element uniqueness checks, unambiguous `field_name` vs duplicate-name rejection, `mutate_standard_list` across modes `0..4` (`offsets` nullability/offsets, `adaptive` block regrouping, `fixed` stride guard, `variable`, `heterogeneous` conversion, 1.0 version and `list_registry_feature` preservation), opaque protection, and 1->2B width growth under `WidthGrowthPolicy::reject` vs `reencode`.
 - Observed verification: CMake GCC OFF 12/12 passed; CMake GCC ON (`-DDDM_WITH_OPENSSL=ON -DDDM_WITH_DEFLATE=ON`) 12/12 passed (1.42s); CMake Clang OFF 12/12 passed (1.44s); CMake GCC ASan/UBSan ON 12/12 passed (6.87s); Makefile `make test CXX=g++ CXXFLAGS="-std=c++20 -O2 -Wall -Wextra -Wconversion -Werror"` passed.
 
+### 9.1.6, 9.1.8 — ContainerDDM directory width growth, mutation preflight and mixed-profile cross-version coverage
+- Implementation: [writer.hpp](../include/ddm/writer.hpp) (`plan_container_mutation`, 6-arg `mutate_container` with `WidthGrowthPolicy`) and [profile_writer.cpp](../src/profile_writer.cpp) (`emit_directory`, `prepare_container_mutation`, `encode_directory`, `plan_container_mutation`, `mutate_container`).
+- Tests: `test_container_growth_and_mixed_profiles` in [tests/document.cpp](../tests/document.cpp) covering 1B -> 2B -> 4B directory offset width growth, `plan_container_mutation` growth diagnostics, `WidthGrowthPolicy::reject` vs `reencode`, section-local insertion/replacement/removal, encrypted section AAD preservation, and mixed `StandardDDM`/`SchemaDDM`/`PackedDDM` containers across `v1.0` and `v1.1`.
+- Observed verification: CMake GCC OFF 12/12 passed (0.97s); CMake GCC ON (`-DDDM_WITH_OPENSSL=ON -DDDM_WITH_DEFLATE=ON`) 12/12 passed (1.46s); CMake Clang OFF 12/12 passed (1.43s); CMake GCC ASan/UBSan ON 12/12 passed (7.45s); Makefile `make -j2 test CXX=g++ CXXFLAGS="-std=c++20 -O2 -Wall -Wextra -Wconversion -Werror"` passed.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux

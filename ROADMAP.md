@@ -461,9 +461,9 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 9.1.3 Insert, replace, remove and reorder stored sections by ID — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2138–L2142](ARCHITECTURE.md#L2138-L2142)
   - [x] 9.1.4 Support optional AES-256-GCM authenticated sections — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2144–L2148](ARCHITECTURE.md#L2144-L2148)
   - [ ] 9.1.5 Implement stable object registry, cross-container references and relocation — [Architecture L2150–L2154](ARCHITECTURE.md#L2150-L2154)
-  - [ ] 9.1.6 Implement automatic directory width growth and section-local mutation — [Architecture L2156–L2160](ARCHITECTURE.md#L2156-L2160)
+  - [x] 9.1.6 Implement automatic directory width growth and section-local mutation — verified evidence: include/ddm/writer.hpp (`plan_container_mutation`, 6-arg `mutate_container`); src/profile_writer.cpp (`emit_directory`, `prepare_container_mutation`); tests/document.cpp (`test_container_growth_and_mixed_profiles`; CMake GCC OFF/ON, Clang OFF, GCC ASan/UBSan 12/12; Makefile g++ -Wconversion -Werror) — [Architecture L2156–L2160](ARCHITECTURE.md#L2156-L2160)
   - [ ] 9.1.7 Support streaming container construction, section extraction and replacement — [Architecture L2162–L2166](ARCHITECTURE.md#L2162-L2166)
-  - [ ] 9.1.8 Test required mixed-profile Standard/Schema/Packed file across versions — [Architecture L2168–L2172](ARCHITECTURE.md#L2168-L2172)
+  - [x] 9.1.8 Test required mixed-profile Standard/Schema/Packed file across versions — verified evidence: tests/document.cpp (`test_container_growth_and_mixed_profiles` mixed Standard/Schema/Packed ContainerDDM 1.0 & 1.1 across GCC OFF/ON, Clang OFF, GCC ASan/UBSan 12/12; Makefile g++ -Wconversion -Werror) — [Architecture L2168–L2172](ARCHITECTURE.md#L2168-L2172)
 
 
 ## 10. Storage/access profiles

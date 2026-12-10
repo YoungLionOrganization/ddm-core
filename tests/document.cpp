@@ -2305,6 +2305,238 @@ void test_standard_nested_and_list_mutations() {
           "mutate_standard_list preserves 1.0 format version");
 }
 
+void test_container_growth_and_mixed_profiles() {
+    // 9.1.8: Required mixed-profile Standard (1.0 & 1.1 with REFERENCE), Schema, Packed, opaque optional & AES-GCM sections.
+    const std::array schema_fields{
+        ddm::SchemaFieldInput{1, ddm::ValueType::unsigned_integer, 2, false, false},
+        ddm::SchemaFieldInput{2, ddm::ValueType::string, 0, false, false},
+    };
+    constexpr std::array s_id_val{B{0x2a}, B{0x00}};
+    const auto s_name_str = std::string_view{"alpha"};
+    const auto s_name_bytes = std::as_bytes(std::span{s_name_str.data(), s_name_str.size()});
+    const std::array schema_row{
+        std::optional<ddm::RecordValueInput>{{ddm::ValueType::unsigned_integer, s_id_val}},
+        std::optional<ddm::RecordValueInput>{{ddm::ValueType::string, s_name_bytes}},
+    };
+    const std::array schema_rows{ddm::RecordInput{schema_row}};
+    const auto schema_doc = std::get<std::vector<B>>(ddm::encode_schema_records(
+        ddm::SchemaInfo{42, 1}, schema_fields, schema_rows, ddm::SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+
+    constexpr std::array pk_v0{B{1}, B{0}};
+    constexpr std::array pk_v1{B{2}, B{0}};
+    const std::array packed_items{
+        ddm::RecordValueInput{ddm::ValueType::unsigned_integer, pk_v0},
+        ddm::RecordValueInput{ddm::ValueType::unsigned_integer, pk_v1},
+    };
+    const auto packed_doc = std::get<std::vector<B>>(ddm::encode_sequence(
+        ddm::Profile::packed, ddm::SequenceLayout::fixed, ddm::ValueType::unsigned_integer,
+        packed_items, {1, 1, 1, 1, 1}));
+
+    constexpr std::array opaque_payload{B{0xde}, B{0xad}, B{0xbe}, B{0xef}};
+    const auto std11_plain_defs = std::array{ddm::FieldDefinition{1, "v", ddm::ValueType::string}};
+    const auto hello_str = std::string_view{"hello"};
+    const auto std11_plain = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        std11_plain_defs,
+        std::array{ddm::FieldInput{1, std::as_bytes(std::span{hello_str.data(), hello_str.size()})}},
+        {1, 1, 1, 1, 1}));
+
+    ddm::Aes256Key aes_key{};
+    for (std::size_t i = 0; i < aes_key.size(); ++i) {
+        aes_key[i] = static_cast<B>(i + 1u);
+    }
+    ddm::ReadLimits key_limits;
+    key_limits.section_key = [&](std::uint64_t key_id) -> std::optional<ddm::Aes256Key> {
+        return key_id == 77 ? std::optional{aes_key} : std::nullopt;
+    };
+
+    std::vector<B> encrypted_sec;
+    std::vector<ddm::ContainerSection> mixed_secs{
+        {1, 1, true, fixture},
+        {3, 2, true, schema_doc},
+        {4, 3, true, packed_doc},
+        {5, 0xfe, false, opaque_payload},
+    };
+    if (ddm::aes_gcm_available()) {
+        encrypted_sec = std::get<std::vector<B>>(
+            ddm::encode_encrypted_section({6, 1, true, std11_plain}, 77, aes_key));
+        mixed_secs.push_back({6, 1, true, encrypted_sec, true});
+    }
+
+    constexpr std::array ref_to_schema_le2{B{3}, B{0}};
+    const std::array ref_defs{ddm::FieldDefinition{1, "target", ddm::ValueType::reference}};
+    const std::array ref_vals{ddm::FieldInput{1, ref_to_schema_le2}};
+    const std::array child_fields{ddm::ContainerFieldSection{2, true, ref_defs, ref_vals, {2, 1, 2, 2, 1}}};
+
+    const auto mixed = std::get<std::vector<B>>(ddm::encode_container_with_fields(
+        mixed_secs, child_fields, 64 * 1024 * 1024, key_limits));
+    const auto mixed_r = std::get<DocumentReader>(DocumentReader::open_memory(mixed, key_limits));
+    check(!mixed_r.validate_all(), "mixed-profile cross-version container passes validate_all");
+
+    const auto s1 = std::get<std::optional<DocumentReader>>(mixed_r.section(1));
+    const auto s2 = std::get<std::optional<DocumentReader>>(mixed_r.section(2));
+    const auto s3 = std::get<std::optional<DocumentReader>>(mixed_r.section(3));
+    const auto s4 = std::get<std::optional<DocumentReader>>(mixed_r.section(4));
+    const auto s5_bytes = std::get<std::optional<ddm::ByteView>>(mixed_r.section_bytes(5));
+    check(s1 && s1->version().minor == 0 && s1->profile() == ddm::Profile::standard &&
+              s2 && s2->version().minor == 1 && s2->info().ref_width == 2 &&
+              s3 && s3->profile() == ddm::Profile::schema &&
+              s4 && s4->profile() == ddm::Profile::packed &&
+              s5_bytes && std::ranges::equal(s5_bytes->bytes(), opaque_payload),
+          "mixed-profile sections retain child-local versions, widths, profiles and opaque bytes");
+    const auto target_ref = std::get<std::optional<ddm::FieldValue>>(s2->field(1)).value();
+    const auto resolved_s3 = std::get<DocumentReader>(s2->resolve_reference(target_ref));
+    check(resolved_s3.profile() == ddm::Profile::schema && !resolved_s3.validate_all(),
+          "1.1 child resolves 2-byte REFERENCE to SchemaDDM section");
+    if (ddm::aes_gcm_available()) {
+        const auto s6 = std::get<std::optional<DocumentReader>>(mixed_r.section(6));
+        check(s6 && !s6->validate_all(), "encrypted section decrypts and validates inside mixed container");
+    }
+
+    // Section-local mutation preserves all unaffected sibling/opaque/encrypted bytes verbatim:
+    const auto updated_text = std::string_view{"updated"};
+    const auto local_edited_s1 = std::get<std::vector<B>>(ddm::mutate_standard_fields(
+        fixture, std::array{ddm::FieldMutation{3, std::as_bytes(std::span{updated_text.data(), updated_text.size()})}}));
+    const auto local_plan = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_mutation(
+        mixed, std::array{ddm::ContainerMutation{1, ddm::ContainerSection{1, 1, true, local_edited_s1}}},
+        {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits));
+    const auto local_rebuilt = std::get<std::vector<B>>(ddm::mutate_container(
+        mixed, std::array{ddm::ContainerMutation{1, ddm::ContainerSection{1, 1, true, local_edited_s1}}},
+        {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits));
+    check(local_rebuilt.size() == local_plan.total_bytes, "section-local rebuild matches planned total_bytes");
+    const auto rebuilt_r = std::get<DocumentReader>(DocumentReader::open_memory(local_rebuilt, key_limits));
+    check(!rebuilt_r.validate_all(), "section-local rebuild validates cleanly");
+    for (std::uint64_t sid : {2ULL, 3ULL, 4ULL, 5ULL}) {
+        const auto before_b = std::get<std::optional<ddm::ByteView>>(mixed_r.section_bytes(sid));
+        const auto after_b = std::get<std::optional<ddm::ByteView>>(rebuilt_r.section_bytes(sid));
+        check(before_b && after_b && std::ranges::equal(before_b->bytes(), after_b->bytes()),
+              "section-local mutation preserves sibling section bytes verbatim");
+    }
+    if (ddm::aes_gcm_available()) {
+        const auto before_enc = std::get<std::optional<ddm::ByteView>>(mixed_r.section_bytes(6));
+        const auto after_enc = std::get<std::optional<ddm::ByteView>>(rebuilt_r.section_bytes(6));
+        check(before_enc && after_enc && std::ranges::equal(before_enc->bytes(), after_enc->bytes()),
+              "section-local mutation preserves encrypted ciphertext bytes verbatim");
+    }
+
+    // 9.1.6: Directory 1->2B and 2->3B width growth under WidthGrowthPolicy::reject vs reencode:
+    std::vector<B> small_enc_sec;
+    std::vector<ddm::ContainerSection> small_secs{
+        {1, 1, true, std11_plain},
+        {2, 0xfe, false, opaque_payload},
+    };
+    if (ddm::aes_gcm_available()) {
+        small_enc_sec = std::get<std::vector<B>>(
+            ddm::encode_encrypted_section({3, 1, true, std11_plain}, 77, aes_key));
+        small_secs.push_back({3, 1, true, small_enc_sec, true});
+    }
+    const auto small_c = std::get<std::vector<B>>(
+        ddm::encode_container(small_secs, 64 * 1024 * 1024, key_limits));
+    const auto small_r = std::get<DocumentReader>(DocumentReader::open_memory(small_c, key_limits));
+    check(small_r.info().id_width == 1 && small_r.info().length_width == 1 && small_r.info().offset_width == 1,
+          "initial small container uses 1-byte directory widths");
+
+    const std::vector<B> big_blob_280(280, B{'d'});
+    const auto doc_280 = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        std11_plain_defs, std::array{ddm::FieldInput{1, big_blob_280}}, {1, 1, 2, 1, 1}));
+    const std::array grow_to_2b{
+        ddm::ContainerMutation{300, ddm::ContainerSection{300, 1, true, doc_280}},
+        ddm::ContainerMutation{301, ddm::ContainerSection{301, 1, true, std11_plain}},
+    };
+    const auto rej_plan = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_mutation(
+        small_c, grow_to_2b, {}, ddm::WidthGrowthPolicy::reject, 64 * 1024 * 1024, key_limits));
+    check(rej_plan.action == ddm::WidthPlanAction::reject &&
+              rej_plan.reason && rej_plan.reason->code == DocumentErrorCode::invalid_width &&
+              rej_plan.id_widened && rej_plan.length_widened && rej_plan.offset_widened &&
+              !rej_plan.affected_sections.empty(),
+          "plan_container_mutation reports reject outcome and widened flags under policy::reject");
+    check(std::get<DocumentError>(ddm::mutate_container(
+              small_c, grow_to_2b, {}, ddm::WidthGrowthPolicy::reject, 64 * 1024 * 1024, key_limits)).code ==
+              DocumentErrorCode::invalid_width,
+          "mutate_container rejects 1->2B directory growth under WidthGrowthPolicy::reject");
+
+    const auto ok_plan_2b = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_mutation(
+        small_c, grow_to_2b, {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits));
+    const auto grown_2b = std::get<std::vector<B>>(ddm::mutate_container(
+        small_c, grow_to_2b, {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits));
+    check(ok_plan_2b.action == ddm::WidthPlanAction::reencode && grown_2b.size() == ok_plan_2b.total_bytes,
+          "1->2B grown container matches planned total_bytes");
+    const auto r_2b = std::get<DocumentReader>(DocumentReader::open_memory(grown_2b, key_limits));
+    check(!r_2b.validate_all() && r_2b.info().id_width == 2 && r_2b.info().length_width == 2 &&
+              r_2b.info().offset_width == 2,
+          "1->2B container directory widens id, length, and offset widths to 2");
+    check(std::ranges::equal(std::get<std::optional<ddm::ByteView>>(r_2b.section_bytes(2))->bytes(), opaque_payload),
+          "opaque optional section preserved byte-for-byte across 1->2B directory growth");
+    if (ddm::aes_gcm_available()) {
+        check(std::ranges::equal(std::get<std::optional<ddm::ByteView>>(r_2b.section_bytes(3))->bytes(), small_enc_sec),
+              "encrypted section preserved byte-for-byte across 1->2B directory growth");
+    }
+
+    // 2->3B directory growth (> 65535 bytes & section id >= 65536):
+    const std::vector<B> big_blob_70k(70000, B{'h'});
+    const auto doc_70k = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+        std11_plain_defs, std::array{ddm::FieldInput{1, big_blob_70k}}, {1, 1, 3, 1, 1}));
+    const std::array grow_to_3b{
+        ddm::ContainerMutation{70000, ddm::ContainerSection{70000, 1, true, doc_70k}},
+        ddm::ContainerMutation{70001, ddm::ContainerSection{70001, 1, true, std11_plain}},
+    };
+    check(std::get<DocumentError>(ddm::mutate_container(
+              grown_2b, grow_to_3b, {}, ddm::WidthGrowthPolicy::reject, 64 * 1024 * 1024, key_limits)).code ==
+              DocumentErrorCode::invalid_width,
+          "mutate_container rejects 2->3B directory growth under WidthGrowthPolicy::reject");
+    const auto ok_plan_3b = std::get<ddm::WidthPlanOutcome>(ddm::plan_container_mutation(
+        grown_2b, grow_to_3b, {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits));
+    const auto grown_3b = std::get<std::vector<B>>(ddm::mutate_container(
+        grown_2b, grow_to_3b, {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits));
+    const auto r_3b = std::get<DocumentReader>(DocumentReader::open_memory(grown_3b, key_limits));
+    check(!r_3b.validate_all() && grown_3b.size() == ok_plan_3b.total_bytes &&
+              r_3b.info().id_width == 3 && r_3b.info().length_width == 3 && r_3b.info().offset_width == 3,
+          "2->3B container directory widens id, length, and offset widths to 3 cleanly");
+
+    // Negative container checks (overlap, wrong profile, unknown required, dangling ref, missing/bad enc key):
+    {
+        auto overlap = small_c;
+        const auto s1_off = static_cast<std::size_t>(small_r.sections()[0].offset);
+        // Overwrite section 2's directory offset to collide with section 1:
+        const std::size_t dir_s2_off = static_cast<std::size_t>(small_r.info().header_bytes) + 1 + (1 + 2 + 1 + 1) + 1 + 2;
+        overlap[dir_s2_off] = static_cast<B>(s1_off);
+        const auto overlap_r = DocumentReader::open_memory(overlap, key_limits);
+        if (const auto* r = std::get_if<DocumentReader>(&overlap_r)) {
+            check(r->validate_all()->code == DocumentErrorCode::invalid_structure,
+                  "reject overlapping directory section extents");
+        } else {
+            check(std::get<DocumentError>(overlap_r).code == DocumentErrorCode::invalid_structure,
+                  "reject overlapping directory section extents on open");
+        }
+    }
+    check(std::get<DocumentError>(ddm::encode_container(std::array{
+              ddm::ContainerSection{1, 1, true, schema_doc},
+          })).code == DocumentErrorCode::invalid_structure,
+          "reject declared child profile mismatch");
+    check(std::get<DocumentError>(ddm::encode_container(std::array{
+              ddm::ContainerSection{1, 0xfe, true, opaque_payload},
+          })).code == DocumentErrorCode::unsupported_feature,
+          "reject unknown required section profile");
+    check(std::get<DocumentError>(ddm::mutate_container(
+              mixed, std::array{ddm::ContainerMutation{3, std::nullopt}},
+              {}, ddm::WidthGrowthPolicy::reencode, 64 * 1024 * 1024, key_limits)).code ==
+              DocumentErrorCode::invalid_structure,
+          "reject dangling REFERENCE when deleting referenced section");
+    if (ddm::aes_gcm_available()) {
+        check(std::holds_alternative<DocumentReader>(DocumentReader::open_memory(mixed)),
+              "open mixed header");
+        check(std::get<DocumentReader>(DocumentReader::open_memory(mixed)).validate_all()->code ==
+                  DocumentErrorCode::key_unavailable,
+              "encrypted section reports key_unavailable without section_key callback");
+        const auto sec6 = std::ranges::find(mixed_r.sections(), 6, &ddm::SectionInfo::id);
+        check(sec6 != mixed_r.sections().end(), "mixed container lists encrypted section 6");
+        auto bad_tag = mixed;
+        bad_tag[static_cast<std::size_t>(sec6->offset + sec6->length - 1)] ^= B{1};
+        const auto tag_r = std::get<DocumentReader>(DocumentReader::open_memory(bad_tag, key_limits));
+        check(tag_r.validate_all()->code == DocumentErrorCode::integrity_failure,
+              "tampered AES-GCM tag inside mixed container reports integrity_failure");
+    }
+}
+
 void test_automatic_width_growth(const std::filesystem::path& path) {
     // 6.1.6.1: Automatic 255->256 and 65535->65536 LEN growth via mutate_standard_fields.
     const std::array defs{
@@ -3198,6 +3430,7 @@ int main(int argc, char** argv) {
     test_operation_context_and_diagnostics(path);
     test_lazy_composite_and_streaming_canonical();
     test_standard_nested_and_list_mutations();
+    test_container_growth_and_mixed_profiles();
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

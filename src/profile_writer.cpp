@@ -161,19 +161,12 @@ private:
     std::size_t limit_;
 };
 
-DocumentResult<std::vector<std::byte>> encode_directory(
+DocumentResult<std::vector<std::byte>> emit_directory(
     Profile profile, RootKind root, std::span<const ContainerSection> sections,
-    std::size_t max_output_bytes, ReadLimits verification,
+    MetadataWidths widths, std::size_t max_output_bytes, ReadLimits verification,
     std::span<const FeatureEnvelope> features = {}) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         const auto context = verification.context;
-        detail::context_checkpoint(context);
-        const auto plan = detail::plan_container_widths_impl(
-            sections, features, std::nullopt, WidthGrowthPolicy::reencode, max_output_bytes, context);
-        if (const auto* error = std::get_if<DocumentError>(&plan)) {
-            return *error;
-        }
-        const auto widths = std::get<WidthPlanOutcome>(plan).planned_widths;
         ProfileOutput output(max_output_bytes, context);
         output.bootstrap(profile, root, widths);
         output.feature_envelopes(features);
@@ -206,6 +199,29 @@ DocumentResult<std::vector<std::byte>> encode_directory(
     });
 }
 
+DocumentResult<std::vector<std::byte>> encode_directory(
+    Profile profile, RootKind root, std::span<const ContainerSection> sections,
+    std::size_t max_output_bytes, ReadLimits verification,
+    std::span<const FeatureEnvelope> features = {},
+    std::optional<MetadataWidths> current_widths = std::nullopt,
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        const auto context = verification.context;
+        detail::context_checkpoint(context);
+        const auto plan = detail::plan_container_widths_impl(
+            sections, features, current_widths, policy, max_output_bytes, context);
+        if (const auto* error = std::get_if<DocumentError>(&plan)) {
+            return *error;
+        }
+        const auto& outcome = std::get<WidthPlanOutcome>(plan);
+        if (outcome.action == WidthPlanAction::reject) {
+            return *outcome.reason;
+        }
+        return emit_directory(profile, root, sections, outcome.planned_widths,
+                              max_output_bytes, std::move(verification), features);
+    });
+}
+
 }  // namespace
 
 MetadataWidths plan_minimal_widths(MetadataMaxima maxima) noexcept {
@@ -230,21 +246,34 @@ DocumentResult<std::vector<std::byte>> encode_container(
                             max_output_bytes, std::move(verification), features);
 }
 
-DocumentResult<std::vector<std::byte>> mutate_container(
-    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
-    std::span<const std::uint64_t> order, std::size_t max_output_bytes, ReadLimits verification) {
-    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+namespace {
+
+struct PreparedContainerMutation {
+    DocumentReader reader;
+    std::vector<ContainerSection> sections;
+    WidthPlanOutcome outcome;
+    OperationContext::AllocationLease scratch_lease;
+};
+
+DocumentResult<PreparedContainerMutation> prepare_container_mutation(
+    std::span<const std::byte> source,
+    std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order,
+    WidthGrowthPolicy policy,
+    std::size_t max_output_bytes,
+    const ReadLimits& verification) {
+    return detail::translate_document_result([&]() -> DocumentResult<PreparedContainerMutation> {
         using Code = DocumentErrorCode;
         const auto context = verification.context;
         detail::context_checkpoint(context);
         if (changes.size() > verification.max_fields || order.size() > verification.max_fields) {
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         }
-        const auto opened = DocumentReader::open_memory(source, verification);
+        auto opened = DocumentReader::open_memory(source, verification);
         if (const auto* error = std::get_if<DocumentError>(&opened)) {
             return *error;
         }
-        const auto& reader = std::get<DocumentReader>(opened);
+        auto reader = std::get<DocumentReader>(std::move(opened));
         if (reader.profile() != Profile::container) {
             return DocumentError{Code::unsupported_feature, 6, std::nullopt};
         }
@@ -326,9 +355,64 @@ DocumentResult<std::vector<std::byte>> mutate_container(
             }
             result = std::move(reordered);
         }
-        return encode_directory(Profile::container, RootKind::sections, result,
-                                max_output_bytes, std::move(verification), reader.features());
+        const auto info = reader.info();
+        const MetadataWidths current{info.id_width, info.type_width, info.length_width,
+                                     info.ref_width, info.offset_width};
+        const auto planned = detail::plan_container_widths_impl(
+            result, reader.features(), current, policy, max_output_bytes, context);
+        if (const auto* err = std::get_if<DocumentError>(&planned)) {
+            return *err;
+        }
+        return PreparedContainerMutation{
+            std::move(reader),
+            std::move(result),
+            std::get<WidthPlanOutcome>(planned),
+            std::move(scratch_lease),
+        };
     });
+}
+
+}  // namespace
+
+DocumentResult<WidthPlanOutcome> plan_container_mutation(
+    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes, ReadLimits verification) {
+    return detail::translate_document_result([&]() -> DocumentResult<WidthPlanOutcome> {
+        auto prepared = prepare_container_mutation(
+            source, changes, order, policy, max_output_bytes, verification);
+        if (const auto* error = std::get_if<DocumentError>(&prepared)) {
+            return *error;
+        }
+        return std::move(std::get<PreparedContainerMutation>(prepared).outcome);
+    });
+}
+
+DocumentResult<std::vector<std::byte>> mutate_container(
+    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes, ReadLimits verification) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        auto prepared_res = prepare_container_mutation(
+            source, changes, order, policy, max_output_bytes, verification);
+        if (const auto* error = std::get_if<DocumentError>(&prepared_res)) {
+            return *error;
+        }
+        auto prepared = std::get<PreparedContainerMutation>(std::move(prepared_res));
+        if (prepared.outcome.action == WidthPlanAction::reject) {
+            return *prepared.outcome.reason;
+        }
+        return emit_directory(Profile::container, RootKind::sections, prepared.sections,
+                              prepared.outcome.planned_widths, max_output_bytes,
+                              std::move(verification), prepared.reader.features());
+    });
+}
+
+DocumentResult<std::vector<std::byte>> mutate_container(
+    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order, std::size_t max_output_bytes, ReadLimits verification) {
+    return mutate_container(source, changes, order, WidthGrowthPolicy::reencode,
+                            max_output_bytes, std::move(verification));
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_mixed(

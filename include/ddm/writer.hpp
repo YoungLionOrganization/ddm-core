@@ -312,6 +312,17 @@ struct ContainerMutation {
     std::span<const std::uint64_t> order = {},
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits verification = {});
 
+[[nodiscard]] DocumentResult<WidthPlanOutcome> plan_container_mutation(
+    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order = {},
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits verification = {});
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_container(
+    std::span<const std::byte> source, std::span<const ContainerMutation> changes,
+    std::span<const std::uint64_t> order, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits verification = {});
+
 // Wrap complete StandardDDM field and list documents in a 1.1 mixed root.
 // Each child retains its own wire version and metadata widths.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_standard_mixed(
