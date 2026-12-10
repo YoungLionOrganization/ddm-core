@@ -219,6 +219,15 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 - Tests: `test_container_growth_and_mixed_profiles` in [tests/document.cpp](../tests/document.cpp) covering 1B -> 2B -> 4B directory offset width growth, `plan_container_mutation` growth diagnostics, `WidthGrowthPolicy::reject` vs `reencode`, section-local insertion/replacement/removal, encrypted section AAD preservation, and mixed `StandardDDM`/`SchemaDDM`/`PackedDDM` containers across `v1.0` and `v1.1`.
 - Observed verification: CMake GCC OFF 12/12 passed (0.97s); CMake GCC ON (`-DDDM_WITH_OPENSSL=ON -DDDM_WITH_DEFLATE=ON`) 12/12 passed (1.46s); CMake Clang OFF 12/12 passed (1.43s); CMake GCC ASan/UBSan ON 12/12 passed (7.45s); Makefile `make -j2 test CXX=g++ CXXFLAGS="-std=c++20 -O2 -Wall -Wextra -Wconversion -Werror"` passed.
 
+### 2.2.8 — Independent header negotiation, version-skew, unknown-bit and header-limit conformance vectors
+- Independent fixtures and tooling: `ddm-conformance@a89368aa36d4767c58514434a1b40d3621c96e6442ec3ee9e34ea417f28c9b2f` ([fixtures/header-negotiation.md](../../ddm-conformance/fixtures/header-negotiation.md), [fixtures/cases.json](../../ddm-conformance/fixtures/cases.json), [tools/adapter/main.cpp](../../ddm-conformance/tools/adapter/main.cpp), [tools/lint_corpus.py](../../ddm-conformance/tools/lint_corpus.py), [tools/test_runner.py](../../ddm-conformance/tools/test_runner.py)).
+- Coverage: 22 hand-crafted cases across v1.0 (25B) and v1.1 (41B) vectors exercising bad magic, truncated bootstrap, unsupported major/minor versions, v1.0 rejection of v1.1-only profiles (`BlobDDM`/`DeltaDDM`) and float types, unknown base header flags, zero/9-byte metadata widths, invalid root kind, `header_size < 16` / past EOF, truncated registry, v1.0 trailing header bytes, v1.1 optional vs unknown-required feature envelopes, invalid envelope flags, feature ID 0, duplicate feature IDs, and truncated envelopes.
+- Observed verification against `ddm-core@91c0aa9b873310415028aad05ef0e032f662f0e7aa679862acc9bde6b34c58c3`:
+  - `python3 tools/lint_corpus.py --self-test`: `PASS` (`44 vectors, 148 cases, 278 assertions, 0 not_tested`).
+  - `python3 tools/test_runner.py`: `PASS` (mock checks verify runner logic only).
+  - `run_vectors.py` Release Providers-OFF (`ddm-inspect` + `ddm-conformance-adapter`): `PASS: 148 | FAIL: 0 | ERROR: 0 | NOT_TESTED: 0`.
+  - `run_vectors.py` Release Providers-ON (`--openssl --deflate`): `PASS: 148 | FAIL: 0 | ERROR: 0 | NOT_TESTED: 0`.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux
