@@ -2161,17 +2161,24 @@ void test_operation_context_and_diagnostics(const std::filesystem::path& path) {
         check(s_hit != bad_schema.end(), "locate second record payload in schema");
         s_hit[2] = B{0xff};
         constexpr ddm::Aes256Key key{B{77}};
-        const auto enc_sec = std::get<std::vector<B>>(ddm::encode_encrypted_section(
-            {9, static_cast<std::uint8_t>(ddm::Profile::schema), true, bad_schema}, 11, key));
-        const std::array enc_secs{
-            ddm::ContainerSection{9, static_cast<std::uint8_t>(ddm::Profile::schema), true, enc_sec, true},
-        };
-        const auto enc_container = std::get<std::vector<B>>(ddm::encode_container(enc_secs));
-
         ddm::ReadLimits key_limits;
         key_limits.section_key = [key](std::uint64_t id) -> std::optional<ddm::Aes256Key> {
             return id == 11 ? std::optional{key} : std::nullopt;
         };
+        const auto valid_enc_sec = std::get<std::vector<B>>(ddm::encode_encrypted_section(
+            {9, static_cast<std::uint8_t>(ddm::Profile::schema), true, valid_schema}, 11, key));
+        const auto bad_enc_sec = std::get<std::vector<B>>(ddm::encode_encrypted_section(
+            {9, static_cast<std::uint8_t>(ddm::Profile::schema), true, bad_schema}, 11, key));
+        check(valid_enc_sec.size() == bad_enc_sec.size(), "same-size encrypted section payloads");
+        const std::array enc_secs{
+            ddm::ContainerSection{9, static_cast<std::uint8_t>(ddm::Profile::schema), true, valid_enc_sec, true},
+        };
+        auto enc_container = std::get<std::vector<B>>(ddm::encode_container(enc_secs, 64 * 1024, key_limits));
+        const auto base_enc_reader =
+            std::get<DocumentReader>(DocumentReader::open_memory(enc_container, key_limits));
+        const auto sec_off = static_cast<std::size_t>(base_enc_reader.sections()[0].offset);
+        std::copy(bad_enc_sec.begin(), bad_enc_sec.end(), enc_container.begin() + static_cast<std::ptrdiff_t>(sec_off));
+
         const auto enc_reader = std::get<DocumentReader>(DocumentReader::open_memory(enc_container, key_limits));
         const auto enc_err = enc_reader.validate_all();
         check(enc_err && enc_err->code == DocumentErrorCode::invalid_utf8 &&
