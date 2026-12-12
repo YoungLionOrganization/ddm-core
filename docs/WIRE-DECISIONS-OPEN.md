@@ -68,3 +68,14 @@ Status: every row above is OPEN. Earlier reviewed subfeatures may exist; the bro
 - Old reader/new file; new reader/old file:
 - Independent positive and malformed vectors:
 - ddm-spec decision link; core implementation/test commits; conformance pin and report:
+
+## WD-010 review · 2026-12-13 · Core 3.1.7.4
+
+Codex reviewed [the alternative layouts](https://github.com/YoungLionOrganization/ddm-spec/blob/d3b93b02dbfb048b8454811476530ab84b46edba9c64d73b8a8cc9fb15e04948/docs/OPEN-WIRE-DECISIONS.md#core-3174--alternatives-reviewed-for-the-11-draft)
+against DDM 1.1 and the [candidate FLOAT cases](https://github.com/YoungLionOrganization/ddm-conformance/blob/4bd7c0063e95af3d986bd6e623384eabff66d4b07087e67a64efa765b0f1561e/fixtures/canonical-values.md).
+The two 16-bit encodings cannot be selected by extent alone. Wider and
+variable-precision formats need new bounds and canonical semantics. Defer
+all four. Keep the existing binary32 and binary64 meanings, reject widths
+2 and 16, and require version negotiation and independent review before
+activating an alternative. Core arithmetic is a local API policy. This
+engineering assessment does not close WD-010 or ratify a format change.
