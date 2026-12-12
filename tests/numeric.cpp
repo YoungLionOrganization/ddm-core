@@ -4,6 +4,7 @@
 #include "ddm/semantic_delta.hpp"
 
 #include "../src/float_bits.hpp"
+#include "../src/float_ops.hpp"
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -373,5 +374,17 @@ int main() {
                         == FloatError::overflow);
         }
     }
+    const auto error_is = [](FloatResult r, FloatError e) {
+        const auto* error = std::get_if<FloatError>(&r);
+        return error && *error == e;
+    };
+    for (auto mode : {exact, near}) {
+        CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0xbff0000000000000ULL, mode), 0ULL, false));
+        CHECK_FLOAT(matches(detail::add_float(0x80000000u, 0x80000000u, mode), 0x80000000u, false));
+        CHECK_FLOAT(error_is(detail::add_float(0x7f800000u, 0xff800000u, mode), FloatError::invalid_operation));
+        CHECK_FLOAT(error_is(detail::add_float(0x7fefffffffffffffULL, 1ULL, mode), FloatError::overflow));
+    }
+    CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0x33800000u, near), 0x3f800000u, true));
+    CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0x3f800000u, exact), 0x40000000u, false));
     return EXIT_SUCCESS;
 }

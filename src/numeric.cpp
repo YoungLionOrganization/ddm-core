@@ -5,6 +5,8 @@
 #include "error_boundary.hpp"
 
 #include "float_bits.hpp"
+#include <algorithm>
+#include "float_ops.hpp"
 #include <utility>
 
 namespace ddm {
@@ -275,6 +277,105 @@ FloatResult convert_float(FloatBits bits, FloatWidth target, FloatMode mode) {
     // The leading bit supplies one exponent unit, including carries at boundaries.
     result += std::uint64_t(std::max(0, exponent + 126)) << 23;
     return rounded(pack(false, p.negative(), result), tail != 0, mode);
+}
+
+namespace {
+// Exact intermediates are bounded by the input formats (at most 2099
+// significant bits for an aligned sum). Reuse the checked Integer operations.
+void require_integer(IntegerError e) {
+    if (e != IntegerError::none) throw integer_error(e);
+}
+
+Integer apply_int(const Integer& a, IntegerOperation op, const Integer& b, IntegerLimits limits = {}) {
+    Integer result;
+    require_integer(a.apply(op, b, result, limits));
+    return result;
+}
+
+Integer shift(const Integer& value, int count, IntegerLimits limits = {}) {
+    Integer result;
+    require_integer(value.shift_left(count, result, limits));
+    return result;
+}
+
+int scale(Parts p) {
+    return std::max(p.exponent(), 1) - p.bias() - p.fraction_bits();
+}
+
+Integer significand(Parts p) {
+    auto n = static_cast<std::int64_t>(p.fraction() + (p.exponent() ? p.unit() : 0));
+    return Integer::from_signed(p.negative() ? -n : n);
+}
+
+// Round |n| / |d| times 2^power exactly once, including gradual underflow.
+FloatResult round_ratio(const Integer& n, const Integer& d, int power, bool wide,
+                        bool sign, FloatMode mode, IntegerLimits limits = {}) {
+    if (!n.bit_width()) return FloatOutcome{pack(wide, sign, 0), false};
+    Integer a, b;
+    require_integer(n.abs(a, limits));
+    require_integer(d.abs(b, limits));
+    const Parts format{wide, 0};
+    int exponent = static_cast<int>(a.bit_width()) - static_cast<int>(b.bit_width());
+    if (exponent >= 0 ? a < shift(b, exponent, limits) : shift(a, -exponent, limits) < b)
+        --exponent;
+    exponent += power;
+    if (exponent > format.bias()) return FloatError::overflow;
+    exponent = std::max(exponent, 1 - format.bias());
+    const int delta = power + format.fraction_bits() - exponent;
+    if (delta >= 0) a = shift(a, delta, limits);
+    else b = shift(b, -delta, limits);
+    const auto quotient = apply_int(a, IntegerOperation::divide, b, limits);
+    const auto remainder = apply_int(a, IntegerOperation::modulo, b, limits);
+    std::uint64_t q{};
+    require_integer(quotient.to_unsigned(q));
+    const bool loss = remainder.bit_width() != 0;
+    if (loss && exponent == format.bias() && q == 2 * format.unit() - 1)
+        return FloatError::overflow;
+    if (loss) {
+        const auto order = remainder <=> apply_int(b, IntegerOperation::subtract, remainder, limits);
+        if (order > 0 || (order == 0 && (q & 1))) ++q;
+    }
+    const auto raw = std::uint64_t(exponent + format.bias() - 1) * format.unit() + q;
+    return rounded(pack(wide, sign, raw), loss, mode);
+}
+
+bool infinity(Parts p) { return p.exponent() == p.exponent_mask() && !p.fraction(); }
+bool nan_bits(Parts p) { return p.exponent() == p.exponent_mask() && p.fraction(); }
+
+template<class Operation>
+FloatResult binary_float(FloatBits lhs, FloatBits rhs, FloatMode mode, Operation operation) {
+    const auto width = lhs.index() || rhs.index() ? FloatWidth::binary64 : FloatWidth::binary32;
+    const auto a = split(std::get<FloatOutcome>(convert_float(lhs, width, mode)).bits);
+    const auto b = split(std::get<FloatOutcome>(convert_float(rhs, width, mode)).bits);
+    for (auto p : {a, b})
+        if (nan_bits(p) && !(p.fraction() & (p.unit() >> 1))) return FloatError::invalid_operation;
+    if (nan_bits(a)) return convert_float(lhs, width, mode);
+    if (nan_bits(b)) return convert_float(rhs, width, mode);
+    try {
+        return operation(a, b, mode);
+    } catch (const DocumentError&) {
+        return FloatError::resource_limit;
+    } catch (const std::bad_alloc&) {
+        return FloatError::resource_limit;
+    }
+}
+
+FloatResult sum(Parts a, Parts b, FloatMode mode) {
+    if (infinity(a) || infinity(b)) {
+        if (infinity(a) && infinity(b) && a.negative() != b.negative()) return FloatError::invalid_operation;
+        const auto p = infinity(a) ? a : b;
+        return FloatOutcome{pack(p.wide, p.negative(), p.unit() * p.exponent_mask()), false};
+    }
+    const int base = std::min(scale(a), scale(b));
+    const auto n = apply_int(shift(significand(a), scale(a) - base), IntegerOperation::add,
+                             shift(significand(b), scale(b) - base));
+    return round_ratio(n, Integer::from_signed(1), base, a.wide,
+                       n.negative() || (a.negative() && b.negative()), mode);
+}
+}  // namespace
+
+FloatResult detail::add_float(FloatBits a, FloatBits b, FloatMode mode) {
+    return binary_float(a, b, mode, sum);
 }
 
 }  // namespace ddm
