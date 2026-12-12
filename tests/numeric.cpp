@@ -562,5 +562,38 @@ int main() {
             CHECK_FLOAT(rounded_cmp(dv(text), nan32, O::unordered, false, scale2));
         }
     }
+    // All public operations select binary64 for mixed inputs, independent of order.
+    for (auto mode : {exact, near}) {
+        for (bool reverse : {false, true}) {
+            const FloatBits a = reverse ? FloatBits{0x4000000000000000ULL} : FloatBits{0x3f800000u};
+            const FloatBits b = reverse ? FloatBits{0x3f800000u} : FloatBits{0x4000000000000000ULL};
+            CHECK_FLOAT(matches(calculate_float(FloatOp::add, a, b, mode), 0x4008000000000000ULL, false));
+            CHECK_FLOAT(matches(calculate_float(FloatOp::subtract, a, b, mode),
+                                reverse ? 0x3ff0000000000000ULL : 0xbff0000000000000ULL, false));
+            CHECK_FLOAT(matches(calculate_float(FloatOp::multiply, a, b, mode), 0x4000000000000000ULL, false));
+            CHECK_FLOAT(matches(calculate_float(FloatOp::divide, a, b, mode),
+                                reverse ? 0x4000000000000000ULL : 0x3fe0000000000000ULL, false));
+        }
+        CHECK_FLOAT(matches(calculate_float(FloatOp::divide, 0xbf800000u, 0x7f800000u, mode), 0x80000000u, false));
+        CHECK_FLOAT(error_is(calculate_float(FloatOp::divide, 0x7f800000u, 0xff800000u, mode),
+                             FloatError::invalid_operation));
+    }
+    CHECK_FLOAT(fails(negative, int24, DocumentErrorCode::unsupported_feature));
+    CHECK_FLOAT(cmp(fv(1ULL), dv("4e-324"), O::greater));
+    CHECK_FLOAT(rounded_cmp(fv(1ULL), dv("4e-324"), O::equivalent, true));
+    for (auto text : {"1e2", "1e3", "1e-2", "1e-3"}) {
+        const auto value = dv(text);
+        CHECK_FLOAT(cmp(value, fv(0x3ff0000000000000ULL),
+                        text[2] == '-' ? O::less : O::greater, scale2));
+    }
+    ReadLimits reader_limits;
+    reader_limits.context = OperationContext::create();
+    const auto cancellable = std::get<DocumentReader>(
+        DocumentReader::open_memory(std::as_bytes(std::span{header}), reader_limits));
+    reader_limits.context->cancel();
+    CHECK_FLOAT(std::get<DocumentError>(compare_float_exact(cancellable, one32, int24)).code ==
+                DocumentErrorCode::cancelled);
+    CHECK_FLOAT(std::get<DocumentError>(compare_float_rounded(cancellable, int24, one32)).code ==
+                DocumentErrorCode::cancelled);
     return EXIT_SUCCESS;
 }
