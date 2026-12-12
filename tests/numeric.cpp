@@ -472,5 +472,47 @@ int main() {
 #endif
     }
     CHECK_FLOAT(std::fesetenv(&saved_environment) == 0);
+    using O = std::partial_ordering;
+    const auto fv = [](FloatBits bits) { return std::get<FieldValue>(encode_float(bits)); };
+    const auto iv = [](Integer n) { return std::get<FieldValue>(encode_integer(n)); };
+    const auto dv = [](const char* text) {
+        Decimal value;
+        if (Decimal::parse(text, value) != DecimalError::none) std::abort();
+        return std::get<FieldValue>(encode_decimal(value, 2));
+    };
+    const auto cmp = [&](const FieldValue& a, const FieldValue& b, O expected, DecimalLimits limits = {}) {
+        return std::get<O>(compare_float_exact(context, a, b, limits)) == expected &&
+               std::get<O>(compare_float_exact(context, b, a, limits)) == (0 <=> expected);
+    };
+    const auto nan32 = fv(0x7fc00001u);
+    const auto one32 = fv(0x3f800000u);
+    const auto int24 = iv(Integer::from_signed(16777217));
+    const auto uint53 = iv(Integer::from_unsigned(9007199254740993ULL));
+    const auto bad_decimal = FieldValue{ValueType::decimal, {B{1}}};
+    const auto huge = iv([] {
+        Integer n;
+        if (Integer::from_unsigned(1).shift_left(128, n) != IntegerError::none) std::abort();
+        return n;
+    }());
+    CHECK_FLOAT(cmp(fv(0x4b800000u), int24, O::less));
+    CHECK_FLOAT(cmp(fv(0x4340000000000000ULL), uint53, O::less));
+    CHECK_FLOAT(cmp(fv(0x3fb999999999999aULL), dv("0.1"), O::greater));
+    CHECK_FLOAT(cmp(nan32, huge, O::unordered) && cmp(nan32, nan32, O::unordered));
+    CHECK_FLOAT(cmp(fv(0u), fv(0x8000000000000000ULL), O::equivalent));
+    CHECK_FLOAT(cmp(fv(0x3f000000u), dv("0.5"), O::equivalent));
+    CHECK_FLOAT(cmp(fv(0xff800000u), negative, O::less) && cmp(fv(0x7f800000u), huge, O::greater));
+    CHECK_FLOAT(cmp(fv(0xbf800000u), negative, O::equivalent));
+    CHECK_FLOAT(cmp(fv(0xc0000000u), fv(0xbf800000u), O::less));
+    CHECK_FLOAT(cmp(fv(0xbf800000u), one32, O::less) && cmp(fv(0xc0000000u), one32, O::less));
+    const DecimalLimits scale2{{}, 2};
+    for (auto text : {"1e2", "1e3", "1e-2", "1e-3", "10e-3"}) {
+        CHECK_FLOAT(cmp(dv(text), one32, std::string_view(text).find('-') == std::string_view::npos
+                                             ? O::greater : O::less, scale2));
+        CHECK_FLOAT(cmp(dv(text), nan32, O::unordered, scale2));
+    }
+    CHECK_FLOAT(std::get<DocumentError>(compare_float_exact(context, nan32, bad_decimal)).code ==
+                DocumentErrorCode::truncated_input);
+    CHECK_FLOAT(std::get<DocumentError>(compare_float_exact(context, one32, huge, cancelled_dec_lim)).code ==
+                DocumentErrorCode::cancelled);
     return EXIT_SUCCESS;
 }

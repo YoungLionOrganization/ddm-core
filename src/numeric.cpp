@@ -423,4 +423,77 @@ FloatResult calculate_float(FloatOp op, FloatBits lhs, FloatBits rhs, FloatMode 
     return FloatError::invalid_operation;
 }
 
+namespace {
+using Order = std::partial_ordering;
+
+template<class T>
+T checked(DocumentResult<T> result) {
+    if (const auto* error = std::get_if<DocumentError>(&result)) throw *error;
+    return std::get<T>(std::move(result));
+}
+
+void require_decimal(DecimalError error) {
+    if (error != DecimalError::none) throw decimal_error(error);
+}
+
+Parts widened(FloatBits bits) {
+    return split(std::get<FloatOutcome>(convert_float(bits, FloatWidth::binary64, FloatMode::exact)).bits);
+}
+
+Order float_order(Parts a, Parts b) {
+    if (nan_bits(a) || nan_bits(b)) return Order::unordered;
+    if (zero(a) && zero(b)) return Order::equivalent;
+    if (a.negative() != b.negative()) return a.negative() ? Order::less : Order::greater;
+    return a.negative() ? b.raw <=> a.raw : a.raw <=> b.raw;
+}
+
+Integer power_of(int base, int exponent, IntegerLimits limits) {
+    Integer result;
+    require_integer(Integer::from_signed(base).power(Integer::from_signed(exponent), result, limits));
+    return result;
+}
+
+Order exact_order(Parts p, const Decimal& other, DecimalLimits limits) {
+    if (nan_bits(p)) return Order::unordered;
+    if (infinity(p)) return p.negative() ? Order::less : Order::greater;
+    if (zero(p)) return Integer{} <=> other.coefficient();
+    if (!other.coefficient().bit_width() || other.coefficient().negative() != p.negative())
+        return p.negative() ? Order::less : Order::greater;
+
+    // m * 2^-k = (m * 5^k) * 10^-k. Remove trailing powers of two first.
+    const auto mantissa = p.fraction() + (p.exponent() ? p.unit() : 0);
+    const int zeros = std::countr_zero(mantissa);
+    const int exponent = scale(p) + zeros;
+    auto coefficient = Integer::from_signed(static_cast<std::int64_t>(mantissa >> zeros) *
+                                            (p.negative() ? -1 : 1));
+    if (exponent < 0)
+        coefficient = apply_int(coefficient, IntegerOperation::multiply,
+                                power_of(5, -exponent, limits.integer), limits.integer);
+    else
+        coefficient = shift(coefficient, exponent, limits.integer);
+    Decimal value;
+    require_decimal(Decimal::from_parts(coefficient, Integer::from_signed(std::min(0, exponent)), value, limits));
+    auto order = std::strong_ordering::equal;
+    require_decimal(value.compare(other, order, limits));
+    return order;
+}
+}  // namespace
+
+DocumentResult<std::partial_ordering> compare_float_exact(
+    const DocumentReader& reader, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<Order> {
+        limits = inherit_context(reader, limits);
+        detail::context_checkpoint(limits.integer.context);
+        if (lhs.type == ValueType::floating) {
+            const auto a = checked(decode_float(lhs));
+            if (rhs.type == ValueType::floating)
+                return float_order(widened(a), widened(checked(decode_float(rhs))));
+            return exact_order(split(a), checked(as_decimal(reader, rhs, limits)), limits);
+        }
+        if (rhs.type != ValueType::floating) return numeric_error(Code::unsupported_feature);
+        const auto other = checked(as_decimal(reader, lhs, limits));
+        return 0 <=> exact_order(split(checked(decode_float(rhs))), other, limits);
+    });
+}
+
 }  // namespace ddm

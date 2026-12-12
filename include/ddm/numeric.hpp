@@ -51,4 +51,9 @@ enum class FloatOp { add, subtract, multiply, divide };
 // reports division_by_zero. Zero over zero reports invalid_operation.
 [[nodiscard]] FloatResult calculate_float(FloatOp op, FloatBits lhs, FloatBits rhs, FloatMode mode);
 
+// At least one operand must be FLOAT. NaNs are unordered, signed zeros
+// equivalent. This does not alter canonical byte ordering or compare_numeric.
+[[nodiscard]] DocumentResult<std::partial_ordering> compare_float_exact(
+    const DocumentReader& reader, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits = {});
+
 }  // namespace ddm
