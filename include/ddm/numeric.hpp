@@ -45,4 +45,10 @@ using FloatResult = std::variant<FloatOutcome, FloatError>;
 // precision loss, including discarded NaN payload bits.
 [[nodiscard]] FloatResult convert_float(FloatBits bits, FloatWidth target, FloatMode mode);
 
+enum class FloatOp { add, subtract, multiply, divide };
+// Use the wider operand format. Signalling NaNs are invalid, otherwise
+// propagate the first quiet NaN. A finite nonzero dividend over zero
+// reports division_by_zero. Zero over zero reports invalid_operation.
+[[nodiscard]] FloatResult calculate_float(FloatOp op, FloatBits lhs, FloatBits rhs, FloatMode mode);
+
 }  // namespace ddm

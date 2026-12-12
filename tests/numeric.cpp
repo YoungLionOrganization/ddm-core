@@ -4,7 +4,10 @@
 #include "ddm/semantic_delta.hpp"
 
 #include "../src/float_bits.hpp"
-#include "../src/float_ops.hpp"
+#include <cfenv>
+#if defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -379,13 +382,13 @@ int main() {
         return error && *error == e;
     };
     for (auto mode : {exact, near}) {
-        CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0xbff0000000000000ULL, mode), 0ULL, false));
-        CHECK_FLOAT(matches(detail::add_float(0x80000000u, 0x80000000u, mode), 0x80000000u, false));
-        CHECK_FLOAT(error_is(detail::add_float(0x7f800000u, 0xff800000u, mode), FloatError::invalid_operation));
-        CHECK_FLOAT(error_is(detail::add_float(0x7fefffffffffffffULL, 1ULL, mode), FloatError::overflow));
+        CHECK_FLOAT(matches(calculate_float(FloatOp::add, 0x3f800000u, 0xbff0000000000000ULL, mode), 0ULL, false));
+        CHECK_FLOAT(matches(calculate_float(FloatOp::add, 0x80000000u, 0x80000000u, mode), 0x80000000u, false));
+        CHECK_FLOAT(error_is(calculate_float(FloatOp::add, 0x7f800000u, 0xff800000u, mode), FloatError::invalid_operation));
+        CHECK_FLOAT(error_is(calculate_float(FloatOp::add, 0x7fefffffffffffffULL, 1ULL, mode), FloatError::overflow));
     }
-    CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0x33800000u, near), 0x3f800000u, true));
-    CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0x3f800000u, exact), 0x40000000u, false));
+    CHECK_FLOAT(matches(calculate_float(FloatOp::add, 0x3f800000u, 0x33800000u, near), 0x3f800000u, true));
+    CHECK_FLOAT(matches(calculate_float(FloatOp::add, 0x3f800000u, 0x3f800000u, exact), 0x40000000u, false));
     const auto raw_bits = [](bool wide, bool sign, std::uint64_t magnitude) {
         return wide ? FloatBits{magnitude | (std::uint64_t(sign) << 63)}
                     : FloatBits{std::uint32_t(magnitude) | (std::uint32_t(sign) << 31)};
@@ -393,10 +396,10 @@ int main() {
     for (auto mode : {exact, near}) {
         for (bool w1 : {false, true}) for (bool w2 : {false, true})
             for (bool s1 : {false, true}) for (bool s2 : {false, true})
-                CHECK_FLOAT(matches(detail::subtract_float(raw_bits(w1, s1, 0), raw_bits(w2, s2, 0), mode),
+                CHECK_FLOAT(matches(calculate_float(FloatOp::subtract, raw_bits(w1, s1, 0), raw_bits(w2, s2, 0), mode),
                                     raw_bits(w1 || w2, s1 && !s2, 0), false));
-        CHECK_FLOAT(error_is(detail::subtract_float(0x7f800000u, 0x7f800000u, mode), FloatError::invalid_operation));
-        CHECK_FLOAT(matches(detail::subtract_float(0u, 0x3f800000u, mode), 0xbf800000u, false));
+        CHECK_FLOAT(error_is(calculate_float(FloatOp::subtract, 0x7f800000u, 0x7f800000u, mode), FloatError::invalid_operation));
+        CHECK_FLOAT(matches(calculate_float(FloatOp::subtract, 0u, 0x3f800000u, mode), 0xbf800000u, false));
     }
     const auto gradual = [&](auto operation, bool divide) {
         for (bool wide : {false, true}) for (bool sign : {false, true}) {
@@ -405,23 +408,69 @@ int main() {
             for (unsigned n : {1u, 2u, 3u}) {
                 const auto x = raw_bits(wide, sign, n);
                 const auto expected = raw_bits(wide, sign, n - 1);
-                if (!matches(operation(x, factor, near), expected, n != 2)) return false;
-                const auto result = operation(x, factor, exact);
+                if (!matches(calculate_float(operation, x, factor, near), expected, n != 2)) return false;
+                const auto result = calculate_float(operation, x, factor, exact);
                 if (n == 2 ? !matches(result, expected, false) : !error_is(result, FloatError::inexact))
                     return false;
             }
         }
         return true;
     };
-    CHECK_FLOAT(gradual(detail::multiply_float, false));
-    CHECK_FLOAT(error_is(detail::multiply_float(0u, 0x7f800000u, near), FloatError::invalid_operation));
-    CHECK_FLOAT(matches(detail::multiply_float(0x80000000u, 0xbf800000u, near), 0u, false));
-    CHECK_FLOAT(gradual(detail::divide_float, true));
-    CHECK_FLOAT(error_is(detail::divide_float(0u, 0u, near), FloatError::invalid_operation));
-    CHECK_FLOAT(error_is(detail::divide_float(1u, 0x80000000u, near), FloatError::division_by_zero));
-    CHECK_FLOAT(matches(detail::divide_float(0x3f800000u, 0x40400000u, near), 0x3eaaaaabu, true));
-    CHECK_FLOAT(matches(detail::divide_float(0x3f800000u, 0x4008000000000000ULL, near),
+    CHECK_FLOAT(gradual(FloatOp::multiply, false));
+    CHECK_FLOAT(error_is(calculate_float(FloatOp::multiply, 0u, 0x7f800000u, near), FloatError::invalid_operation));
+    CHECK_FLOAT(matches(calculate_float(FloatOp::multiply, 0x80000000u, 0xbf800000u, near), 0u, false));
+    CHECK_FLOAT(gradual(FloatOp::divide, true));
+    CHECK_FLOAT(error_is(calculate_float(FloatOp::divide, 0u, 0u, near), FloatError::invalid_operation));
+    CHECK_FLOAT(error_is(calculate_float(FloatOp::divide, 1u, 0x80000000u, near), FloatError::division_by_zero));
+    CHECK_FLOAT(matches(calculate_float(FloatOp::divide, 0x3f800000u, 0x40400000u, near), 0x3eaaaaabu, true));
+    CHECK_FLOAT(matches(calculate_float(FloatOp::divide, 0x3f800000u, 0x4008000000000000ULL, near),
                         0x3fd5555555555555ULL, true));
-    CHECK_FLOAT(error_is(detail::divide_float(0x3f800000u, 0x40400000u, exact), FloatError::inexact));
+    CHECK_FLOAT(error_is(calculate_float(FloatOp::divide, 0x3f800000u, 0x40400000u, exact), FloatError::inexact));
+
+    for (bool wide : {false, true}) for (bool sign : {false, true}) {
+        const auto bits = [&](std::uint64_t n) { return raw_bits(wide, sign, n); };
+        const auto max = wide ? 0x7fefffffffffffffULL : 0x7f7fffffULL;
+        const auto one = raw_bits(wide, false, wide ? 0x3ff0000000000000ULL : 0x3f800000u);
+        const auto two = raw_bits(wide, false, wide ? 0x4000000000000000ULL : 0x40000000u);
+        const auto half = raw_bits(wide, false, wide ? 0x3fe0000000000000ULL : 0x3f000000u);
+        for (auto mode : {exact, near}) {
+            const auto run = [&](FloatOp op, FloatBits rhs) { return calculate_float(op, bits(max), rhs, mode); };
+            CHECK_FLOAT(error_is(run(FloatOp::add, bits(1)), FloatError::overflow));
+            CHECK_FLOAT(error_is(run(FloatOp::subtract, raw_bits(wide, !sign, 1)), FloatError::overflow));
+            CHECK_FLOAT(error_is(run(FloatOp::multiply, two), FloatError::overflow));
+            CHECK_FLOAT(error_is(run(FloatOp::divide, half), FloatError::overflow));
+            CHECK_FLOAT(matches(run(FloatOp::add, bits(0)), bits(max), false));
+            CHECK_FLOAT(matches(run(FloatOp::multiply, one), bits(max), false));
+            CHECK_FLOAT(matches(run(FloatOp::divide, one), bits(max), false));
+            const auto difference = run(FloatOp::subtract, bits(1));
+            CHECK_FLOAT(mode == exact ? error_is(difference, FloatError::inexact)
+                                      : matches(difference, bits(max), true));
+            for (auto op : {FloatOp::add, FloatOp::subtract, FloatOp::multiply, FloatOp::divide}) {
+                const auto quiet = bits(max + 2 + (wide ? 1ULL << 51 : 1ULL << 22));
+                CHECK_FLOAT(matches(calculate_float(op, quiet, quiet, mode), quiet, false));
+                CHECK_FLOAT(error_is(calculate_float(op, quiet, bits(max + 2), mode), FloatError::invalid_operation));
+                CHECK_FLOAT(matches(calculate_float(op, 0xffc00001u, 0x7ff8000000000001ULL, mode),
+                                    0xfff8000020000000ULL, false));
+            }
+        }
+    }
+    std::fenv_t saved_environment{};
+    CHECK_FLOAT(std::fegetenv(&saved_environment) == 0);
+    for (int rounding : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+        CHECK_FLOAT(std::fesetround(rounding) == 0);
+#if defined(__SSE2__)
+        for (unsigned flags : {0u, 0x40u, 0x8000u, 0x8040u}) {
+            const auto state = (_mm_getcsr() & ~0x8040u) | flags;
+            _mm_setcsr(state);
+#endif
+            const auto exceptions = std::fetestexcept(FE_ALL_EXCEPT);
+            CHECK_FLOAT(gradual(FloatOp::multiply, false) && gradual(FloatOp::divide, true));
+            CHECK_FLOAT(std::fegetround() == rounding && std::fetestexcept(FE_ALL_EXCEPT) == exceptions);
+#if defined(__SSE2__)
+            CHECK_FLOAT(_mm_getcsr() == state);
+        }
+#endif
+    }
+    CHECK_FLOAT(std::fesetenv(&saved_environment) == 0);
     return EXIT_SUCCESS;
 }

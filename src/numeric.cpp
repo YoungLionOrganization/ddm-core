@@ -6,7 +6,6 @@
 
 #include "float_bits.hpp"
 #include <algorithm>
-#include "float_ops.hpp"
 #include <utility>
 
 namespace ddm {
@@ -374,11 +373,11 @@ FloatResult sum(Parts a, Parts b, FloatMode mode) {
 }
 }  // namespace
 
-FloatResult detail::add_float(FloatBits a, FloatBits b, FloatMode mode) {
+static FloatResult add_float(FloatBits a, FloatBits b, FloatMode mode) {
     return binary_float(a, b, mode, sum);
 }
 
-FloatResult detail::subtract_float(FloatBits a, FloatBits b, FloatMode mode) {
+static FloatResult subtract_float(FloatBits a, FloatBits b, FloatMode mode) {
     return binary_float(a, b, mode, [](Parts x, Parts y, FloatMode rounding) {
         y.raw ^= 1ULL << (y.wide ? 63 : 31);
         return sum(x, y, rounding);
@@ -393,7 +392,7 @@ FloatResult signed_limit(Parts p, bool sign, bool infinite) {
 }
 }  // namespace
 
-FloatResult detail::multiply_float(FloatBits a, FloatBits b, FloatMode mode) {
+static FloatResult multiply_float(FloatBits a, FloatBits b, FloatMode mode) {
     return binary_float(a, b, mode, [](Parts x, Parts y, FloatMode rounding) -> FloatResult {
         const bool sign = x.negative() != y.negative();
         if ((infinity(x) && zero(y)) || (zero(x) && infinity(y))) return FloatError::invalid_operation;
@@ -403,7 +402,7 @@ FloatResult detail::multiply_float(FloatBits a, FloatBits b, FloatMode mode) {
     });
 }
 
-FloatResult detail::divide_float(FloatBits a, FloatBits b, FloatMode mode) {
+static FloatResult divide_float(FloatBits a, FloatBits b, FloatMode mode) {
     return binary_float(a, b, mode, [](Parts x, Parts y, FloatMode rounding) -> FloatResult {
         const bool sign = x.negative() != y.negative();
         if ((infinity(x) && infinity(y)) || (zero(x) && zero(y))) return FloatError::invalid_operation;
@@ -412,6 +411,16 @@ FloatResult detail::divide_float(FloatBits a, FloatBits b, FloatMode mode) {
         if (infinity(y)) return signed_limit(x, sign, false);
         return round_ratio(significand(x), significand(y), scale(x) - scale(y), x.wide, sign, rounding);
     });
+}
+
+FloatResult calculate_float(FloatOp op, FloatBits lhs, FloatBits rhs, FloatMode mode) {
+    switch (op) {
+        case FloatOp::add: return add_float(lhs, rhs, mode);
+        case FloatOp::subtract: return subtract_float(lhs, rhs, mode);
+        case FloatOp::multiply: return multiply_float(lhs, rhs, mode);
+        case FloatOp::divide: return divide_float(lhs, rhs, mode);
+    }
+    return FloatError::invalid_operation;
 }
 
 }  // namespace ddm
