@@ -19,4 +19,8 @@ namespace ddm {
 [[nodiscard]] DocumentResult<std::strong_ordering> compare_numeric(
     const DocumentReader& context, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits = {});
 
+// The active alternative retains the original IEEE 754 storage width.
+using FloatBits = std::variant<std::uint32_t, std::uint64_t>;
+[[nodiscard]] DocumentResult<FloatBits> decode_float(const FieldValue& value);
+
 }  // namespace ddm

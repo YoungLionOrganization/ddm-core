@@ -189,4 +189,14 @@ DocumentResult<std::strong_ordering> compare_numeric(
     });
 }
 
+DocumentResult<FloatBits> decode_float(const FieldValue& value) {
+    if (value.type != ValueType::floating) return numeric_error(Code::unsupported_feature);
+    const auto width = value.bytes.size();
+    if (width != 4 && width != 8) return numeric_error(Code::invalid_structure);
+    std::uint64_t bits{};
+    if (BinaryReader(value.bytes).read_uint_le(width, bits) != BinaryError::none)
+        return numeric_error(Code::invalid_structure);
+    return width == 4 ? FloatBits{static_cast<std::uint32_t>(bits)} : FloatBits{bits};
+}
+
 }  // namespace ddm

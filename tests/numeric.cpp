@@ -6,6 +6,9 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
+
+#define CHECK_FLOAT(expr) do { if (!(expr)) { std::fprintf(stderr, "%d: %s\n", __LINE__, #expr); return EXIT_FAILURE; } } while (false)
 
 int main() {
     using namespace ddm;
@@ -290,6 +293,16 @@ int main() {
     if (std::get<DocumentError>(apply_field_delta(delta_base, add_delta, std::nullopt, 64 * 1024,
                                                   {.context = delta_ctx})).code != DocumentErrorCode::cancelled) {
         return EXIT_FAILURE;
+    }
+    const auto ft = ValueType::floating;
+    CHECK_FLOAT(std::get<FloatBits>(decode_float({ft, {B{}, B{}, B{128}, B{63}}})) == FloatBits{0x3f800000u});
+    CHECK_FLOAT(std::get<FloatBits>(decode_float({ft, {B{}, B{}, B{}, B{}, B{}, B{}, B{240}, B{63}}}))
+                == FloatBits{0x3ff0000000000000ULL});
+    CHECK_FLOAT(std::get<DocumentError>(decode_float(negative)).code == DocumentErrorCode::unsupported_feature);
+    for (unsigned n = 0; n <= 9; ++n) {
+        if (n != 4 && n != 8)
+            CHECK_FLOAT(std::get<DocumentError>(decode_float({ft, std::vector<B>(n)})).code ==
+                        DocumentErrorCode::invalid_structure);
     }
     return EXIT_SUCCESS;
 }
