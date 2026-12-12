@@ -4,6 +4,7 @@
 #include "ddm/binary.hpp"
 #include "error_boundary.hpp"
 
+#include "float_bits.hpp"
 #include <utility>
 
 namespace ddm {
@@ -235,5 +236,7 @@ FloatClassification classify_float(FloatBits bits) noexcept {
     if (p.exponent() == p.exponent_mask()) category = p.fraction() ? FloatClass::nan : FloatClass::infinity;
     return {category, p.negative()};
 }
+
+
 
 }  // namespace ddm

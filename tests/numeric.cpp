@@ -3,6 +3,7 @@
 #include "ddm/schema.hpp"
 #include "ddm/semantic_delta.hpp"
 
+#include "../src/float_bits.hpp"
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -334,5 +335,9 @@ int main() {
             CHECK_FLOAT(check_class(inf + 1, FloatClass::nan) && check_class(inf + unit / 2, FloatClass::nan));
         }
     }
+    CHECK_FLOAT(detail::widen_float(1) == 0x36a0000000000000ULL);
+    CHECK_FLOAT(detail::widen_float(0x80000000u) == 0x8000000000000000ULL);
+    CHECK_FLOAT(detail::widen_float(0xff800001u) == 0xfff0000020000000ULL);
+    CHECK_FLOAT(detail::widen_float(0x7f800000u) == 0x7ff0000000000000ULL);
     return EXIT_SUCCESS;
 }
