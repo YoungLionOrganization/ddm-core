@@ -5,4 +5,5 @@
 namespace ddm::detail {
 FloatResult add_float(FloatBits, FloatBits, FloatMode);
 FloatResult subtract_float(FloatBits, FloatBits, FloatMode);
+FloatResult multiply_float(FloatBits, FloatBits, FloatMode);
 }  // namespace ddm::detail

@@ -385,4 +385,22 @@ FloatResult detail::subtract_float(FloatBits a, FloatBits b, FloatMode mode) {
     });
 }
 
+namespace {
+bool zero(Parts p) { return !p.exponent() && !p.fraction(); }
+
+FloatResult signed_limit(Parts p, bool sign, bool infinite) {
+    return FloatOutcome{pack(p.wide, sign, infinite ? p.unit() * p.exponent_mask() : 0), false};
+}
+}  // namespace
+
+FloatResult detail::multiply_float(FloatBits a, FloatBits b, FloatMode mode) {
+    return binary_float(a, b, mode, [](Parts x, Parts y, FloatMode rounding) -> FloatResult {
+        const bool sign = x.negative() != y.negative();
+        if ((infinity(x) && zero(y)) || (zero(x) && infinity(y))) return FloatError::invalid_operation;
+        if (infinity(x) || infinity(y)) return signed_limit(x, sign, true);
+        return round_ratio(apply_int(significand(x), IntegerOperation::multiply, significand(y)),
+                           Integer::from_signed(1), scale(x) + scale(y), x.wide, sign, rounding);
+    });
+}
+
 }  // namespace ddm

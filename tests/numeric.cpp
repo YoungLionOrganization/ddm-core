@@ -398,5 +398,23 @@ int main() {
         CHECK_FLOAT(error_is(detail::subtract_float(0x7f800000u, 0x7f800000u, mode), FloatError::invalid_operation));
         CHECK_FLOAT(matches(detail::subtract_float(0u, 0x3f800000u, mode), 0xbf800000u, false));
     }
+    const auto gradual = [&](auto operation, bool divide) {
+        for (bool wide : {false, true}) for (bool sign : {false, true}) {
+            const auto factor = divide ? raw_bits(wide, false, wide ? 0x4000000000000000ULL : 0x40000000u)
+                                       : raw_bits(wide, false, wide ? 0x3fe0000000000000ULL : 0x3f000000u);
+            for (unsigned n : {1u, 2u, 3u}) {
+                const auto x = raw_bits(wide, sign, n);
+                const auto expected = raw_bits(wide, sign, n - 1);
+                if (!matches(operation(x, factor, near), expected, n != 2)) return false;
+                const auto result = operation(x, factor, exact);
+                if (n == 2 ? !matches(result, expected, false) : !error_is(result, FloatError::inexact))
+                    return false;
+            }
+        }
+        return true;
+    };
+    CHECK_FLOAT(gradual(detail::multiply_float, false));
+    CHECK_FLOAT(error_is(detail::multiply_float(0u, 0x7f800000u, near), FloatError::invalid_operation));
+    CHECK_FLOAT(matches(detail::multiply_float(0x80000000u, 0xbf800000u, near), 0u, false));
     return EXIT_SUCCESS;
 }
