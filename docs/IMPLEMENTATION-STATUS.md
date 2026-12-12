@@ -228,6 +228,46 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
   - `run_vectors.py` Release Providers-OFF (`ddm-inspect` + `ddm-conformance-adapter`): `PASS: 148 | FAIL: 0 | ERROR: 0 | NOT_TESTED: 0`.
   - `run_vectors.py` Release Providers-ON (`--openssl --deflate`): `PASS: 148 | FAIL: 0 | ERROR: 0 | NOT_TESTED: 0`.
 
+### 3.1.7 · FLOAT precision and arithmetic (2026-12-13)
+
+Verified on Linux x86-64 with GCC 14.2 and CMake 4.5.1. The code baseline
+is [core 1fc21a8](https://github.com/YoungLionOrganization/ddm-core/commit/1fc21a80fdda925b54f7bfc9e686e369cd01dabcd258a2bd370713fccc42933f).
+[Additional tests](https://github.com/YoungLionOrganization/ddm-core/commit/5e133529d5fecf8a7aeecf8a170cf594ed93788760a81175708e6b514e074abd)
+use the same implementation.
+
+- **3.1.7.1** · [numeric.hpp](../include/ddm/numeric.hpp) and
+  [numeric.cpp](../src/numeric.cpp) preserve the original width, NaN payload
+  and zero sign. [Numeric tests](../tests/numeric.cpp) check the five
+  classes, wrong types and invalid extents.
+- **3.1.7.2** · The same tests exercise all four operations, exact and
+  nearest-even conversion, finite overflow before rounding, gradual
+  underflow, mixed widths and exact versus rounded comparisons. Integer
+  intermediates avoid host rounding. The tests vary rounding modes and
+  MXCSR, and exercise reader cancellation and decimal limits.
+- **3.1.7.3** · Numeric NaNs are unordered and zero signs compare equal.
+  [Document tests](../tests/document.cpp) reproduced subnormal loss under
+  DAZ before [integer widening](../src/float_bits.hpp) replaced the native
+  conversion in [document.cpp](../src/document.cpp). Both signs now match
+  across widths, including streamed bytes and independent SHA-256 digests.
+  Without OpenSSL both digest paths report provider_unavailable.
+- **3.1.7.4** · [Review record](WIRE-DECISIONS-OPEN.md#wd-010-review--2026-12-13--core-3174)
+  links [spec d3b93b0](https://github.com/YoungLionOrganization/ddm-spec/commit/d3b93b02dbfb048b8454811476530ab84b46edba9c64d73b8a8cc9fb15e04948).
+  Alternate encodings remain deferred. WD-010 is open.
+
+Local verification:
+
+1. Make targets test and test-inspect passed with -O0 -Wall -Wextra
+   -Wconversion. Repeated test-numeric after adding mixed precision cases.
+2. Release CTest passed 12/12 with DDM_ENABLE_MMAP=ON in each of two
+   separate builds (DDM_WITH_OPENSSL=OFF and ON, compression providers off).
+3. [Conformance 4bd7c00](https://github.com/YoungLionOrganization/ddm-conformance/commit/4bd7c0063e95af3d986bd6e623384eabff66d4b07087e67a64efa765b0f1561e)
+   reported 48 vectors, 174 cases and 330 assertions via
+   `python3 tools/lint_corpus.py --self-test`. Runner self-tests passed.
+   `tools/run_vectors.py` with each installed CLI and matching adapter
+   passed 174/174 in each configuration, including 26 new FLOAT cases.
+   Only the ON run used --openssl. No errors or untested cases.
+   These are local candidate results. No release or fixture approval is implied.
+
 ## Verification at the baseline revision
 
 - The exact core commit passed the five observed CI jobs. These covered Linux
