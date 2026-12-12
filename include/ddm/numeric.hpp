@@ -56,4 +56,13 @@ enum class FloatOp { add, subtract, multiply, divide };
 [[nodiscard]] DocumentResult<std::partial_ordering> compare_float_exact(
     const DocumentReader& reader, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits = {});
 
+struct FloatComparison {
+    std::partial_ordering order;
+    bool inexact;
+};
+// Round to the FLOAT operand's width (wider for two FLOATs). Validate
+// operands and report conversion errors even when comparing against NaN.
+[[nodiscard]] DocumentResult<FloatComparison> compare_float_rounded(
+    const DocumentReader& reader, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits = {});
+
 }  // namespace ddm

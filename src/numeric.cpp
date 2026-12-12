@@ -496,4 +496,51 @@ DocumentResult<std::partial_ordering> compare_float_exact(
     });
 }
 
+namespace {
+FloatOutcome round_decimal(const Decimal& input, bool wide, DecimalLimits limits) {
+    Decimal value;
+    require_decimal(input.normalize(value, limits));
+    if (!value.coefficient().bit_width()) return {pack(wide, false, 0), false};
+    Integer absolute;
+    require_integer(value.exponent().abs(absolute, limits.integer));
+    std::uint64_t scale10{};
+    if (absolute.to_unsigned(scale10) != IntegerError::none || scale10 > limits.max_scale ||
+        scale10 > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+        throw numeric_error(Code::resource_limit);
+
+    const auto factor = power_of(10, static_cast<int>(scale10), limits.integer);
+    const bool fraction = value.exponent().negative();
+    const auto n = fraction ? value.coefficient()
+                            : apply_int(value.coefficient(), IntegerOperation::multiply, factor, limits.integer);
+    const auto d = fraction ? factor : Integer::from_signed(1);
+    const auto result = round_ratio(n, d, 0, wide, n.negative(), FloatMode::nearest_even, limits.integer);
+    if (const auto* error = std::get_if<FloatError>(&result))
+        throw numeric_error(*error == FloatError::overflow ? Code::constraint_violation : Code::resource_limit);
+    return std::get<FloatOutcome>(result);
+}
+}  // namespace
+
+DocumentResult<FloatComparison> compare_float_rounded(
+    const DocumentReader& reader, const FieldValue& lhs, const FieldValue& rhs, DecimalLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<FloatComparison> {
+        limits = inherit_context(reader, limits);
+        detail::context_checkpoint(limits.integer.context);
+        const bool left = lhs.type == ValueType::floating;
+        const bool right = rhs.type == ValueType::floating;
+        if (!left && !right) return numeric_error(Code::unsupported_feature);
+        if (left && right) {
+            const auto a = checked(decode_float(lhs));
+            const auto b = checked(decode_float(rhs));
+            return FloatComparison{float_order(widened(a), widened(b)), false};
+        }
+        Decimal number;
+        if (!left) number = checked(as_decimal(reader, lhs, limits));
+        const auto bits = checked(decode_float(left ? lhs : rhs));
+        if (left) number = checked(as_decimal(reader, rhs, limits));
+        const auto converted = round_decimal(number, bits.index() != 0, limits);
+        const auto order = float_order(split(bits), split(converted.bits));
+        return FloatComparison{left ? order : 0 <=> order, converted.inexact};
+    });
+}
+
 }  // namespace ddm

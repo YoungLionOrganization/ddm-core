@@ -514,5 +514,53 @@ int main() {
                 DocumentErrorCode::truncated_input);
     CHECK_FLOAT(std::get<DocumentError>(compare_float_exact(context, one32, huge, cancelled_dec_lim)).code ==
                 DocumentErrorCode::cancelled);
+    const auto rounded_cmp = [&](const FieldValue& a, const FieldValue& b, O expected, bool loss,
+                                 DecimalLimits limits = {}) {
+        const auto first = std::get<FloatComparison>(compare_float_rounded(context, a, b, limits));
+        const auto second = std::get<FloatComparison>(compare_float_rounded(context, b, a, limits));
+        return first.order == expected && second.order == (0 <=> expected) &&
+               first.inexact == loss && second.inexact == loss;
+    };
+    CHECK_FLOAT(rounded_cmp(fv(0x4b800000u), int24, O::equivalent, true));
+    CHECK_FLOAT(rounded_cmp(fv(0x4340000000000000ULL), uint53, O::equivalent, true));
+    CHECK_FLOAT(rounded_cmp(fv(0x3fb999999999999aULL), dv("0.1"), O::equivalent, true));
+    CHECK_FLOAT(rounded_cmp(fv(0x3f000000u), dv("0.5"), O::equivalent, false));
+    CHECK_FLOAT(rounded_cmp(nan32, int24, O::unordered, true));
+    CHECK_FLOAT(rounded_cmp(nan32, iv(Integer::from_unsigned(1)), O::unordered, false));
+    CHECK_FLOAT(rounded_cmp(fv(0xbf800000u), negative, O::equivalent, false));
+    CHECK_FLOAT(rounded_cmp(fv(0x80000000u), fv(0ULL), O::equivalent, false));
+    CHECK_FLOAT(rounded_cmp(fv(0xff800000u), negative, O::less, false));
+    CHECK_FLOAT(rounded_cmp(fv(0x7f800000u), negative, O::greater, false));
+    const auto fails = [&](const FieldValue& a, const FieldValue& b, DocumentErrorCode code,
+                           DecimalLimits limits = {}, bool both = true) {
+        for (bool swap : {false, true}) {
+            const auto& x = swap ? b : a;
+            const auto& y = swap ? a : b;
+            if (std::get<DocumentError>(compare_float_rounded(context, x, y, limits)).code != code) return false;
+            if (both && std::get<DocumentError>(compare_float_exact(context, x, y, limits)).code != code) return false;
+        }
+        return true;
+    };
+    CHECK_FLOAT(fails(nan32, bad_decimal, DocumentErrorCode::truncated_input));
+    CHECK_FLOAT(fails(nan32, huge, DocumentErrorCode::constraint_violation, {}, false));
+    CHECK_FLOAT(fails(one32, huge, DocumentErrorCode::cancelled, cancelled_dec_lim));
+    CHECK_FLOAT(fails(one32, huge, DocumentErrorCode::resource_limit, DecimalLimits{{128}}));
+    CHECK_FLOAT(fails(one32, int24, DocumentErrorCode::resource_limit, DecimalLimits{{65536, 0}}));
+    for (const auto& one : {one32, fv(0x3ff0000000000000ULL)}) {
+        CHECK_FLOAT(rounded_cmp(dv("1e2"), one, O::greater, false, scale2));
+        CHECK_FLOAT(rounded_cmp(dv("1e-2"), one, O::less, true, scale2));
+        CHECK_FLOAT(rounded_cmp(dv("10e-3"), one, O::less, true, scale2));
+        CHECK_FLOAT(rounded_cmp(dv("1e2"), nan32, O::unordered, false, scale2));
+        CHECK_FLOAT(rounded_cmp(dv("1e-2"), nan32, O::unordered, true, scale2));
+        for (auto text : {"1e3", "1e-3", "1e999999999999999999999", "1e-999999999999999999999"}) {
+            CHECK_FLOAT(fails(dv(text), one, DocumentErrorCode::resource_limit, scale2, false));
+            CHECK_FLOAT(fails(dv(text), nan32, DocumentErrorCode::resource_limit, scale2, false));
+        }
+        for (auto text : {"0e2", "0e-2", "0e3", "0e-3"}) {
+            CHECK_FLOAT(cmp(dv(text), one, O::less, scale2) && cmp(dv(text), nan32, O::unordered, scale2));
+            CHECK_FLOAT(rounded_cmp(dv(text), one, O::less, false, scale2));
+            CHECK_FLOAT(rounded_cmp(dv(text), nan32, O::unordered, false, scale2));
+        }
+    }
     return EXIT_SUCCESS;
 }
