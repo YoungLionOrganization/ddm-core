@@ -449,6 +449,11 @@ int main() {
                 const auto quiet = bits(max + 2 + (wide ? 1ULL << 51 : 1ULL << 22));
                 CHECK_FLOAT(matches(calculate_float(op, quiet, quiet, mode), quiet, false));
                 CHECK_FLOAT(error_is(calculate_float(op, quiet, bits(max + 2), mode), FloatError::invalid_operation));
+                const auto signalling = bits(max + 2);
+                const auto other_quiet = wide ? FloatBits{0x7fc00001u} : FloatBits{0x7ff8000000000001ULL};
+                CHECK_FLOAT(error_is(calculate_float(op, signalling, quiet, mode), FloatError::invalid_operation));
+                CHECK_FLOAT(error_is(calculate_float(op, signalling, other_quiet, mode), FloatError::invalid_operation));
+                CHECK_FLOAT(error_is(calculate_float(op, other_quiet, signalling, mode), FloatError::invalid_operation));
                 CHECK_FLOAT(matches(calculate_float(op, 0xffc00001u, 0x7ff8000000000001ULL, mode),
                                     0xfff8000020000000ULL, false));
             }
@@ -554,20 +559,40 @@ int main() {
     CHECK_FLOAT(fails(one32, huge, DocumentErrorCode::cancelled, cancelled_dec_lim));
     CHECK_FLOAT(fails(one32, huge, DocumentErrorCode::resource_limit, DecimalLimits{{128}}));
     CHECK_FLOAT(fails(one32, int24, DocumentErrorCode::resource_limit, DecimalLimits{{65536, 0}}));
+    // Both inputs decode successfully. Only the intermediate products exceed the budget.
+    const auto small_decimal = dv("1e-12");
+    const auto tenth = fv(0x3dcccccdu);
+    for (const auto& limits : {DecimalLimits{{16}}, DecimalLimits{{65536, 8}}}) {
+        CHECK_FLOAT(std::holds_alternative<Decimal>(decode_decimal(context, small_decimal, limits)));
+        CHECK_FLOAT(std::holds_alternative<FloatBits>(decode_float(tenth)));
+        CHECK_FLOAT(fails(tenth, small_decimal, DocumentErrorCode::resource_limit, limits));
+    }
+    CHECK_FLOAT(cmp(tenth, small_decimal, O::greater));
+    CHECK_FLOAT(rounded_cmp(tenth, small_decimal, O::greater, true));
+    const auto bad_float = FieldValue{ft, {B{1}}};
+    for (bool float_first : {false, true}) {
+        const auto& first = float_first ? bad_float : bad_decimal;
+        const auto& second = float_first ? bad_decimal : bad_float;
+        const auto error = float_first ? DocumentErrorCode::invalid_structure : DocumentErrorCode::truncated_input;
+        CHECK_FLOAT(std::get<DocumentError>(compare_float_exact(context, first, second)).code == error);
+        CHECK_FLOAT(std::get<DocumentError>(compare_float_rounded(context, first, second)).code == error);
+    }
     for (const auto& one : {one32, fv(0x3ff0000000000000ULL)}) {
+        const auto nan_value = one.bytes.size() == 4 ? nan32 : fv(0x7ff8000000000001ULL);
+        CHECK_FLOAT(cmp(nan_value, one, O::unordered, scale2));
         CHECK_FLOAT(rounded_cmp(dv("1e2"), one, O::greater, false, scale2));
         CHECK_FLOAT(rounded_cmp(dv("1e-2"), one, O::less, true, scale2));
         CHECK_FLOAT(rounded_cmp(dv("10e-3"), one, O::less, true, scale2));
-        CHECK_FLOAT(rounded_cmp(dv("1e2"), nan32, O::unordered, false, scale2));
-        CHECK_FLOAT(rounded_cmp(dv("1e-2"), nan32, O::unordered, true, scale2));
+        CHECK_FLOAT(rounded_cmp(dv("1e2"), nan_value, O::unordered, false, scale2));
+        CHECK_FLOAT(rounded_cmp(dv("1e-2"), nan_value, O::unordered, true, scale2));
         for (auto text : {"1e3", "1e-3", "1e999999999999999999999", "1e-999999999999999999999"}) {
             CHECK_FLOAT(fails(dv(text), one, DocumentErrorCode::resource_limit, scale2, false));
-            CHECK_FLOAT(fails(dv(text), nan32, DocumentErrorCode::resource_limit, scale2, false));
+            CHECK_FLOAT(fails(dv(text), nan_value, DocumentErrorCode::resource_limit, scale2, false));
         }
         for (auto text : {"0e2", "0e-2", "0e3", "0e-3"}) {
-            CHECK_FLOAT(cmp(dv(text), one, O::less, scale2) && cmp(dv(text), nan32, O::unordered, scale2));
+            CHECK_FLOAT(cmp(dv(text), one, O::less, scale2) && cmp(dv(text), nan_value, O::unordered, scale2));
             CHECK_FLOAT(rounded_cmp(dv(text), one, O::less, false, scale2));
-            CHECK_FLOAT(rounded_cmp(dv(text), nan32, O::unordered, false, scale2));
+            CHECK_FLOAT(rounded_cmp(dv(text), nan_value, O::unordered, false, scale2));
         }
     }
     // All public operations select binary64 for mixed inputs, independent of order.
