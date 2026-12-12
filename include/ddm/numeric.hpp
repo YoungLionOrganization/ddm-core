@@ -32,4 +32,17 @@ struct FloatClassification {
 };
 [[nodiscard]] FloatClassification classify_float(FloatBits bits) noexcept;
 
+enum class FloatWidth { binary32, binary64 };
+enum class FloatMode { exact, nearest_even };
+enum class FloatError { invalid_operation, division_by_zero, overflow, inexact, resource_limit };
+struct FloatOutcome {
+    FloatBits bits;
+    bool inexact;
+};
+using FloatResult = std::variant<FloatOutcome, FloatError>;
+
+// Reject mathematical overflow before rounding. Exact mode rejects any
+// precision loss, including discarded NaN payload bits.
+[[nodiscard]] FloatResult convert_float(FloatBits bits, FloatWidth target, FloatMode mode);
+
 }  // namespace ddm

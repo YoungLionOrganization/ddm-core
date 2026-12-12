@@ -239,4 +239,42 @@ FloatClassification classify_float(FloatBits bits) noexcept {
 
 
 
+namespace {
+FloatBits pack(bool wide, bool negative, std::uint64_t magnitude) {
+    magnitude |= std::uint64_t(negative) << (wide ? 63 : 31);
+    return wide ? FloatBits{magnitude} : FloatBits{static_cast<std::uint32_t>(magnitude)};
+}
+
+FloatResult rounded(FloatBits bits, bool loss, FloatMode mode) {
+    if (loss && mode == FloatMode::exact) return FloatError::inexact;
+    return FloatOutcome{bits, loss};
+}
+}  // namespace
+
+FloatResult convert_float(FloatBits bits, FloatWidth target, FloatMode mode) {
+    const auto p = split(bits);
+    if (p.wide == (target == FloatWidth::binary64)) return FloatOutcome{bits, false};
+    if (!p.wide) return FloatOutcome{detail::widen_float(std::get<0>(bits)), false};
+    const auto magnitude = p.raw & 0x7fffffffffffffffULL;
+    if (p.exponent() == 2047) {
+        auto payload = p.fraction() >> 29;
+        if (!payload && p.fraction()) payload = 1;
+        return rounded(pack(false, p.negative(), 0x7f800000 | payload),
+                       (p.fraction() & 0x1fffffff) != 0, mode);
+    }
+    if (magnitude > 0x47efffffe0000000ULL) return FloatError::overflow;
+    const int exponent = p.exponent() - 1023;
+    // Anything below the halfway point of the least subnormal rounds to zero.
+    if (exponent < -150) return rounded(pack(false, p.negative(), 0), magnitude != 0, mode);
+    const int shift = 29 + std::max(0, -126 - exponent);
+    const auto significand = p.unit() | p.fraction();
+    const auto half = 1ULL << (shift - 1);
+    const auto tail = significand & (2 * half - 1);
+    auto result = significand >> shift;
+    if (tail > half || (tail == half && (result & 1))) ++result;
+    // The leading bit supplies one exponent unit, including carries at boundaries.
+    result += std::uint64_t(std::max(0, exponent + 126)) << 23;
+    return rounded(pack(false, p.negative(), result), tail != 0, mode);
+}
+
 }  // namespace ddm

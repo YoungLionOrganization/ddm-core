@@ -339,5 +339,39 @@ int main() {
     CHECK_FLOAT(detail::widen_float(0x80000000u) == 0x8000000000000000ULL);
     CHECK_FLOAT(detail::widen_float(0xff800001u) == 0xfff0000020000000ULL);
     CHECK_FLOAT(detail::widen_float(0x7f800000u) == 0x7ff0000000000000ULL);
+    constexpr auto single = FloatWidth::binary32;
+    constexpr auto wide64 = FloatWidth::binary64;
+    constexpr auto exact = FloatMode::exact;
+    constexpr auto near = FloatMode::nearest_even;
+    const auto matches = [](FloatResult r, FloatBits expect, bool loss) {
+        const auto* ok = std::get_if<FloatOutcome>(&r);
+        return ok && ok->bits == expect && ok->inexact == loss;
+    };
+    for (auto sign : {0ULL, 1ULL << 63}) {
+        const auto mask = std::uint32_t(sign >> 32);
+        const auto narrow = [&](std::uint64_t raw, std::uint32_t expect, bool loss) {
+            CHECK_FLOAT(matches(convert_float(raw | sign, single, near), expect | mask, loss));
+            auto result = convert_float(raw | sign, single, exact);
+            if (loss) CHECK_FLOAT(std::get<FloatError>(result) == FloatError::inexact);
+            else CHECK_FLOAT(matches(result, expect | mask, false));
+            return 0;
+        };
+        CHECK_FLOAT(!narrow(0x3ff0000000000000ULL, 0x3f800000u, false));
+        CHECK_FLOAT(!narrow(0x3ff000000fffffffULL, 0x3f800000u, true));
+        CHECK_FLOAT(!narrow(0x3ff0000010000000ULL, 0x3f800000u, true));
+        CHECK_FLOAT(!narrow(0x3ff0000010000001ULL, 0x3f800001u, true));
+        CHECK_FLOAT(!narrow(0x36a0000000000000ULL, 1, false));
+        CHECK_FLOAT(!narrow(0x3690000000000000ULL, 0, true));
+        CHECK_FLOAT(!narrow(0x47efffffe0000000ULL, 0x7f7fffffu, false));
+        CHECK_FLOAT(!narrow(0x7ff0000000000001ULL, 0x7f800001u, true));
+        CHECK_FLOAT(!narrow(0x7ff8000000000000ULL, 0x7fc00000u, false));
+        for (auto mode : {exact, near}) {
+            CHECK_FLOAT(matches(convert_float(mask, single, mode), mask, false));
+            CHECK_FLOAT(matches(convert_float(mask, wide64, mode), sign, false));
+            CHECK_FLOAT(matches(convert_float(sign, wide64, mode), sign, false));
+            CHECK_FLOAT(std::get<FloatError>(convert_float(0x47efffffe0000001ULL | sign, single, mode))
+                        == FloatError::overflow);
+        }
+    }
     return EXIT_SUCCESS;
 }
