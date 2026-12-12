@@ -416,5 +416,12 @@ int main() {
     CHECK_FLOAT(gradual(detail::multiply_float, false));
     CHECK_FLOAT(error_is(detail::multiply_float(0u, 0x7f800000u, near), FloatError::invalid_operation));
     CHECK_FLOAT(matches(detail::multiply_float(0x80000000u, 0xbf800000u, near), 0u, false));
+    CHECK_FLOAT(gradual(detail::divide_float, true));
+    CHECK_FLOAT(error_is(detail::divide_float(0u, 0u, near), FloatError::invalid_operation));
+    CHECK_FLOAT(error_is(detail::divide_float(1u, 0x80000000u, near), FloatError::division_by_zero));
+    CHECK_FLOAT(matches(detail::divide_float(0x3f800000u, 0x40400000u, near), 0x3eaaaaabu, true));
+    CHECK_FLOAT(matches(detail::divide_float(0x3f800000u, 0x4008000000000000ULL, near),
+                        0x3fd5555555555555ULL, true));
+    CHECK_FLOAT(error_is(detail::divide_float(0x3f800000u, 0x40400000u, exact), FloatError::inexact));
     return EXIT_SUCCESS;
 }

@@ -403,4 +403,15 @@ FloatResult detail::multiply_float(FloatBits a, FloatBits b, FloatMode mode) {
     });
 }
 
+FloatResult detail::divide_float(FloatBits a, FloatBits b, FloatMode mode) {
+    return binary_float(a, b, mode, [](Parts x, Parts y, FloatMode rounding) -> FloatResult {
+        const bool sign = x.negative() != y.negative();
+        if ((infinity(x) && infinity(y)) || (zero(x) && zero(y))) return FloatError::invalid_operation;
+        if (infinity(x)) return signed_limit(x, sign, true);
+        if (zero(y)) return FloatError::division_by_zero;
+        if (infinity(y)) return signed_limit(x, sign, false);
+        return round_ratio(significand(x), significand(y), scale(x) - scale(y), x.wide, sign, rounding);
+    });
+}
+
 }  // namespace ddm
