@@ -6,6 +6,9 @@
 #include "ddm/storage.hpp"
 #include "ddm/transform.hpp"
 
+#if defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -821,6 +824,56 @@ void test_canonical_values() {
     check(canonical(ddm::ValueType::set, {B{2}, B{3}, B{1}, B{1}, B{3}, B{1}, B{2}}) ==
               canonical(ddm::ValueType::set, {B{2}, B{3}, B{1}, B{2}, B{3}, B{2}, B{1}, B{0}}),
           "canonical set ordering and member identity");
+
+    // SHA-256 of tag 04, uint64 length 8 and little-endian +/-2^-149,
+    // computed independently with Python struct.pack and hashlib.
+    const std::array<ddm::Sha256Digest, 2> expected_hashes{{
+        {B{0x65}, B{0x35}, B{0xd8}, B{0x12}, B{0x85}, B{0x75}, B{0x16}, B{0x76},
+         B{0x95}, B{0x64}, B{0xca}, B{0xc2}, B{0xb1}, B{0xb7}, B{0x49}, B{0xff},
+         B{0xa9}, B{0xa7}, B{0xc4}, B{0x61}, B{0xf4}, B{0x0b}, B{0xe6}, B{0xa7},
+         B{0x7e}, B{0x51}, B{0xeb}, B{0x27}, B{0xb9}, B{0x1b}, B{0x80}, B{0x7b},},
+        {B{0x2d}, B{0x09}, B{0x2c}, B{0x94}, B{0x0c}, B{0xae}, B{0x37}, B{0x39},
+         B{0x16}, B{0xab}, B{0x93}, B{0xe8}, B{0x7a}, B{0xc4}, B{0xe9}, B{0x4e},
+         B{0x28}, B{0x30}, B{0xaa}, B{0xdf}, B{0x25}, B{0x0b}, B{0x77}, B{0x04},
+         B{0x05}, B{0xf0}, B{0xb6}, B{0xe1}, B{0xd2}, B{0x7c}, B{0x18}, B{0x4c},},
+    }};
+    const auto check_subnormal = [&](unsigned sign) {
+        const auto high = static_cast<B>(sign << 7);
+        const ddm::FieldValue small{ddm::ValueType::floating, {B{1}, B{}, B{}, high}};
+        const ddm::FieldValue large{ddm::ValueType::floating,
+            {B{}, B{}, B{}, B{}, B{}, B{}, B{0xa0}, B{0x36} | high}};
+        std::vector<B> frame{B{4}, B{8}, B{}, B{}, B{}, B{}, B{}, B{}, B{}};
+        frame.insert(frame.end(), large.bytes.begin(), large.bytes.end());
+        check(std::get<bool>(reader.canonical_equal(small, large)), "preserve subnormal identity");
+        for (const auto& value : {small, large}) {
+            check(canonical(value.type, value.bytes) == frame, "canonical subnormal bytes");
+            std::vector<B> streamed;
+            check(!reader.stream_canonical_bytes(value, [&](std::span<const B> bytes) {
+                streamed.insert(streamed.end(), bytes.begin(), bytes.end());
+                return true;
+            }) && streamed == frame, "stream subnormal bytes");
+            for (const auto& hash : {reader.canonical_hash(value), reader.canonical_sha256(value)}) {
+                if (ddm::aes_gcm_available())
+                    check(std::get<ddm::Sha256Digest>(hash) == expected_hashes[sign], "subnormal SHA-256");
+                else
+                    check(std::get<DocumentError>(hash).code == DocumentErrorCode::provider_unavailable,
+                          "missing subnormal hash provider");
+            }
+        }
+    };
+    check_subnormal(0);
+    check_subnormal(1);
+#if defined(__SSE2__)
+    const auto saved = _mm_getcsr();
+    for (unsigned flags : {0u, 0x40u, 0x8000u, 0x8040u}) {
+        const auto state = (saved & ~0x8040u) | flags;
+        _mm_setcsr(state);
+        check_subnormal(0);
+        check_subnormal(1);
+        check(_mm_getcsr() == state, "canonical FLOAT preserves MXCSR");
+    }
+    _mm_setcsr(saved);
+#endif
     const ddm::FieldValue short_uint{ddm::ValueType::unsigned_integer, {B{1}}};
     const ddm::FieldValue padded_uint{ddm::ValueType::unsigned_integer, {B{1}, B{0}}};
     const ddm::FieldValue signed_one{ddm::ValueType::integer, {B{1}}};

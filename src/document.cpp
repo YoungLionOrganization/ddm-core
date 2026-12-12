@@ -9,6 +9,7 @@
 #include "blob_codec.hpp"
 #include "stream_io.hpp"
 #include "header.hpp"
+#include "float_bits.hpp"
 #include "error_boundary.hpp"
 
 #include <algorithm>
@@ -918,7 +919,7 @@ struct DocumentReader::State {
         if (bytes.size() == 4) {
             const auto single = static_cast<std::uint32_t>(bits);
             bits = (single & 0x7fffffffu) > 0x7f800000u ? quiet_nan
-                : std::bit_cast<std::uint64_t>(static_cast<double>(std::bit_cast<float>(single)));
+                : detail::widen_float(single);
         }
         const auto magnitude = bits & 0x7fffffffffffffffULL;
         return magnitude > 0x7ff0000000000000ULL ? quiet_nan : magnitude == 0 ? 0 : bits;
