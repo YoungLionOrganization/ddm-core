@@ -541,6 +541,14 @@ int main() {
         }
         return true;
     };
+    // A decimal scale budget does not constrain trailing zeros in an integer.
+    for (auto thousand : {fv(0x447a0000u), fv(0x408f400000000000ULL)}) {
+        CHECK_FLOAT(rounded_cmp(thousand, iv(Integer::from_unsigned(1000)), O::equivalent, false, scale2));
+        CHECK_FLOAT(rounded_cmp(thousand, iv(Integer::from_signed(1000)), O::equivalent, false, scale2));
+        CHECK_FLOAT(fails(thousand, dv("1000"), DocumentErrorCode::resource_limit, scale2, false));
+        thousand.bytes.back() |= B{0x80};
+        CHECK_FLOAT(rounded_cmp(thousand, iv(Integer::from_signed(-1000)), O::equivalent, false, scale2));
+    }
     CHECK_FLOAT(fails(nan32, bad_decimal, DocumentErrorCode::truncated_input));
     CHECK_FLOAT(fails(nan32, huge, DocumentErrorCode::constraint_violation, {}, false));
     CHECK_FLOAT(fails(one32, huge, DocumentErrorCode::cancelled, cancelled_dec_lim));

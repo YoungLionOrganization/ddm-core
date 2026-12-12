@@ -497,6 +497,13 @@ DocumentResult<std::partial_ordering> compare_float_exact(
 }
 
 namespace {
+FloatOutcome round_for_comparison(const Integer& n, const Integer& d, bool wide, IntegerLimits limits) {
+    const auto result = round_ratio(n, d, 0, wide, n.negative(), FloatMode::nearest_even, limits);
+    if (const auto* error = std::get_if<FloatError>(&result))
+        throw numeric_error(*error == FloatError::overflow ? Code::constraint_violation : Code::resource_limit);
+    return std::get<FloatOutcome>(result);
+}
+
 FloatOutcome round_decimal(const Decimal& input, bool wide, DecimalLimits limits) {
     Decimal value;
     require_decimal(input.normalize(value, limits));
@@ -513,10 +520,7 @@ FloatOutcome round_decimal(const Decimal& input, bool wide, DecimalLimits limits
     const auto n = fraction ? value.coefficient()
                             : apply_int(value.coefficient(), IntegerOperation::multiply, factor, limits.integer);
     const auto d = fraction ? factor : Integer::from_signed(1);
-    const auto result = round_ratio(n, d, 0, wide, n.negative(), FloatMode::nearest_even, limits.integer);
-    if (const auto* error = std::get_if<FloatError>(&result))
-        throw numeric_error(*error == FloatError::overflow ? Code::constraint_violation : Code::resource_limit);
-    return std::get<FloatOutcome>(result);
+    return round_for_comparison(n, d, wide, limits.integer);
 }
 }  // namespace
 
@@ -537,7 +541,10 @@ DocumentResult<FloatComparison> compare_float_rounded(
         if (!left) number = checked(as_decimal(reader, lhs, limits));
         const auto bits = checked(decode_float(left ? lhs : rhs));
         if (left) number = checked(as_decimal(reader, rhs, limits));
-        const auto converted = round_decimal(number, bits.index() != 0, limits);
+        const bool wide = bits.index() != 0;
+        const auto converted = (left ? rhs : lhs).type == ValueType::decimal
+            ? round_decimal(number, wide, limits)
+            : round_for_comparison(number.coefficient(), Integer::from_signed(1), wide, limits.integer);
         const auto order = float_order(split(bits), split(converted.bits));
         return FloatComparison{left ? order : 0 <=> order, converted.inexact};
     });
