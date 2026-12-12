@@ -25,4 +25,11 @@ using FloatBits = std::variant<std::uint32_t, std::uint64_t>;
 
 [[nodiscard]] DocumentResult<FieldValue> encode_float(FloatBits bits);
 
+enum class FloatClass { zero, subnormal, normal, infinity, nan };
+struct FloatClassification {
+    FloatClass category;
+    bool negative;
+};
+[[nodiscard]] FloatClassification classify_float(FloatBits bits) noexcept;
+
 }  // namespace ddm

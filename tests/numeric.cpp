@@ -319,5 +319,20 @@ int main() {
         }, bits);
         CHECK_FLOAT(std::get<FloatBits>(decode_float(field)) == bits);
     }
+    for (bool wide : {false, true}) {
+        const auto unit = wide ? 1ULL << 52 : 1ULL << 23;
+        const auto inf = wide ? 0x7ff0000000000000ULL : 0x7f800000ULL;
+        for (bool sign : {false, true}) {
+            const auto check_class = [&](std::uint64_t raw, FloatClass expected) {
+                raw |= std::uint64_t(sign) << (wide ? 63 : 31);
+                const auto c = classify_float(wide ? FloatBits{raw} : FloatBits{std::uint32_t(raw)});
+                return c.category == expected && c.negative == sign;
+            };
+            CHECK_FLOAT(check_class(0, FloatClass::zero) && check_class(1, FloatClass::subnormal));
+            CHECK_FLOAT(check_class(unit - 1, FloatClass::subnormal) && check_class(unit, FloatClass::normal));
+            CHECK_FLOAT(check_class(inf - 1, FloatClass::normal) && check_class(inf, FloatClass::infinity));
+            CHECK_FLOAT(check_class(inf + 1, FloatClass::nan) && check_class(inf + unit / 2, FloatClass::nan));
+        }
+    }
     return EXIT_SUCCESS;
 }

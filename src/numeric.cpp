@@ -210,4 +210,30 @@ DocumentResult<FieldValue> encode_float(FloatBits bits) {
     });
 }
 
+namespace {
+struct Parts {
+    bool wide;
+    std::uint64_t raw;
+    int fraction_bits() const { return wide ? 52 : 23; }
+    int bias() const { return wide ? 1023 : 127; }
+    int exponent_mask() const { return 2 * bias() + 1; }
+    std::uint64_t unit() const { return 1ULL << fraction_bits(); }
+    std::uint64_t fraction() const { return raw & (unit() - 1); }
+    bool negative() const { return (raw >> (wide ? 63 : 31)) != 0; }
+    int exponent() const { return static_cast<int>((raw >> fraction_bits()) & exponent_mask()); }
+};
+
+Parts split(FloatBits bits) {
+    return {bits.index() != 0, std::visit([](auto x) -> std::uint64_t { return x; }, bits)};
+}
+}  // namespace
+
+FloatClassification classify_float(FloatBits bits) noexcept {
+    const auto p = split(bits);
+    auto category = FloatClass::normal;
+    if (p.exponent() == 0) category = p.fraction() ? FloatClass::subnormal : FloatClass::zero;
+    if (p.exponent() == p.exponent_mask()) category = p.fraction() ? FloatClass::nan : FloatClass::infinity;
+    return {category, p.negative()};
+}
+
 }  // namespace ddm
