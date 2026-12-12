@@ -4,10 +4,7 @@
 #include "ddm/semantic_delta.hpp"
 
 #include "../src/float_bits.hpp"
-#include <cfenv>
-#if defined(__SSE2__)
-#include <xmmintrin.h>
-#endif
+#include "float_environment.hpp"
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -408,8 +405,9 @@ int main() {
             for (unsigned n : {1u, 2u, 3u}) {
                 const auto x = raw_bits(wide, sign, n);
                 const auto expected = raw_bits(wide, sign, n - 1);
-                if (!matches(calculate_float(operation, x, factor, near), expected, n != 2)) return false;
-                const auto result = calculate_float(operation, x, factor, exact);
+                const auto rounded = float_test::preserved([&] { return calculate_float(operation, x, factor, near); });
+                if (!matches(rounded, expected, n != 2)) return false;
+                const auto result = float_test::preserved([&] { return calculate_float(operation, x, factor, exact); });
                 if (n == 2 ? !matches(result, expected, false) : !error_is(result, FloatError::inexact))
                     return false;
             }
@@ -459,24 +457,19 @@ int main() {
             }
         }
     }
-    std::fenv_t saved_environment{};
-    CHECK_FLOAT(std::fegetenv(&saved_environment) == 0);
-    for (int rounding : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
-        CHECK_FLOAT(std::fesetround(rounding) == 0);
-#if defined(__SSE2__)
-        for (unsigned flags : {0u, 0x40u, 0x8000u, 0x8040u}) {
-            const auto state = (_mm_getcsr() & ~0x8040u) | flags;
-            _mm_setcsr(state);
-#endif
-            const auto exceptions = std::fetestexcept(FE_ALL_EXCEPT);
-            CHECK_FLOAT(gradual(FloatOp::multiply, false) && gradual(FloatOp::divide, true));
-            CHECK_FLOAT(std::fegetround() == rounding && std::fetestexcept(FE_ALL_EXCEPT) == exceptions);
-#if defined(__SSE2__)
-            CHECK_FLOAT(_mm_getcsr() == state);
+    float_test::each_environment([&] {
+        if (!gradual(FloatOp::multiply, false) || !gradual(FloatOp::divide, true)) std::abort();
+        for (auto op : {FloatOp::add, FloatOp::subtract, FloatOp::multiply, FloatOp::divide}) {
+            const auto ok = float_test::preserved([&] { return calculate_float(op, 1u, 1u, near); });
+            const auto bad = float_test::preserved([&] { return calculate_float(op, 0x7f800001u, 1u, near); });
+            if (!std::holds_alternative<FloatOutcome>(ok) || !error_is(bad, FloatError::invalid_operation))
+                std::abort();
         }
-#endif
-    }
-    CHECK_FLOAT(std::fesetenv(&saved_environment) == 0);
+        const auto widened = float_test::preserved([&] { return convert_float(1u, wide64, exact); });
+        const auto loss = float_test::preserved([&] { return convert_float(0x3690000000000000ULL, single, exact); });
+        if (!matches(widened, 0x36a0000000000000ULL, false) || !error_is(loss, FloatError::inexact))
+            std::abort();
+    });
     using O = std::partial_ordering;
     const auto fv = [](FloatBits bits) { return std::get<FieldValue>(encode_float(bits)); };
     const auto iv = [](Integer n) { return std::get<FieldValue>(encode_integer(n)); };
