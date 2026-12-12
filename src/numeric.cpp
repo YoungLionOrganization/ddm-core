@@ -378,4 +378,11 @@ FloatResult detail::add_float(FloatBits a, FloatBits b, FloatMode mode) {
     return binary_float(a, b, mode, sum);
 }
 
+FloatResult detail::subtract_float(FloatBits a, FloatBits b, FloatMode mode) {
+    return binary_float(a, b, mode, [](Parts x, Parts y, FloatMode rounding) {
+        y.raw ^= 1ULL << (y.wide ? 63 : 31);
+        return sum(x, y, rounding);
+    });
+}
+
 }  // namespace ddm

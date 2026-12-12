@@ -386,5 +386,17 @@ int main() {
     }
     CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0x33800000u, near), 0x3f800000u, true));
     CHECK_FLOAT(matches(detail::add_float(0x3f800000u, 0x3f800000u, exact), 0x40000000u, false));
+    const auto raw_bits = [](bool wide, bool sign, std::uint64_t magnitude) {
+        return wide ? FloatBits{magnitude | (std::uint64_t(sign) << 63)}
+                    : FloatBits{std::uint32_t(magnitude) | (std::uint32_t(sign) << 31)};
+    };
+    for (auto mode : {exact, near}) {
+        for (bool w1 : {false, true}) for (bool w2 : {false, true})
+            for (bool s1 : {false, true}) for (bool s2 : {false, true})
+                CHECK_FLOAT(matches(detail::subtract_float(raw_bits(w1, s1, 0), raw_bits(w2, s2, 0), mode),
+                                    raw_bits(w1 || w2, s1 && !s2, 0), false));
+        CHECK_FLOAT(error_is(detail::subtract_float(0x7f800000u, 0x7f800000u, mode), FloatError::invalid_operation));
+        CHECK_FLOAT(matches(detail::subtract_float(0u, 0x3f800000u, mode), 0xbf800000u, false));
+    }
     return EXIT_SUCCESS;
 }
