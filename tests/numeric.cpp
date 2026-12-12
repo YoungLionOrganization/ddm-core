@@ -304,5 +304,20 @@ int main() {
             CHECK_FLOAT(std::get<DocumentError>(decode_float({ft, std::vector<B>(n)})).code ==
                         DocumentErrorCode::invalid_structure);
     }
+    for (FloatBits bits : std::vector<FloatBits>{
+             0u, 0x80000000u, 1u, 0x007fffffu, 0x00800000u, 0x7f7fffffu, 0x7f800000u,
+             0xff800000u, 0x7f800001u, 0xffc01234u, 0ULL, 0x8000000000000000ULL, 1ULL,
+             0xfffffffffffffULL, 0x10000000000000ULL, 0x7fefffffffffffffULL, 0x7ff0000000000000ULL,
+             0xfff0000000000000ULL, 0x7ff0000000000001ULL, 0xfff8000000001234ULL}) {
+        const auto field = std::get<FieldValue>(encode_float(bits));
+        CHECK_FLOAT(field.type == ft && field.bytes.size() == (bits.index() ? 8 : 4));
+        std::visit([&](auto x) {
+            for (auto b : field.bytes) {
+                if (b != static_cast<B>(x & 255)) std::abort();
+                x >>= 8;
+            }
+        }, bits);
+        CHECK_FLOAT(std::get<FloatBits>(decode_float(field)) == bits);
+    }
     return EXIT_SUCCESS;
 }

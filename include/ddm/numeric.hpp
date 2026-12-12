@@ -23,4 +23,6 @@ namespace ddm {
 using FloatBits = std::variant<std::uint32_t, std::uint64_t>;
 [[nodiscard]] DocumentResult<FloatBits> decode_float(const FieldValue& value);
 
+[[nodiscard]] DocumentResult<FieldValue> encode_float(FloatBits bits);
+
 }  // namespace ddm

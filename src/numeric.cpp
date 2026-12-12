@@ -199,4 +199,15 @@ DocumentResult<FloatBits> decode_float(const FieldValue& value) {
     return width == 4 ? FloatBits{static_cast<std::uint32_t>(bits)} : FloatBits{bits};
 }
 
+DocumentResult<FieldValue> encode_float(FloatBits bits) {
+    return detail::translate_document_result([&]() -> DocumentResult<FieldValue> {
+        const auto width = bits.index() == 0 ? 4u : 8u;
+        FieldValue result{ValueType::floating, std::vector<std::byte>(width)};
+        const auto raw = std::visit([](auto x) -> std::uint64_t { return x; }, bits);
+        if (BinaryWriter(result.bytes).write_uint_le(width, raw) != BinaryError::none)
+            return numeric_error(Code::invalid_structure);
+        return result;
+    });
+}
+
 }  // namespace ddm
