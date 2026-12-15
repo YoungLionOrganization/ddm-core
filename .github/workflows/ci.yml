@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: 7af0324d13546417cd1f9dce33b9e61286b3ecb75cbaa721a3eb154e920e5d37
+          ref: bbdcec19de41d525992da17aff163ad95190a172583b1926a8a1bef14695af4c
           path: independent-conformance
           persist-credentials: false
       - name: Install independent test providers
@@ -107,7 +107,7 @@ jobs:
         env:
           PROVIDERS: ${{ matrix.providers }}
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = 7af0324d13546417cd1f9dce33b9e61286b3ecb75cbaa721a3eb154e920e5d37
+          test "$(git -C independent-conformance rev-parse HEAD)" = bbdcec19de41d525992da17aff163ad95190a172583b1926a8a1bef14695af4c
           flags=()
           providers=()
           if [ "$PROVIDERS" = enabled ]; then
@@ -120,7 +120,7 @@ jobs:
           cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
           cmake --build build-adapter --parallel 2
-          /usr/bin/python3 independent-conformance/tools/run_vectors.py "${flags[@]}" \
+          /usr/bin/python3 independent-conformance/tools/run_vectors.py --verify-providers "${flags[@]}" \
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
             --implementation-revision "$GITHUB_SHA" --report conformance-results.json
