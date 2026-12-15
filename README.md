@@ -14,6 +14,7 @@ Build with a C++20 compiler and Make. Python 3 runs the command-line integration
 ```sh
 make all test test-inspect
 python3 -c 'from pathlib import Path; Path("sample.ddm").write_bytes(bytes.fromhex(Path("tests/fixtures/standard-field.hex").read_text()))'
+./ddm-inspect providers
 ./ddm-inspect analyze sample.ddm
 ./ddm-inspect field sample.ddm 2
 ./ddm-inspect validate sample.ddm

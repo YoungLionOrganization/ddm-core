@@ -22,6 +22,13 @@ def main():
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, text=True)
 
+        capabilities = run("providers")
+        assert capabilities.returncode == 0 and not capabilities.stderr, capabilities
+        providers = json.loads(capabilities.stdout)
+        assert set(providers) == {"openssl", "zstd", "lz4", "deflate"}
+        assert all(isinstance(value, bool) for value in providers.values())
+        assert run("providers", path).returncode == 2
+
         valid = run("validate", path)
         assert valid.returncode == 0 and valid.stdout == "Valid StandardDDM field root\n", valid
         analyzed = run("analyze", path)

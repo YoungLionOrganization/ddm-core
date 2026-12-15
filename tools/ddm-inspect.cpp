@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "ddm/compression.hpp"
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
@@ -88,7 +89,7 @@ void help(std::ostream& stream) {
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
               "       ddm-inspect snapshot FILE OUTPUT | delta-create BASE REVISED OUTPUT [--stream]\n"
               "       ddm-inspect delta-apply BASE DELTA OUTPUT | delta-compact BASE OUTPUT DELTA...\n"
-              "       ddm-inspect --help | version\n";
+              "       ddm-inspect --help | version | providers\n";
 }
 
 int usage() {
@@ -283,6 +284,14 @@ int optimize(const char* source, const char* target) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "providers") {
+        std::cout << std::boolalpha
+                  << "{\"openssl\":" << ddm::aes_gcm_available()
+                  << ",\"zstd\":" << ddm::zstd_available()
+                  << ",\"lz4\":" << ddm::lz4_available()
+                  << ",\"deflate\":" << ddm::deflate_available() << "}\n";
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         help(std::cout);
         return 0;
