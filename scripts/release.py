@@ -15,49 +15,98 @@ RELEASE_PROFILES = (
 )
 
 
-def load_manifest():
-    metadata = json.loads(Path("release/release.json").read_text(encoding="utf-8"))
-    version = metadata["version"]
-    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII):
+def read_file(path, sha):
+    if sha is None:
+        try:
+            return Path(path).read_bytes()
+        except OSError as error:
+            raise SystemExit(f"cannot read {path}: {error}") from error
+    stored = subprocess.run(["git", "cat-file", "blob", f"{sha}:{path}"], capture_output=True)
+    if stored.returncode:
+        raise SystemExit(f"release commit must contain {path}")
+    return stored.stdout
+
+
+def parse_object(data, label):
+    def unique_keys(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return values
+
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
+    except ValueError as error:
+        raise SystemExit(f"invalid {label} JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise SystemExit(f"{label} must be a JSON object")
+    return value
+
+
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def load_manifest(sha=None):
+    metadata = parse_object(read_file("release/release.json", sha), "manifest")
+    version = metadata.get("version")
+    if not nonempty(version) or not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII):
         raise SystemExit("version must be a numeric SemVer triplet")
-    notes = Path("release/notes") / f"v{version}.md"
-    if metadata["notes"] != notes.as_posix() or not notes.read_text(encoding="utf-8").strip():
+    notes = f"release/notes/v{version}.md"
+    try:
+        body = read_file(notes, sha).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SystemExit("release notes must be UTF-8") from error
+    if metadata.get("notes") != notes or not body.strip():
         raise SystemExit("release notes must match the manifest version")
-    if type(metadata["prerelease"]) is not bool or not metadata["title"].strip():
+    if type(metadata.get("prerelease")) is not bool or not nonempty(metadata.get("title")):
         raise SystemExit("invalid title or prerelease flag")
+    if "conformance_report" not in metadata:
+        raise SystemExit("manifest must specify conformance_report")
+    path = metadata["conformance_report"]
+    if path is not None:
+        if (not nonempty(path) or Path(path).is_absolute() or ".." in Path(path).parts
+                or "\x00" in path or Path(path).as_posix() != path):
+            raise SystemExit("conformance report path must be relative to the repository")
     return metadata
 
 
 def verify_report(metadata, sha):
     path = metadata["conformance_report"]
-    if not path:
+    if path is None:
         raise SystemExit("release requires a reviewed conformance report")
-    report_path = Path(path)
-    if report_path.is_absolute() or ".." in report_path.parts:
-        raise SystemExit("conformance report path must be relative to the repository")
-    stored = subprocess.run(
-        ["git", "show", f"{sha}:{report_path.as_posix()}"], capture_output=True, text=True, check=False,
-    )
-    if stored.returncode != 0:
-        raise SystemExit("the release commit must contain the reviewed conformance report")
-    try:
-        report = json.loads(stored.stdout)
-    except ValueError as error:
-        raise SystemExit(f"invalid conformance report JSON: {error}") from error
-    if report["version"] != metadata["version"]:
+    data = read_file(path, sha)
+    if hashlib.sha256(data).hexdigest() != metadata.get("conformance_report_sha256"):
+        raise SystemExit("missing or stale conformance_report_sha256 in release manifest")
+    report = parse_object(data, "conformance report")
+    if report.get("version") != metadata["version"]:
         raise SystemExit("conformance report version differs from release version")
     for key in ("core_commit", "spec_commit", "conformance_commit"):
-        if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", report[key]):
+        value = report.get(key)
+        if not nonempty(value) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value):
             raise SystemExit(f"invalid full revision in {key}")
-    # The report can be committed after the tested code. Release-only edits
-    # may update metadata and notes without invalidating the tested tree.
-    subprocess.run(["git", "merge-base", "--is-ancestor", report["core_commit"], sha], check=True)
-    subprocess.run([
-        "git", "diff", "--exit-code", report["core_commit"], sha, "--", ".", ":(exclude)release/**",
-    ], check=True)
-    missing = [profile for profile in RELEASE_PROFILES if report["results"].get(profile) != "pass"]
-    if missing:
-        raise SystemExit("missing passing conformance results for " + ", ".join(missing))
+    if report.get("review") != "approved":
+        raise SystemExit("conformance review must be approved")
+    for key in ("reviewer", "compiler", "architecture"):
+        if not nonempty(report.get(key)):
+            raise SystemExit(f"missing or invalid {key} in conformance report")
+    flags = report.get("build_flags")
+    if not isinstance(flags, list) or not all(nonempty(flag) for flag in flags):
+        raise SystemExit("build_flags must be an array of nonempty strings")
+    results = report.get("results")
+    scope = report.get("compatibility_scope")
+    for profile in RELEASE_PROFILES:
+        if not isinstance(results, dict) or results.get(profile) != "pass":
+            raise SystemExit(f"missing passing conformance result for {profile}")
+        if not isinstance(scope, dict) or not nonempty(scope.get(profile)):
+            raise SystemExit(f"missing compatibility scope for {profile}")
+
+    # Only release metadata and evidence may change after testing.
+    tested = report["core_commit"]
+    if len(tested) != len(sha) or subprocess.run(["git", "merge-base", "--is-ancestor", tested, sha]).returncode:
+        raise SystemExit("tested core revision must be a full ancestor commit")
+    if subprocess.run(["git", "diff", "--quiet", tested, sha, "--", ".", ":(exclude)release/**"]).returncode:
+        raise SystemExit("release differs from tested core outside release/")
 
 
 def stage(metadata, sha, output, *, candidate=False):
@@ -80,11 +129,13 @@ def main():
     parser.add_argument("action", choices=("check", "gate", "stage", "candidate", "readiness"))
     parser.add_argument("--output", type=Path, default=Path("dist/release"))
     args = parser.parse_args()
-    metadata = load_manifest()
+    sha = None
     if args.action != "check":
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    metadata = load_manifest(sha)
+    if sha is not None:
         if args.action == "readiness":
-            if not metadata["conformance_report"]:
+            if metadata["conformance_report"] is None:
                 print("candidate")
                 return
             verify_report(metadata, sha)
