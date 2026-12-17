@@ -27,6 +27,28 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/7af0324d13546417cd1f9dce33b9e61286b3ecb75cbaa721a3eb154e920e5d37) · [Release gate](RELEASING.md)
 
+### Schema record edits
+
+At `6c224b9c983a4331139762995a8689f46c82ca8f29f33c746a47c0776b2f7ad1`,
+`splice_schema_records` in `src/schema.cpp` copies validated row ranges
+under an identical descriptor (7.1.7.1). At
+`1e8ed9399a2a698df8e4ed037469552d36b7ed4b07739e95cb80306611199c5f`,
+`record_extents` in `src/document.cpp` and `replace_schema_field` in
+`src/profile_writer.cpp` rebuild the edited frame only (7.1.7.2).
+`tests/numeric.cpp` exercises fixed and variable mode 5, modes 6–9 and
+12, malformed input, count and size bounds, cancellation and preservation
+of neighboring records. The two edits preserve the schema and field IDs.
+Ordinals are positions, not persistent database IDs.
+
+Local Linux x86-64 GCC 14.2 runs passed 12/12 CTest tests with providers
+disabled and enabled. Candidate corpus
+`3522bc10c6b450422fc367d38d7050d00573aeab05a66799f9fcd5c1b010a49c`
+passed 176/176 in each configuration, including SCH-INLINE-APPEND,
+SCH-INLINE-GROW, SCH-DEFAULTS-SET, SCH-OFFSET-TAIL-GROW and
+SCH-CAPACITY-COMPACT. The combined audit found 335 distinct assertions.
+Row-local tail compaction is exercised. Stable external overflow relocation
+and publication under 7.1.7.3 remain open.
+
 ### FLOAT value API (3.1.7.1)
 
 Core `3f8ed78351f8bf66d3d20f7bc14c7a8aedaa5ef9cfa2b39edcb02394388b120b`
