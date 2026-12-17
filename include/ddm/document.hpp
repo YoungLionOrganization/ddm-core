@@ -246,6 +246,10 @@ public:
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
+    // One pass over modes 0–4. The callback receives a temporary owning value.
+    // Returning false stops before the next frame, leaving its bytes unchecked.
+    using ListVisitor = std::function<bool(std::uint64_t, const FieldValue&)>;
+    [[nodiscard]] std::optional<DocumentError> visit_list(const ListVisitor& visitor) const;
     // Decodes the whole standalone scalar/composite list under one memory budget.
     [[nodiscard]] DocumentResult<std::vector<FieldValue>>
     list_values(std::size_t max_materialized_bytes = 64 * 1024 * 1024) const;

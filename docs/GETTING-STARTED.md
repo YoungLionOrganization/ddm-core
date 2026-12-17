@@ -81,6 +81,17 @@ integer bit patterns. Encoding preserves the original width, zero sign and
 NaN payload. Only `canonical_bits()` applies the DDM 1.1 binary64 identity
 rules. It maps zeros to positive zero and NaNs to 0x7ff8000000000000.
 
+## Reading a list once
+
+For Standard list modes 0–4 and shared Packed modes 1–3, use
+`reader.visit_list(callback)` to process sequential items without retaining
+the full list. The callback takes a zero-based ordinal and a
+`const ddm::FieldValue&` valid only during that call. Copy any data you
+need to retain. Return true to continue or false to stop successfully.
+An early stop leaves the remaining items unchecked. Inspect the returned
+optional error even after receiving items, since a later item can fail.
+The traversal shares validation limits across items.
+
 ## CLI exit codes
 
 | Code | Meaning |

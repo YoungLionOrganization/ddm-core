@@ -701,6 +701,76 @@ void test_validation_budgets() {
               DocumentErrorCode::resource_limit, "bound the file extent when opening");
 }
 
+void test_list_visit() {
+    using namespace ddm;
+    constexpr std::array a{B{7}};
+    constexpr std::array b{B{8}, B{0}, B{0}};
+    const RecordValueInput one{ValueType::unsigned_integer, a};
+    const RecordValueInput three{ValueType::unsigned_integer, b};
+    const RecordValueInput null{ValueType::null, {}};
+    constexpr MetadataWidths widths{1, 1, 2, 1, 2};
+    for (const auto layout : {SequenceLayout::heterogeneous, SequenceLayout::variable,
+                              SequenceLayout::fixed, SequenceLayout::adaptive, SequenceLayout::offsets}) {
+        const auto middle = layout == SequenceLayout::offsets || layout == SequenceLayout::heterogeneous
+            ? null : layout == SequenceLayout::fixed ? one : three;
+        const std::array values{one, middle, one};
+        const auto bytes = std::get<std::vector<B>>(encode_sequence(
+            Profile::standard, layout, one.type, values, widths));
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+        std::size_t count = 0;
+        const auto visited = reader.visit_list([&](std::uint64_t i, const FieldValue& value) {
+            check(i == count && i < values.size(), "visit in ordinal order");
+            const auto& expected = values[count++];
+            check(value.type == expected.type && std::ranges::equal(value.bytes, expected.bytes),
+                  "visit preserves logical type and raw width");
+            return true;
+        });
+        check(!visited && count == values.size(), "visit every list element");
+        const auto limited = std::get<DocumentReader>(
+            DocumentReader::open_memory(bytes, {.max_validation_nodes = 1}));
+        count = 0;
+        const auto exhausted = limited.visit_list([&](auto, const auto&) { ++count; return true; });
+        check(exhausted && exhausted->code == DocumentErrorCode::resource_limit &&
+              exhausted->path.logical_index == 1 && count == 1, "list visitor shares the node budget");
+        count = 0;
+        check(!limited.visit_list([&](auto, const auto&) { ++count; return false; }) && count == 1,
+              "stop without reading another value");
+    }
+    const auto empty = std::get<std::vector<B>>(encode_sequence(
+        Profile::standard, SequenceLayout::variable, one.type, {}, widths));
+    const auto empty_reader = std::get<DocumentReader>(DocumentReader::open_memory(empty));
+    check(!empty_reader.visit_list([](auto, const auto&) { return false; }), "visit empty list");
+    check(empty_reader.visit_list({})->code == DocumentErrorCode::invalid_structure, "empty visitor");
+    const std::vector<B> payload(1024, B{3});
+    const std::vector<RecordValueInput> many(64, {ValueType::bytes, payload});
+    const auto batch = std::get<std::vector<B>>(encode_sequence(
+        Profile::standard, SequenceLayout::variable, ValueType::bytes, many, widths));
+    auto context = OperationContext::create({.max_live_allocated_bytes = 16384});
+    const auto streamed = std::get<DocumentReader>(DocumentReader::open_memory(batch, {.context = context}));
+    const auto baseline = context->usage().live_allocated_bytes;
+    std::size_t delivered = 0;
+    const auto problem = streamed.visit_list([&](auto, const auto& value) {
+        check(value.bytes.size() == payload.size(), "visit full payload");
+        ++delivered;
+        return true;
+    });
+    check(!problem && delivered == many.size() && context->usage().live_allocated_bytes == baseline,
+          "visitor releases per-element scratch while retaining cumulative budgets");
+    const auto bounded = std::get<DocumentReader>(
+        DocumentReader::open_memory(batch, {.max_reader_allocation_bytes = 16384}));
+    check(bounded.visit_list([](auto, const auto&) { return true; })->code ==
+          DocumentErrorCode::resource_limit, "visitor retains cumulative allocation limit");
+    const std::array items{one, three};
+    auto truncated = std::get<std::vector<B>>(encode_sequence(
+        Profile::standard, SequenceLayout::variable, one.type, items, widths));
+    truncated.pop_back();
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(truncated));
+    check(!reader.visit_list([](auto, const auto&) { return false; }), "early stop skips truncated tail");
+    const auto error = reader.visit_list([](auto, const auto&) { return true; });
+    check(error && error->code == DocumentErrorCode::truncated_input &&
+          error->path.logical_index == 1, "visitor identifies bad frame");
+}
+
 void test_standard_mixed_writer() {
     constexpr std::array data{B{42}};
     const std::array values{ddm::RecordValueInput{ddm::ValueType::unsigned_integer, data}};
@@ -711,6 +781,12 @@ void test_standard_mixed_writer() {
     const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(mixed));
     check(reader.root_kind() == ddm::RootKind::mixed && !reader.validate_all(),
           "validate generated StandardDDM mixed root");
+    std::size_t visited = 0;
+    check(!reader.visit_list([&](auto i, const auto& value) {
+        ++visited;
+        check(i == 0 && value.bytes == std::vector{B{42}}, "mixed child element");
+        return true;
+    }) && visited == 1, "visit mixed list child once");
     const auto field = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
     const auto element = std::get<std::optional<ddm::FieldValue>>(reader.at(0));
     check(field && field->bytes == std::vector{B{20}} &&
@@ -3399,6 +3475,7 @@ int main(int argc, char** argv) {
     test_container_scoped_writer();
     test_hybrid_schema();
     test_authenticated_blob();
+    test_list_visit();
     test_standard_mixed_writer();
     test_validation_budgets();
     test_schema_writer_layouts();

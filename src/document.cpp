@@ -2455,7 +2455,7 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> scan_blocks(std::optional<std::uint64_t> index,
-                                         ValidationBudget* budget = nullptr) const {
+                                         ValidationBudget* budget = nullptr, const ListVisitor* visitor = nullptr) const {
         if (index) {
             checkpoint(body);
             const auto next = std::ranges::upper_bound(blocks, *index, {}, &Block::first);
@@ -2477,7 +2477,10 @@ struct DocumentReader::State {
             for (auto ordinal = block.first; ordinal < end; ++ordinal) {
                 checkpoint(offset);
                 try {
-                    static_cast<void>(read_value(common_type, offset, block.stride, budget));
+                    const auto value = read_value(common_type, offset, block.stride, budget);
+                    if (visitor && !(*visitor)(ordinal, value)) {
+                        return std::nullopt;
+                    }
                 } catch (DocumentError& error) {
                     if (!error.path.logical_index) {
                         error.path.logical_index = ordinal;
@@ -3415,7 +3418,7 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> scan_list(std::optional<std::uint64_t> index,
-                                         ValidationBudget* budget = nullptr) const {
+                                         ValidationBudget* budget = nullptr, const ListVisitor* visitor = nullptr) const {
         checkpoint(body);
         if (index && *index >= field_count) {
             return std::nullopt;
@@ -3434,7 +3437,10 @@ struct DocumentReader::State {
             for (std::uint64_t i = 0; i < field_count; ++i) {
                 checkpoint(body);
                 try {
-                    static_cast<void>(read_offset_element(i, limits.max_value_bytes, budget));
+                    const auto value = read_offset_element(i, limits.max_value_bytes, budget);
+                    if (visitor && !(*visitor)(i, value)) {
+                        return std::nullopt;
+                    }
                 } catch (DocumentError& error) {
                     if (!error.path.logical_index) {
                         error.path.logical_index = i;
@@ -3445,7 +3451,7 @@ struct DocumentReader::State {
             return std::nullopt;
         }
         if (mode == 3) {
-            return scan_blocks(index, budget);
+            return scan_blocks(index, budget, visitor);
         }
         if (mode == 7) {
             return scan_runs(index, budget);
@@ -3510,11 +3516,12 @@ struct DocumentReader::State {
         }
 
         std::optional<FieldValue> selected;
-        visit_sized_list(index, [&](auto type, auto offset, auto length) {
+        visit_sized_list(index, [&](auto ordinal, auto type, auto offset, auto length) {
             auto value = read_value(type, offset, length, budget);
             if (index) {
                 selected = std::move(value);
             }
+            return !visitor || (*visitor)(ordinal, value);
         });
         return selected;
     }
@@ -3529,8 +3536,7 @@ struct DocumentReader::State {
                 const auto length = mode == 2 ? stride : read_uint(offset, length_width);
                 check_range(offset, length);
                 if (!index || *index == i) {
-                    visit(type, offset, length);
-                    if (index) {
+                    if (!visit(i, type, offset, length) || index) {
                         return;
                     }
                 }
@@ -3579,8 +3585,9 @@ struct DocumentReader::State {
             return read_value(type, offset, length);
         };
         if (mode <= 2) {
-            visit_sized_list(std::nullopt, [&](auto type, auto offset, auto length) {
+            visit_sized_list(std::nullopt, [&](auto, auto type, auto offset, auto length) {
                 append(bounded_value(type, offset, length));
+                return true;
             });
         } else if (mode == 3 || mode == 7) {
             const auto& entries = mode == 3 ? blocks : runs;
@@ -4540,6 +4547,47 @@ DocumentResult<std::optional<FieldValueView>> DocumentReader::fixed_record_field
         state_->annotate_error(*error, index);
     }
     return result;
+}
+
+std::optional<DocumentError> DocumentReader::visit_list(const ListVisitor& visitor) const {
+    const auto state = state_;
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!visitor) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (state->root == RootKind::mixed) {
+            auto child = section(1);
+            if (auto* problem = std::get_if<DocumentError>(&child)) {
+                return *problem;
+            }
+            auto result = std::get<std::optional<DocumentReader>>(child).value().visit_list(visitor);
+            if (result) {
+                result->offset += state->sections[1].offset;
+                result->path.section_chain.insert(result->path.section_chain.begin(), 1);
+            }
+            return result;
+        }
+        if (state->root != RootKind::list || state->mode > 4 ||
+            (state->profile != Profile::standard && state->profile != Profile::packed)) {
+            fail(Code::unsupported_feature, 13);
+        }
+        const auto& limits = state->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                               limits.max_reader_allocation_bytes, limits.context);
+        const ListVisitor deliver = [&](std::uint64_t ordinal, const FieldValue& value) {
+            const bool more = visitor(ordinal, value);
+            // The owned element goes out of scope before the next read. Release
+            // only live scratch, keeping byte, node and allocation totals.
+            detail::require_status(budget.scratch_lease.resize_to(0));
+            return more;
+        };
+        static_cast<void>(state->scan_list(std::nullopt, &budget, &deliver));
+        return std::nullopt;
+    });
+    if (error) {
+        state->annotate_error(*error);
+    }
+    return error;
 }
 
 DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t max_materialized_bytes) const {
