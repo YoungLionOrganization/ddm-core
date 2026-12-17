@@ -159,6 +159,16 @@ struct FieldValue {
     std::vector<std::byte> bytes;
 };
 
+enum class RecordStorage { missing, null_value, payload };
+
+struct RecordFieldExtent {
+    RecordStorage storage = RecordStorage::missing;
+    // Absolute payload range, including a dynamic discriminator if present.
+    // Only meaningful for payload, which can itself have zero length.
+    std::uint64_t offset = 0;
+    std::uint64_t length = 0;
+};
+
 struct SchemaFieldLayout {
     std::uint64_t id;
     std::uint64_t type_id;
@@ -252,6 +262,8 @@ public:
     // Absolute byte offset of a record frame. entry_count selects the end
     // boundary. This scans lengths only. Use validate_all() to check payloads.
     [[nodiscard]] DocumentResult<std::uint64_t> record_boundary(std::uint64_t index) const;
+    // Validate one record and locate its stored fields in descriptor order.
+    [[nodiscard]] DocumentResult<std::vector<RecordFieldExtent>> record_extents(std::uint64_t index) const;
     // Resolve a field in a fixed-stride schema record. The returned payload
     // retains mapped or shared backing, with a bounded copy for file I/O.
     [[nodiscard]] DocumentResult<std::optional<FieldValueView>>

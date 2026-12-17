@@ -286,6 +286,9 @@ Caller-defined business rules remain the responsibility of
 continue to borrow their original input. For inspection,
 `reader.record_boundary(i)` locates the frame prefix or fixed row start
 without decoding its payload. Pass the count to locate the end boundary.
+Use `reader.record_extents(i)` for validated field offsets in descriptor
+order. Payloads retain their dynamic tag. Missing and explicitly null
+slots have distinct storage states and no byte range.
 
 ## Persist schema layouts
 

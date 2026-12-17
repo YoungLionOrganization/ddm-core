@@ -88,6 +88,12 @@ bool check_schema_splice() {
         const auto source = encode({x, x});
         const auto patch = encode({y});
         const auto snapshot = std::get<DocumentReader>(DocumentReader::open_memory(source));
+        const auto row = std::get<std::vector<RecordFieldExtent>>(snapshot.record_extents(1));
+        if (row.size() != 1 || row[0].storage != RecordStorage::payload ||
+            row[0].length != 1 || source.at(row[0].offset) != a[0] ||
+            std::get<DocumentError>(snapshot.record_extents(2)).code != DocumentErrorCode::constraint_violation) {
+            return false;
+        }
         if (std::get<Bytes>(splice_schema_records(source, 1, 0, patch)) != encode({x, y, x}) ||
             std::get<Bytes>(splice_schema_records(source, 2, 0, patch)) != encode({x, x, y}) ||
             std::get<Bytes>(splice_schema_records(source, 0, 1, patch)) != encode({y, x}) ||
@@ -167,6 +173,12 @@ int main() {
         3, 2, 2, 0, 4, 3, 1, 0, 0,
     });
     const auto records = std::get<DocumentReader>(DocumentReader::open_memory(std::as_bytes(std::span{schema})));
+    const auto first_extents = std::get<std::vector<RecordFieldExtent>>(records.record_extents(0));
+    const auto explicit_null = std::get<std::vector<RecordFieldExtent>>(records.record_extents(1));
+    if (first_extents[0].storage != RecordStorage::missing || first_extents[1].storage != RecordStorage::payload ||
+        first_extents[1].length != 0 || explicit_null[1].storage != RecordStorage::null_value) {
+        return EXIT_FAILURE;
+    }
     constexpr std::array allowed{ValueType::unsigned_integer};
     std::array rules{SchemaFieldConstraint{.id = 4, .required = true, .allowed_types = allowed},
                      SchemaFieldConstraint{.id = 6, .required = true, .nullable = true, .maximum_bytes = 0}};

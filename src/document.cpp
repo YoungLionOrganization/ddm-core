@@ -2737,7 +2737,7 @@ struct DocumentReader::State {
 
     std::optional<FieldValue> read_offset_record(std::uint64_t first, std::uint64_t end,
                                                   std::optional<std::uint64_t> id,
-                                                  ValidationBudget* budget) const {
+                                                  ValidationBudget* budget, std::span<RecordFieldExtent> extents) const {
         if (stride > end - first) {
             fail(Code::truncated_input, first);
         }
@@ -2755,7 +2755,8 @@ struct DocumentReader::State {
             fail(Code::invalid_structure, table - offset_width);
         }
         std::optional<FieldValue> selected;
-        for (const auto& field : schema) {
+        for (std::size_t i = 0; i < schema.size(); ++i) {
+            const auto& field = schema[i];
             checkpoint(first);
             auto offset = first;
             auto length = field.width;
@@ -2773,6 +2774,9 @@ struct DocumentReader::State {
                 }
                 if (!id || *id == field.id) {
                     selected = read_value(field.type_id, offset, length, budget);
+                    if (!extents.empty()) {
+                        extents[i] = {RecordStorage::payload, offset, length};
+                    }
                 }
             } catch (DocumentError& error) {
                 error.field_id = field.id;
@@ -2814,7 +2818,7 @@ struct DocumentReader::State {
     std::optional<FieldValue> read_capacity_record(std::uint64_t first, std::uint64_t end,
                                                     std::optional<std::uint64_t> id, bool resolve_defaults,
                                                     std::span<const Byte> presence, std::span<const Byte> validity,
-                                                    ValidationBudget* budget) const {
+                                                    ValidationBudget* budget, std::span<RecordFieldExtent> extents) const {
         if (stride > end - first) {
             fail(Code::truncated_input, first);
         }
@@ -2847,6 +2851,9 @@ struct DocumentReader::State {
                         if (selected_field) {
                             check_zeroes(first, field.width, budget);
                             if (present) {
+                                if (!extents.empty()) {
+                                    extents[i].storage = RecordStorage::null_value;
+                                }
                                 selected = FieldValue{ValueType::null, {}};
                             } else if (resolve_defaults) {
                                 selected = field.default_value;
@@ -2877,6 +2884,9 @@ struct DocumentReader::State {
                 }
                 if (selected_field) {
                     selected = read_value(field.type_id, payload, length, budget);
+                    if (!extents.empty()) {
+                        extents[i] = {RecordStorage::payload, payload, length};
+                    }
                 }
                 first += field.width;
             } catch (DocumentError& error) {
@@ -2894,7 +2904,8 @@ struct DocumentReader::State {
     std::optional<FieldValue> scan_records(std::optional<std::uint64_t> index,
                                            std::optional<std::uint64_t> id,
                                            bool resolve_defaults = false,
-                                           ValidationBudget* budget = nullptr) const {
+                                           ValidationBudget* budget = nullptr,
+                                           std::span<RecordFieldExtent> extents = {}) const {
         if (index && *index >= field_count) {
             return std::nullopt;
         }
@@ -2915,7 +2926,7 @@ struct DocumentReader::State {
             }
             try {
                 if (mode == 8) {
-                    auto selected = read_offset_record(offset, end, id, budget);
+                    auto selected = read_offset_record(offset, end, id, budget, extents);
                     offset = end;
                     if (index) {
                         return selected;
@@ -2956,7 +2967,7 @@ struct DocumentReader::State {
                     }
                 }
                 if (uses_capacity()) {
-                    auto value = read_capacity_record(offset, end, id, resolve_defaults, presence, validity, budget);
+                    auto value = read_capacity_record(offset, end, id, resolve_defaults, presence, validity, budget, extents);
                     offset = end;
                     if (index) {
                         return value;
@@ -2994,6 +3005,9 @@ struct DocumentReader::State {
                                 if ((field.flags & 2) == 0) {
                                     fail(Code::invalid_structure, offset);
                                 }
+                                if (!extents.empty()) {
+                                    extents[i].storage = RecordStorage::null_value;
+                                }
                                 if (id && *id == field.id) {
                                     selected = FieldValue{ValueType::null, {}};
                                 }
@@ -3012,6 +3026,9 @@ struct DocumentReader::State {
                         }
                         if (!id || *id == field.id) {
                             selected = read_value(field.type_id, offset, width, budget);
+                            if (!extents.empty()) {
+                                extents[i] = {RecordStorage::payload, offset, width};
+                            }
                         }
                         offset += width;
                     } catch (DocumentError& error) {
@@ -4464,6 +4481,37 @@ DocumentResult<std::uint64_t> DocumentReader::record_boundary(std::uint64_t inde
         }
         return offset;
     });
+}
+
+DocumentResult<std::vector<RecordFieldExtent>> DocumentReader::record_extents(std::uint64_t index) const {
+    using Result = DocumentResult<std::vector<RecordFieldExtent>>;
+    auto result = detail::translate_document_result([&]() -> Result {
+        state_->checkpoint();
+        if (!state_->record_mode()) {
+            fail(Code::unsupported_feature, state_->header_size);
+        }
+        if (index >= state_->field_count) {
+            fail(Code::constraint_violation, state_->body);
+        }
+        const auto& limits = state_->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                               limits.max_reader_allocation_bytes, limits.context);
+        const auto count = state_->schema.size();
+        if (count > limits.max_reader_allocation_bytes / sizeof(RecordFieldExtent)) {
+            fail(Code::resource_limit, state_->body);
+        }
+        budget.allocate(count * sizeof(RecordFieldExtent), state_->body);
+        if (state_->variable_record && limits.context) {
+            detail::require_status(limits.context->charge_work(index), state_->body);
+        }
+        std::vector<RecordFieldExtent> extents(count);
+        state_->scan_records(index, std::nullopt, false, &budget, extents);
+        return extents;
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        state_->annotate_error(*error, index);
+    }
+    return result;
 }
 
 DocumentResult<std::optional<FieldValueView>> DocumentReader::fixed_record_field_view(
