@@ -59,6 +59,27 @@ DocumentResult<Decimal> as_decimal(const DocumentReader& context, const FieldVal
 
 }  // namespace
 
+DocumentResult<FloatValue> decode_float(const FieldValue& value) noexcept {
+    if (value.type != ValueType::floating) {
+        return numeric_error(Code::unsupported_feature);
+    }
+    const auto decoded = FloatValue::from_bytes(value.bytes);
+    if (!decoded) {
+        return numeric_error(Code::invalid_structure);
+    }
+    return *decoded;
+}
+
+DocumentResult<FieldValue> encode_float(FloatValue value) {
+    return detail::translate_document_result([&]() -> DocumentResult<FieldValue> {
+        FieldValue result{ValueType::floating, std::vector<std::byte>(value.width())};
+        if (BinaryWriter(result.bytes).write_uint_le(value.width(), value.bits()) != BinaryError::none) {
+            return numeric_error(Code::invalid_structure);
+        }
+        return result;
+    });
+}
+
 DocumentResult<Integer> decode_integer(const FieldValue& value, IntegerLimits limits) {
     return detail::translate_document_result([&]() -> DocumentResult<Integer> {
         if (value.type != ValueType::integer && value.type != ValueType::unsigned_integer) {

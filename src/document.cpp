@@ -2,6 +2,7 @@
 
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
+#include "ddm/floating.hpp"
 #include "ddm/transform.hpp"
 #include "ddm/writer.hpp"
 #include "section_transform.hpp"
@@ -909,19 +910,11 @@ struct DocumentReader::State {
     };
 
     static std::uint64_t canonical_float_bits(std::span<const Byte> bytes, std::uint64_t offset) {
-        BinaryReader reader(bytes);
-        std::uint64_t bits = 0;
-        if (reader.read_uint_le(bytes.size(), bits) != BinaryError::none) {
+        const auto value = FloatValue::from_bytes(bytes);
+        if (!value) {
             fail(Code::invalid_structure, offset);
         }
-        constexpr std::uint64_t quiet_nan = 0x7ff8000000000000ULL;
-        if (bytes.size() == 4) {
-            const auto single = static_cast<std::uint32_t>(bits);
-            bits = (single & 0x7fffffffu) > 0x7f800000u ? quiet_nan
-                : std::bit_cast<std::uint64_t>(static_cast<double>(std::bit_cast<float>(single)));
-        }
-        const auto magnitude = bits & 0x7fffffffffffffffULL;
-        return magnitude > 0x7ff0000000000000ULL ? quiet_nan : magnitude == 0 ? 0 : bits;
+        return value->canonical_bits();
     }
 
     DecimalCanonicalParts canonical_decimal_parts(std::span<const Byte> bytes, std::uint64_t& work) const {

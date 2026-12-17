@@ -7,7 +7,70 @@
 #include <chrono>
 #include <cstdlib>
 
+namespace {
+bool check_floats() {
+    using namespace ddm;
+    using enum FloatClass;
+    struct Example {
+        FloatValue value;
+        FloatClass category;
+        bool negative;
+        std::uint64_t canonical;
+    };
+    constexpr auto single = FloatValue::from_binary32_bits;
+    constexpr auto wide = FloatValue::from_binary64_bits;
+    constexpr auto cases = std::to_array<Example>({
+        {single(0), zero, false, 0},
+        {single(0x80000000), zero, true, 0},
+        {single(1), subnormal, false, 0x36a0000000000000ULL},
+        {single(0x807fffff), subnormal, true, 0xb80fffffc0000000ULL},
+        {single(0x00800000), normal, false, 0x3810000000000000ULL},
+        {single(0x7f7fffff), normal, false, 0x47efffffe0000000ULL},
+        {single(0xff800000), infinity, true, 0xfff0000000000000ULL},
+        {single(0x7f800001), signaling_nan, false, 0x7ff8000000000000ULL},
+        {single(0xffc12345), quiet_nan, true, 0x7ff8000000000000ULL},
+        {wide(0x8000000000000000ULL), zero, true, 0},
+        {wide(1), subnormal, false, 1},
+        {wide(0x8010000000000000ULL), normal, true, 0x8010000000000000ULL},
+        {wide(0x7ff0000000000000ULL), infinity, false, 0x7ff0000000000000ULL},
+        {wide(0x7ff0000000000001ULL), signaling_nan, false, 0x7ff8000000000000ULL},
+        {wide(0xfff8123456789abcULL), quiet_nan, true, 0x7ff8000000000000ULL},
+    });
+    for (const auto& [value, category, negative, canonical] : cases) {
+        const auto field = std::get<FieldValue>(encode_float(value));
+        if (field.type != ValueType::floating || field.bytes.size() != value.width()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < field.bytes.size(); ++i) {
+            if (field.bytes[i] != static_cast<std::byte>((value.bits() >> (8 * i)) & 0xff)) {
+                return false;
+            }
+        }
+        const auto result = std::get<FloatValue>(decode_float(field));
+        if (result.bits() != value.bits() || result.width() != value.width() ||
+            result.classify() != category || result.negative() != negative ||
+            result.canonical_bits() != canonical) {
+            return false;
+        }
+    }
+    for (std::size_t width = 0; width <= 9; ++width) {
+        if (width == 4 || width == 8) {
+            continue;
+        }
+        const auto error = decode_float({ValueType::floating, std::vector<std::byte>(width)});
+        if (std::get<DocumentError>(error).code != DocumentErrorCode::invalid_structure) {
+            return false;
+        }
+    }
+    return std::get<DocumentError>(decode_float({ValueType::bytes, {}})).code ==
+           DocumentErrorCode::unsupported_feature;
+}
+}  // namespace
+
 int main() {
+    if (!check_floats()) {
+        return EXIT_FAILURE;
+    }
     using namespace ddm;
     using B = std::byte;
     constexpr auto header = std::to_array<unsigned char>({

@@ -4,8 +4,12 @@
 
 #include "ddm/decimal.hpp"
 #include "ddm/document.hpp"
+#include "ddm/floating.hpp"
 
 namespace ddm {
+
+[[nodiscard]] DocumentResult<FloatValue> decode_float(const FieldValue& value) noexcept;
+[[nodiscard]] DocumentResult<FieldValue> encode_float(FloatValue value);
 
 [[nodiscard]] DocumentResult<Integer> decode_integer(const FieldValue& value, IntegerLimits limits = {});
 [[nodiscard]] DocumentResult<FieldValue> encode_integer(const Integer& value, IntegerLimits limits = {});

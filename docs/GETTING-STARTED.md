@@ -60,6 +60,27 @@ allocation budget. The charge includes a conservative allowance for index
 nodes and buckets. It measures parser requests. Libraries, streams and
 application-provided callbacks may allocate additional memory.
 
+## Preserve a FLOAT payload
+
+Include `<ddm/numeric.hpp>`. For a 1.1 FLOAT field, `ddm::decode_float(field)`
+returns a `FloatValue` or a `DocumentError`. The value exposes its byte
+`width()`, raw `bits()`, sign through `negative()`, and `classify()`. The
+classes distinguish zero, subnormal, normal, infinity and quiet or signaling
+NaNs. A different logical type returns `unsupported_feature`. A FLOAT with
+any width other than four or eight returns `invalid_structure`.
+
+```cpp
+constexpr auto value = ddm::FloatValue::from_binary32_bits(0x80000000u);
+static_assert(value.negative() && value.classify() == ddm::FloatClass::zero);
+static_assert(value.canonical_bits() == 0);
+auto encoded = ddm::encode_float(value);  // FieldValue payload 00 00 00 80
+```
+
+Use `from_binary64_bits` for an eight-byte payload. These constructors take
+integer bit patterns. Encoding preserves the original width, zero sign and
+NaN payload. Only `canonical_bits()` applies the DDM 1.1 binary64 identity
+rules. It maps zeros to positive zero and NaNs to 0x7ff8000000000000.
+
 ## CLI exit codes
 
 | Code | Meaning |
