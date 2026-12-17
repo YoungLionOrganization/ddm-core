@@ -124,19 +124,89 @@ bool check_schema_splice() {
     const auto full = std::get<Bytes>(encode_schema_records({1, 1}, fields, rows,
         SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
     const auto shortened = std::get<Bytes>(splice_schema_records(full, 1, 254));
+    constexpr std::array changed{B{0}};
+    const RecordValueInput zero{ValueType::unsigned_integer, changed};
+    auto expected = full;
+    expected[expected.size() - 2] = B{0};
+    if (std::get<Bytes>(replace_schema_field(full, 253, 7, zero)) != expected) {
+        return false;
+    }
     CancellationToken token;
     auto context = OperationContext::create({}, token);
     token.cancel();
+    if (std::get<DocumentError>(replace_schema_field(full, 1, 7, zero, 1024, {.context = context})).code !=
+        DocumentErrorCode::cancelled) {
+        return false;
+    }
     return std::get<DocumentError>(splice_schema_records(full, 0, 0, shortened)).code ==
                DocumentErrorCode::invalid_width &&
            std::get<Bytes>(splice_schema_records(full, 0, 255, shortened)) == shortened &&
            std::get<DocumentError>(splice_schema_records(full, 0, 1, {}, 1024, {.context = context})).code ==
                DocumentErrorCode::cancelled;
 }
+
+bool check_schema_field_replacement() {
+    using namespace ddm;
+    using B = std::byte;
+    using Bytes = std::vector<B>;
+    constexpr std::array one{B{0x61}};
+    constexpr std::array big{B{0x62}, B{0x63}, B{0x64}};
+    constexpr std::array tagged{B{3}, B{0}, B{1}, B{0}};
+    const RecordValueInput small{ValueType::string, one};
+    const RecordValueInput large{ValueType::string, big};
+    const RecordValueInput null{ValueType::null, {}};
+    const RecordValueInput dynamic{ValueType::dynamic, tagged};
+    for (auto layout : {SchemaLayout::inline_fields, SchemaLayout::presence_without_defaults,
+                        SchemaLayout::presence, SchemaLayout::offset_tail, SchemaLayout::capacity,
+                        SchemaLayout::hybrid_capacity}) {
+        const bool hybrid = layout == SchemaLayout::hybrid_capacity;
+        const bool slots = hybrid || layout == SchemaLayout::capacity;
+        const bool bitmap = hybrid || layout == SchemaLayout::presence_without_defaults ||
+                            layout == SchemaLayout::presence;
+        const bool defaults = hybrid || layout == SchemaLayout::presence;
+        const std::array fields{
+            SchemaFieldInput{2, ValueType::string, slots ? 1u : 0u, bitmap, bitmap,
+                             defaults ? std::optional{small} : std::nullopt, slots},
+            SchemaFieldInput{3, ValueType::string, slots ? 1u : 0u, false, false, {}, slots},
+            SchemaFieldInput{4, ValueType::string, 1},
+            SchemaFieldInput{5, ValueType::dynamic, slots ? 1u : 0u, false, false, {}, slots}};
+        using Row = std::array<std::optional<RecordValueInput>, 4>;
+        const Row original{small, large, small, dynamic};
+        const auto encode = [&](const Row& middle) {
+            const std::array rows{RecordInput{original}, RecordInput{middle}, RecordInput{original}};
+            return std::get<Bytes>(encode_schema_records({4, 1}, fields, rows, layout, {1, 2, 2, 1, 2}));
+        };
+        const auto source = encode(original);
+        auto changed = original;
+        changed[0] = large;
+        const auto expanded = std::get<Bytes>(replace_schema_field(source, 1, 2, large));
+        if (expanded != encode(changed) ||
+            std::get<Bytes>(replace_schema_field(expanded, 1, 2, small)) != source ||
+            !std::holds_alternative<DocumentError>(replace_schema_field(source, 1, 4, large)) ||
+            !std::holds_alternative<DocumentError>(replace_schema_field(source, 1, 3, std::nullopt)) ||
+            !std::holds_alternative<DocumentError>(replace_schema_field(source, 3, 2, small)) ||
+            !std::holds_alternative<DocumentError>(replace_schema_field(source, 0, 0, small)) ||
+            !std::holds_alternative<DocumentError>(replace_schema_field(source, 1, 5, small)) ||
+            !std::holds_alternative<DocumentError>(replace_schema_field(source, 1, 2, large, source.size()))) {
+            return false;
+        }
+        if (bitmap) {
+            changed[0] = null;
+            if (std::get<Bytes>(replace_schema_field(expanded, 1, 2, null)) != encode(changed)) {
+                return false;
+            }
+            changed[0].reset();
+            if (std::get<Bytes>(replace_schema_field(expanded, 1, 2, std::nullopt)) != encode(changed)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
-    if (!check_floats() || !check_schema_splice()) {
+    if (!check_floats() || !check_schema_splice() || !check_schema_field_replacement()) {
         return EXIT_FAILURE;
     }
     using namespace ddm;

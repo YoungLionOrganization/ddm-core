@@ -290,6 +290,28 @@ Use `reader.record_extents(i)` for validated field offsets in descriptor
 order. Payloads retain their dynamic tag. Missing and explicitly null
 slots have distinct storage states and no byte range.
 
+## Replace a SchemaDDM field
+
+Use `replace_schema_field` from `<ddm/writer.hpp>` to change one stored
+value while keeping its field ID, schema revision and physical layout.
+
+```cpp
+const std::array text{std::byte{0x58}, std::byte{0x59}};
+auto updated = ddm::replace_schema_field(original, 0, 8,
+    ddm::RecordValueInput{ddm::ValueType::string, text});
+```
+
+Pass `std::nullopt` to remove an optional value, or
+`RecordValueInput{ValueType::null, {}}` to store an explicit null when
+allowed. For a dynamic field, supply `ValueType::dynamic` and include the
+actual type prefix in its bytes. A fixed-width field must fit exactly.
+
+The operation validates the source, rebuilds one frame and validates the
+result. Other frames and the descriptor are copied unchanged. In modes 9
+and 12, values beyond inline capacity require overflow permission. Editing
+a value compacts the row's tail and recomputes later offsets. This is a
+copy of the file, so keep the returned buffer alive for any new reader.
+
 ## Persist schema layouts
 
 Use `encode_schema_records()` with an empty record sequence to produce a

@@ -130,6 +130,10 @@ public:
         checkpoint();
         limits.max_value_bytes = limit_;
         limits.context.reset();
+        return finish_checked(std::move(limits));
+    }
+
+    std::vector<std::byte> finish_checked(ReadLimits limits) {
         const auto reader = DocumentReader::open_memory(bytes_, limits);
         if (const auto* error = std::get_if<DocumentError>(&reader)) {
             throw *error;
@@ -747,6 +751,89 @@ void write_record_frames(ProfileOutput& output, std::span<const SchemaFieldInput
 }
 
 }  // namespace
+
+DocumentResult<std::vector<std::byte>> replace_schema_field(
+    std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id,
+    std::optional<RecordValueInput> replacement, std::size_t max_output_bytes, ReadLimits limits) {
+    using Result = DocumentResult<std::vector<std::byte>>;
+    return detail::translate_document_result([&]() -> Result {
+        const auto opened = DocumentReader::open_memory(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        const auto& reader = std::get<DocumentReader>(opened);
+        const auto schema = reader.schema_layout();
+        if (!schema || schema->profile != Profile::schema) {
+            return DocumentError{DocumentErrorCode::unsupported_feature, 0, field_id};
+        }
+        if (const auto error = reader.validate_all()) {
+            return *error;
+        }
+        const auto fields = schema->fields;
+        const auto found = std::ranges::find(fields, field_id, &SchemaFieldLayout::id);
+        if (row >= reader.info().entry_count || found == fields.end()) {
+            return DocumentError{DocumentErrorCode::constraint_violation, 0, field_id};
+        }
+        const auto locations = reader.record_extents(row);
+        if (const auto* error = std::get_if<DocumentError>(&locations)) {
+            return *error;
+        }
+        const auto& extents = std::get<std::vector<RecordFieldExtent>>(locations);
+        constexpr auto per_field = sizeof(SchemaFieldInput) + sizeof(std::optional<RecordValueInput>);
+        if (fields.size() > limits.max_reader_allocation_bytes / per_field) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, field_id};
+        }
+        auto [status, lease] = OperationContext::AllocationLease::acquire(
+            limits.context, fields.size() * per_field);
+        detail::require_status(status);
+        const auto layout = static_cast<SchemaLayout>(schema->mode);
+        const bool capacity = layout == SchemaLayout::capacity;
+        std::vector<SchemaFieldInput> descriptors;
+        descriptors.reserve(fields.size());
+        std::vector<std::optional<RecordValueInput>> cells(fields.size());
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            detail::context_checkpoint(limits.context);
+            const auto& field = fields[i];
+            const auto type = static_cast<ValueType>(field.type_id);
+            std::size_t width = 0;
+            if (narrow_to_size(field.width, width) != BinaryError::none) {
+                return DocumentError{DocumentErrorCode::invalid_width, 0, field.id};
+            }
+            // Mode 9 uses bit 0 for overflow. Mode 12 uses it for presence.
+            descriptors.push_back({field.id, type, width, !capacity && (field.flags & 1) != 0,
+                                   (field.flags & 2) != 0, {}, (field.flags & (capacity ? 1u : 8u)) != 0});
+            const auto& extent = extents[i];
+            if (field.id == field_id) {
+                cells[i] = replacement;
+            } else if (extent.storage == RecordStorage::null_value) {
+                cells[i] = RecordValueInput{ValueType::null, {}};
+            } else if (extent.storage == RecordStorage::payload) {
+                cells[i] = RecordValueInput{type, source.subspan(
+                    static_cast<std::size_t>(extent.offset), static_cast<std::size_t>(extent.length))};
+            }
+        }
+        const auto boundary = [&](std::uint64_t index) {
+            const auto offset = reader.record_boundary(index);
+            if (const auto* problem = std::get_if<DocumentError>(&offset)) {
+                throw *problem;
+            }
+            return static_cast<std::size_t>(std::get<std::uint64_t>(offset));
+        };
+        const auto start = boundary(row);
+        const auto end = boundary(row + 1);
+        const auto info = reader.info();
+        const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                    info.ref_width, info.offset_width};
+        const auto limit = std::min<std::uint64_t>(max_output_bytes, limits.max_file_bytes);
+        ProfileOutput output(static_cast<std::size_t>(limit), limits.context);
+        output.work(source.size() - (end - start));
+        output.append(source.first(start));
+        const std::array records{RecordInput{cells}};
+        write_record_frames(output, descriptors, records, layout, widths);
+        output.append(source.subspan(end));
+        return output.finish_checked(std::move(limits));
+    });
+}
 
 DocumentResult<std::vector<std::byte>> encode_record_sequence(
     Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,

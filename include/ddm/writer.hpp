@@ -380,6 +380,13 @@ enum class SchemaLayout {
     std::span<const FeatureEnvelope> features = {},
     std::shared_ptr<OperationContext> context = {});
 
+// Rebuild one SchemaDDM row with the same schema, version and metadata widths.
+// nullopt means absent. Dynamic inputs include the declared-width type prefix.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> replace_schema_field(
+    std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id,
+    std::optional<RecordValueInput> replacement, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 enum class SequenceLayout {
     heterogeneous = 0, variable = 1, fixed = 2, adaptive = 3, offsets = 4,
     run_length = 7, dictionary = 9,
