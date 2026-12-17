@@ -108,7 +108,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: b371c8b08c89aaa38deab10213cb9d53988eb7615b3eacb621234a1d0057ed07
+          ref: 0fa3af6bec39679c877b2e7bb81c80295b43e29679449a65d0b91c58ec765751
           path: independent-conformance
           persist-credentials: false
       - name: Install independent test providers
@@ -120,7 +120,7 @@ jobs:
         env:
           PROVIDERS: ${{ matrix.providers }}
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = b371c8b08c89aaa38deab10213cb9d53988eb7615b3eacb621234a1d0057ed07
+          test "$(git -C independent-conformance rev-parse HEAD)" = 0fa3af6bec39679c877b2e7bb81c80295b43e29679449a65d0b91c58ec765751
           flags=()
           providers=()
           if [ "$PROVIDERS" = enabled ]; then
