@@ -27,6 +27,24 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/7af0324d13546417cd1f9dce33b9e61286b3ecb75cbaa721a3eb154e920e5d37) · [Release gate](RELEASING.md)
 
+### FLOAT value API (3.1.7.1)
+
+Core `3f8ed78351f8bf66d3d20f7bc14c7a8aedaa5ef9cfa2b39edcb02394388b120b`
+implements raw IEEE values in `include/ddm/floating.hpp`, field conversion
+in `src/numeric.cpp` and shared canonical conversion in `src/document.cpp`.
+On Linux x86-64 with GCC 14.2, all 12 CTest tests passed, including
+`tests/numeric.cpp` for payload and error boundaries. The installed-package
+consumer in `tests/consumer/main.cpp` preserved a negative signaling NaN
+through the StandardDDM 1.1 writer and reader.
+
+Conformance `b371c8b08c89aaa38deab10213cb9d53988eb7615b3eacb621234a1d0057ed07`
+uses spec `54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf`.
+Both local runs (all four providers disabled and all enabled) passed 168
+cases each with verified flags. The combined coverage audit counted 318
+assertions, including the STD-FLOAT32 and STD-FLOAT64 raw and canonical
+checks. These are candidate observations. Arithmetic, rounding and
+cross-type comparison remain open under WD-010.
+
 ## Checkpoint at 8504254
 
 The table describes that release candidate. The detailed baseline tables
