@@ -22,10 +22,31 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The current corpus contains 126 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 238 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/7af0324d13546417cd1f9dce33b9e61286b3ecb75cbaa721a3eb154e920e5d37) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/d3350fde0bdd8e7fdb0b28fd86c73905f551a5ad840d5b53a60b839cb8ecdbc7) · [Release gate](RELEASING.md)
+
+### Standard list coverage and traversal (6.2.4, 6.2.5)
+
+At Core `a60a90eb81062b47cbedc2a6a666a9fcb89ee40e20af8e5053863d83c6fa93da`,
+`src/profile_writer.cpp` passed the [Standard worksheet](https://github.com/YoungLionOrganization/ddm-conformance/blob/d3350fde0bdd8e7fdb0b28fd86c73905f551a5ad840d5b53a60b839cb8ecdbc7/fixtures/standard-writer.md)
+and associated `fixtures/cases.json` controls for modes 0–5. These compare
+exact empty and single-item bytes with three-byte metadata, reject malformed
+UTF-8 on read and write, and check nullable offsets and a nested registry
+separately. Both provider configurations passed 238 cases each. The audit
+counted 457 distinct assertions. These are candidate fixtures pending review.
+
+`DocumentReader::visit_list` in `src/document.cpp` scans modes 0–4 once.
+`tests/document.cpp` exercises limits, early stop and malformed tails.
+Both builds passed 12/12 CTest tests. Random access checkpoints remain open.
+
+### Release evidence (14.4.7)
+
+At `647aa55`, CI and `scripts/release.py` share `scripts/conformance.json`.
+All 14 synthetic history tests in `scripts/test_release.py` passed, including
+mismatched full-length revisions. Readiness returned candidate and the gate
+rejected the missing reviewed report. Final review remains open.
 
 ### Schema writer boundaries (7.1.6)
 

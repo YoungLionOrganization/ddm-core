@@ -410,7 +410,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 6.2.1 Read heterogeneous mode 0, homogeneous inline 1 and fixed 2 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1898–L1902](ARCHITECTURE.md#L1898-L1902)
   - [x] 6.2.2 Read/write adaptive mode 3 and offset/validity mode 4 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1904–L1908](ARCHITECTURE.md#L1904-L1908)
   - [x] 6.2.3 Read/write shared-schema mode 5 and mixed root — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1910–L1914](ARCHITECTURE.md#L1910-L1914)
-  - [ ] 6.2.4 Add independent positive and malformed writer fixtures for each mode separately — [Architecture L1916–L1920](ARCHITECTURE.md#L1916-L1920)
+  - [x] 6.2.4 Add independent positive and malformed writer fixtures for each mode separately — [Architecture L1916–L1920](ARCHITECTURE.md#L1916-L1920)
   - [ ] 6.2.5 Improve variable list ordinal lookup and streaming cursor — [Architecture L1922–L1926](ARCHITECTURE.md#L1922-L1926)
   - [ ] 6.2.6 Support nested composites and dynamic unions under consistent type rules — [Architecture L1928–L1932](ARCHITECTURE.md#L1928-L1932)
   - [ ] 6.2.7 Enable mutation and conversion across list modes while preserving semantics — [Architecture L1934–L1938](ARCHITECTURE.md#L1934-L1938)
