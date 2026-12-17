@@ -211,6 +211,90 @@ DocumentResult<FieldValue> migrate_value(
 
 }  // namespace
 
+DocumentResult<std::vector<std::byte>> splice_schema_records(
+    std::span<const std::byte> source, std::uint64_t first, std::uint64_t erase_count,
+    std::span<const std::byte> replacement, std::size_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        const auto& context = limits.context;
+        detail::context_checkpoint(context);
+        const auto open = [&](std::span<const std::byte> data) {
+            auto opened = DocumentReader::open_memory(data, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) {
+                throw *error;
+            }
+            auto reader = std::get<DocumentReader>(std::move(opened));
+            if (reader.profile() != Profile::schema) {
+                throw DocumentError{Code::unsupported_feature, 0, std::nullopt};
+            }
+            if (const auto error = reader.validate_all()) {
+                throw *error;
+            }
+            return reader;
+        };
+        const auto boundary = [](const DocumentReader& reader, std::uint64_t ordinal) {
+            const auto result = reader.record_boundary(ordinal);
+            if (const auto* error = std::get_if<DocumentError>(&result)) {
+                throw *error;
+            }
+            // The reader borrows a span, so checked offsets fit size_t.
+            return static_cast<std::size_t>(std::get<std::uint64_t>(result));
+        };
+        const auto original = open(source);
+        const auto info = original.info();
+        if (first > info.entry_count || erase_count > info.entry_count - first) {
+            return DocumentError{Code::constraint_violation, info.header_bytes, std::nullopt};
+        }
+        const auto begin = boundary(original, first);
+        const auto end = erase_count == 0 ? begin : boundary(original, first + erase_count);
+        const auto count_offset = static_cast<std::size_t>(info.header_bytes) + 1;
+        const auto schema_offset = count_offset + info.length_width;
+        auto count = info.entry_count - erase_count;
+        std::span<const std::byte> inserted;
+        if (!replacement.empty()) {
+            const auto patch = open(replacement);
+            const auto header_end = boundary(original, 0);
+            if (context) {
+                detail::require_status(context->charge_work(header_end));
+            }
+            // Compare the bootstrap, envelopes, mode and full descriptor. Only
+            // the row count may differ. No type or offset translation is needed.
+            if (boundary(patch, 0) != header_end ||
+                !std::ranges::equal(source.first(count_offset), replacement.first(count_offset)) ||
+                !std::ranges::equal(source.subspan(schema_offset, header_end - schema_offset),
+                                    replacement.subspan(schema_offset, header_end - schema_offset))) {
+                return DocumentError{Code::conflict, 0, std::nullopt};
+            }
+            inserted = replacement.subspan(header_end);
+            if (checked_add(count, patch.info().entry_count, count) != BinaryError::none ||
+                min_uint_width(count) > info.length_width) {
+                return DocumentError{Code::invalid_width, count_offset, std::nullopt};
+            }
+        }
+        std::size_t size = 0;
+        if (checked_add(source.size() - (end - begin), inserted.size(), size) != BinaryError::none ||
+            size > max_output_bytes || size > limits.max_file_bytes || count > limits.max_fields) {
+            return DocumentError{Code::resource_limit, count_offset, std::nullopt};
+        }
+        if (context) {
+            detail::require_status(context->charge_work(size));
+            detail::require_status(context->charge_output(size));
+        }
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context, size);
+        detail::require_status(status);
+        std::vector<std::byte> output(size);
+        BinaryWriter writer(output);
+        if (writer.write_bytes(source.first(count_offset)) != BinaryError::none ||
+            writer.write_uint_le(info.length_width, count) != BinaryError::none ||
+            writer.write_bytes(source.subspan(schema_offset, begin - schema_offset)) != BinaryError::none ||
+            writer.write_bytes(inserted) != BinaryError::none ||
+            writer.write_bytes(source.subspan(end)) != BinaryError::none || !writer.at_end()) {
+            return DocumentError{Code::invalid_structure, writer.position(), std::nullopt};
+        }
+        open(output);
+        return output;
+    });
+}
+
 DocumentResult<std::vector<std::byte>> migrate_schema_records(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,

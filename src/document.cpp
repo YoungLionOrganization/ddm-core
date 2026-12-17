@@ -4440,6 +4440,32 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
     return result;
 }
 
+DocumentResult<std::uint64_t> DocumentReader::record_boundary(std::uint64_t index) const {
+    return detail::translate_document_result([&]() -> DocumentResult<std::uint64_t> {
+        state_->checkpoint();
+        if (!state_->record_mode()) {
+            fail(Code::unsupported_feature, state_->header_size);
+        }
+        if (index > state_->field_count) {
+            fail(Code::constraint_violation, state_->body);
+        }
+        if (!state_->variable_record) {
+            // check_fixed_extent validated count * stride at open.
+            return state_->body + index * state_->stride;
+        }
+        auto offset = state_->body;
+        for (std::uint64_t i = 0; i < index; ++i) {
+            if (state_->limits.context) {
+                detail::require_status(state_->limits.context->charge_work(1), offset);
+            }
+            const auto length = state_->read_uint(offset, state_->length_width);
+            state_->check_range(offset, length);
+            offset += length;
+        }
+        return offset;
+    });
+}
+
 DocumentResult<std::optional<FieldValueView>> DocumentReader::fixed_record_field_view(
     std::uint64_t index, std::uint64_t id) const {
     auto result = detail::translate_document_result([&]() -> DocumentResult<std::optional<FieldValueView>> {

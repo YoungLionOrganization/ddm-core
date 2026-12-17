@@ -65,10 +65,72 @@ bool check_floats() {
     return std::get<DocumentError>(decode_float({ValueType::bytes, {}})).code ==
            DocumentErrorCode::unsupported_feature;
 }
+
+bool check_schema_splice() {
+    using namespace ddm;
+    using B = std::byte;
+    using Bytes = std::vector<B>;
+    constexpr std::array a{B{0x41}};
+    constexpr std::array b{B{0x42}, B{0x43}};
+    for (auto layout : {SchemaLayout::inline_fields, SchemaLayout::presence_without_defaults,
+                        SchemaLayout::presence, SchemaLayout::offset_tail, SchemaLayout::capacity,
+                        SchemaLayout::hybrid_capacity}) {
+        const bool capacity = layout == SchemaLayout::capacity || layout == SchemaLayout::hybrid_capacity;
+        const std::array fields{SchemaFieldInput{1, ValueType::string, capacity ? 1u : 0u,
+                                                 false, false, {}, capacity}};
+        const std::array first{std::optional{RecordValueInput{ValueType::string, a}}};
+        const std::array second{std::optional{RecordValueInput{ValueType::string, b}}};
+        const RecordInput x{first}, y{second};
+        const auto encode = [&](std::initializer_list<RecordInput> rows) {
+            return std::get<Bytes>(encode_schema_records({4, 1}, fields, {rows.begin(), rows.size()},
+                                                         layout, {1, 1, 2, 1, 2}));
+        };
+        const auto source = encode({x, x});
+        const auto patch = encode({y});
+        const auto snapshot = std::get<DocumentReader>(DocumentReader::open_memory(source));
+        if (std::get<Bytes>(splice_schema_records(source, 1, 0, patch)) != encode({x, y, x}) ||
+            std::get<Bytes>(splice_schema_records(source, 2, 0, patch)) != encode({x, x, y}) ||
+            std::get<Bytes>(splice_schema_records(source, 0, 1, patch)) != encode({y, x}) ||
+            std::get<Bytes>(splice_schema_records(source, 0, 2)) != encode({}) ||
+            std::get<Bytes>(splice_schema_records(encode({}), 0, 0, source)) != source ||
+            std::get<Bytes>(splice_schema_records(source, 1, 1)) != encode({x}) ||
+            snapshot.validate_all() || source != encode({x, x})) {
+            return false;
+        }
+        auto incompatible = patch;
+        incompatible[snapshot.info().header_bytes + 3] = B{5};
+        auto truncated = patch;
+        truncated.pop_back();
+        if (std::get<DocumentError>(splice_schema_records(source, 0, 0, incompatible)).code !=
+                DocumentErrorCode::conflict ||
+            !std::holds_alternative<DocumentError>(splice_schema_records(source, 0, 0, truncated)) ||
+            !std::holds_alternative<DocumentError>(splice_schema_records(truncated, 0, 1)) ||
+            std::get<DocumentError>(splice_schema_records(source, 1, UINT64_MAX)).code !=
+                DocumentErrorCode::constraint_violation ||
+            std::get<DocumentError>(splice_schema_records(source, 0, 0, patch, source.size())).code !=
+                DocumentErrorCode::resource_limit) {
+            return false;
+        }
+    }
+    const std::array fields{SchemaFieldInput{7, ValueType::unsigned_integer, 1}};
+    const std::array cell{std::optional{RecordValueInput{ValueType::unsigned_integer, a}}};
+    const std::vector<RecordInput> rows(255, RecordInput{cell});
+    const auto full = std::get<Bytes>(encode_schema_records({1, 1}, fields, rows,
+        SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+    const auto shortened = std::get<Bytes>(splice_schema_records(full, 1, 254));
+    CancellationToken token;
+    auto context = OperationContext::create({}, token);
+    token.cancel();
+    return std::get<DocumentError>(splice_schema_records(full, 0, 0, shortened)).code ==
+               DocumentErrorCode::invalid_width &&
+           std::get<Bytes>(splice_schema_records(full, 0, 255, shortened)) == shortened &&
+           std::get<DocumentError>(splice_schema_records(full, 0, 1, {}, 1024, {.context = context})).code ==
+               DocumentErrorCode::cancelled;
+}
 }  // namespace
 
 int main() {
-    if (!check_floats()) {
+    if (!check_floats() || !check_schema_splice()) {
         return EXIT_FAILURE;
     }
     using namespace ddm;

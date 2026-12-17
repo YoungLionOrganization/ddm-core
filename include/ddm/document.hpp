@@ -249,6 +249,9 @@ public:
     [[nodiscard]] DocumentResult<FixedSequenceView> fixed_sequence_view() const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>
     record_field(std::uint64_t index, std::uint64_t id) const;
+    // Absolute byte offset of a record frame. entry_count selects the end
+    // boundary. This scans lengths only. Use validate_all() to check payloads.
+    [[nodiscard]] DocumentResult<std::uint64_t> record_boundary(std::uint64_t index) const;
     // Resolve a field in a fixed-stride schema record. The returned payload
     // retains mapped or shared backing, with a bounded copy for file I/O.
     [[nodiscard]] DocumentResult<std::optional<FieldValueView>>

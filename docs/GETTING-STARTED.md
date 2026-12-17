@@ -262,6 +262,31 @@ owning reader to compare custom scalars across documents. These bytes
 use the stable type identity, namespace and type revision.
 [Type registry wire rules](https://github.com/YoungLionOrganization/ddm-spec/blob/main/FORMAT-1.1.md#document-local-custom-type-registry)
 
+## Insert or delete SchemaDDM records
+
+Include `<ddm/schema.hpp>` and supply complete SchemaDDM files as byte spans.
+Use `encode_schema_records` to prepare a batch under the same descriptor.
+
+```cpp
+auto inserted = ddm::splice_schema_records(original, 2, 0, batch);
+auto removed = ddm::splice_schema_records(original, 2, 1);
+auto replaced = ddm::splice_schema_records(original, 2, 1, batch);
+```
+
+Ordinals start at zero. Insert at the record count to append. The batch
+must have an identical bootstrap, feature envelopes, mode and schema
+descriptor. The two counts may differ. A mismatch returns `conflict`.
+The writer retains the original count width and rejects overflow. Only
+complete record frames move, including their local overflow tails. Field
+IDs and schema identity stay fixed. Later row ordinals can change.
+
+Both inputs and the rebuilt file undergo full structural validation.
+Caller-defined business rules remain the responsibility of
+`validate_schema_record`. The result owns new storage. Existing readers
+continue to borrow their original input. For inspection,
+`reader.record_boundary(i)` locates the frame prefix or fixed row start
+without decoding its payload. Pass the count to locate the end boundary.
+
 ## Persist schema layouts
 
 Use `encode_schema_records()` with an empty record sequence to produce a

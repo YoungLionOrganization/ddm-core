@@ -29,6 +29,14 @@ struct SchemaFieldConstraint {
     const DocumentReader& reader, std::uint64_t ordinal, std::span<const SchemaFieldConstraint> rules,
     bool resolve_defaults = false, DecimalLimits limits = {});
 
+// Replace [first, first + erase_count) with all rows from an identically
+// described SchemaDDM document. An empty replacement span deletes rows.
+// The result owns its bytes. Neither source buffer is modified.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> splice_schema_records(
+    std::span<const std::byte> source, std::uint64_t first, std::uint64_t erase_count,
+    std::span<const std::byte> replacement = {}, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 // Re-encode SchemaDDM records under the same schema ID and a newer revision.
 // Match fields by ID. Preserve absence and explicit null. Reject removals,
 // incompatible defaults and conversions that could discard data.
