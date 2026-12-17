@@ -598,6 +598,156 @@ DocumentResult<std::vector<std::byte>> encode_authenticated_blob(
                               std::move(context));
 }
 
+namespace {
+
+void write_record_frames(ProfileOutput& output, std::span<const SchemaFieldInput> fields,
+                         std::span<const RecordInput> records, SchemaLayout layout, MetadataWidths widths) {
+    const bool hybrid = layout == SchemaLayout::hybrid_capacity;
+    const bool presence = layout == SchemaLayout::presence_without_defaults || layout == SchemaLayout::presence || hybrid;
+    const bool capacity = layout == SchemaLayout::capacity || hybrid;
+    const bool offset_tail = layout == SchemaLayout::offset_tail;
+    const bool variable = std::ranges::any_of(fields, [](const auto& field) { return field.fixed_width == 0; });
+    std::size_t bitmap_size = 0;
+    if (checked_ceil_div<std::size_t>(fields.size(), 8, bitmap_size) != BinaryError::none) {
+        output.fail(DocumentErrorCode::resource_limit);
+    }
+    OperationContext::AllocationLease bitmap_lease;
+    if (presence && output.context()) {
+        if (bitmap_size > std::numeric_limits<std::size_t>::max() / 2) {
+            output.fail(DocumentErrorCode::resource_limit);
+        }
+        auto [status, acquired] = OperationContext::AllocationLease::acquire(output.context(), 2 * bitmap_size);
+        detail::require_status(status, output.position());
+        bitmap_lease = std::move(acquired);
+    }
+    for (const auto record : records) {
+        output.work(1);
+        if (record.size() != fields.size()) {
+            output.fail(DocumentErrorCode::invalid_structure);
+        }
+        const auto length_offset = output.position();
+        const bool envelope = variable || presence || capacity;
+        if (envelope) {
+            output.number(widths.length, 0);
+        }
+        const auto record_start = output.position();
+        std::vector<std::byte> present(presence ? bitmap_size : 0);
+        std::vector<std::byte> valid(presence ? bitmap_size : 0);
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            output.checkpoint();
+            const auto& field = fields[i];
+            const auto& value = record[i];
+            if (!value) {
+                if (!presence || !field.optional) {
+                    output.fail(DocumentErrorCode::invalid_structure);
+                }
+                continue;
+            }
+            const bool null = value->type == ValueType::null && field.type != ValueType::null;
+            if (null) {
+                if (!presence || !field.nullable || !value->bytes.empty()) {
+                    output.fail(DocumentErrorCode::invalid_structure);
+                }
+            } else if (value->type != field.type ||
+                       (!capacity && field.fixed_width != 0 && value->bytes.size() != field.fixed_width)) {
+                output.fail(DocumentErrorCode::invalid_structure);
+            }
+            if (presence) {
+                const auto bit = static_cast<std::byte>(1u << (i % 8));
+                present[i / 8] |= bit;
+                if (!null) {
+                    valid[i / 8] |= bit;
+                }
+            }
+        }
+        output.append(present);
+        output.append(valid);
+        if (capacity) {
+            const auto payload = [&](std::size_t i) -> std::span<const std::byte> {
+                if (hybrid && (valid[i / 8] & static_cast<std::byte>(1u << (i % 8))) == std::byte{0}) {
+                    return {};
+                }
+                return record[i].value().bytes;
+            };
+            std::size_t tail = 0;
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                output.checkpoint();
+                const auto bytes = payload(i);
+                const auto available = fields[i].fixed_width;
+                const bool overflow = bytes.size() > available;
+                if (overflow && !fields[i].allow_overflow) {
+                    output.fail(DocumentErrorCode::invalid_width);
+                }
+                output.number(1, overflow);
+                output.number(widths.length, bytes.size());
+                output.number(widths.offset, overflow ? tail : 0);
+                if (overflow) {
+                    if (bytes.size() > std::numeric_limits<std::size_t>::max() - tail) {
+                        output.fail(DocumentErrorCode::resource_limit);
+                    }
+                    tail += bytes.size();
+                    output.zeroes(available);
+                } else {
+                    output.append(bytes);
+                    output.zeroes(available - bytes.size());
+                }
+            }
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                output.checkpoint();
+                const auto bytes = payload(i);
+                if (bytes.size() > fields[i].fixed_width) {
+                    output.append(bytes);
+                }
+            }
+        } else if (offset_tail) {
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                output.checkpoint();
+                if (fields[i].fixed_width != 0) {
+                    output.append(record[i].value().bytes);
+                }
+            }
+            std::size_t extent = 0;
+            output.number(widths.offset, extent);
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                output.checkpoint();
+                if (fields[i].fixed_width == 0) {
+                    const auto size = record[i].value().bytes.size();
+                    if (size > output.remaining() || extent > output.remaining() - size) {
+                        output.fail(DocumentErrorCode::resource_limit);
+                    }
+                    extent += size;
+                    output.number(widths.offset, extent);
+                }
+            }
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                output.checkpoint();
+                if (fields[i].fixed_width == 0) {
+                    output.append(record[i].value().bytes);
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                output.checkpoint();
+                if (!record[i] || (presence && (valid[i / 8] & static_cast<std::byte>(1u << (i % 8))) ==
+                                                  std::byte{0})) {
+                    continue;
+                }
+                const auto bytes = record[i].value().bytes;
+                if (fields[i].fixed_width == 0) {
+                    output.number(widths.length, bytes.size());
+                }
+                output.append(bytes);
+            }
+        }
+        if (envelope) {
+            output.patch_number(length_offset, widths.length, output.position() - record_start);
+        }
+    }
+    bitmap_lease.release();
+}
+
+}  // namespace
+
 DocumentResult<std::vector<std::byte>> encode_record_sequence(
     Profile profile, SchemaInfo schema, std::span<const SchemaFieldInput> fields, std::span<const RecordInput> records,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_output_bytes,
@@ -659,143 +809,7 @@ DocumentResult<std::vector<std::byte>> encode_record_sequence(
             }
         }
 
-        std::size_t bitmap_size = 0;
-        if (checked_ceil_div<std::size_t>(fields.size(), 8, bitmap_size) != BinaryError::none) {
-            output.fail(DocumentErrorCode::resource_limit);
-        }
-        OperationContext::AllocationLease bitmap_lease;
-        if (presence && output.context()) {
-            if (bitmap_size > std::numeric_limits<std::size_t>::max() / 2) {
-                output.fail(DocumentErrorCode::resource_limit);
-            }
-            auto [status, acquired] = OperationContext::AllocationLease::acquire(output.context(), 2 * bitmap_size);
-            detail::require_status(status, output.position());
-            bitmap_lease = std::move(acquired);
-        }
-        for (const auto record : records) {
-            output.work(1);
-            if (record.size() != fields.size()) {
-                output.fail(DocumentErrorCode::invalid_structure);
-            }
-            const auto length_offset = output.position();
-            const bool envelope = variable || presence || capacity;
-            if (envelope) {
-                output.number(widths.length, 0);
-            }
-            const auto record_start = output.position();
-            std::vector<std::byte> present(presence ? bitmap_size : 0);
-            std::vector<std::byte> valid(presence ? bitmap_size : 0);
-            for (std::size_t i = 0; i < fields.size(); ++i) {
-                output.checkpoint();
-                const auto& field = fields[i];
-                const auto& value = record[i];
-                if (!value) {
-                    if (!presence || !field.optional) {
-                        output.fail(DocumentErrorCode::invalid_structure);
-                    }
-                    continue;
-                }
-                const bool null = value->type == ValueType::null && field.type != ValueType::null;
-                if (null) {
-                    if (!presence || !field.nullable || !value->bytes.empty()) {
-                        output.fail(DocumentErrorCode::invalid_structure);
-                    }
-                } else if (value->type != field.type ||
-                           (!capacity && field.fixed_width != 0 && value->bytes.size() != field.fixed_width)) {
-                    output.fail(DocumentErrorCode::invalid_structure);
-                }
-                if (presence) {
-                    const auto bit = static_cast<std::byte>(1u << (i % 8));
-                    present[i / 8] |= bit;
-                    if (!null) {
-                        valid[i / 8] |= bit;
-                    }
-                }
-            }
-            output.append(present);
-            output.append(valid);
-            if (capacity) {
-                const auto payload = [&](std::size_t i) -> std::span<const std::byte> {
-                    if (hybrid && (valid[i / 8] & static_cast<std::byte>(1u << (i % 8))) == std::byte{0}) {
-                        return {};
-                    }
-                    return record[i].value().bytes;
-                };
-                std::size_t tail = 0;
-                for (std::size_t i = 0; i < fields.size(); ++i) {
-                    output.checkpoint();
-                    const auto bytes = payload(i);
-                    const auto available = fields[i].fixed_width;
-                    const bool overflow = bytes.size() > available;
-                    if (overflow && !fields[i].allow_overflow) {
-                        output.fail(DocumentErrorCode::invalid_width);
-                    }
-                    output.number(1, overflow);
-                    output.number(widths.length, bytes.size());
-                    output.number(widths.offset, overflow ? tail : 0);
-                    if (overflow) {
-                        if (bytes.size() > std::numeric_limits<std::size_t>::max() - tail) {
-                            output.fail(DocumentErrorCode::resource_limit);
-                        }
-                        tail += bytes.size();
-                        output.zeroes(available);
-                    } else {
-                        output.append(bytes);
-                        output.zeroes(available - bytes.size());
-                    }
-                }
-                for (std::size_t i = 0; i < fields.size(); ++i) {
-                    output.checkpoint();
-                    const auto bytes = payload(i);
-                    if (bytes.size() > fields[i].fixed_width) {
-                        output.append(bytes);
-                    }
-                }
-            } else if (offset_tail) {
-                for (std::size_t i = 0; i < fields.size(); ++i) {
-                    output.checkpoint();
-                    if (fields[i].fixed_width != 0) {
-                        output.append(record[i].value().bytes);
-                    }
-                }
-                std::size_t extent = 0;
-                output.number(widths.offset, extent);
-                for (std::size_t i = 0; i < fields.size(); ++i) {
-                    output.checkpoint();
-                    if (fields[i].fixed_width == 0) {
-                        const auto size = record[i].value().bytes.size();
-                        if (size > output.remaining() || extent > output.remaining() - size) {
-                            output.fail(DocumentErrorCode::resource_limit);
-                        }
-                        extent += size;
-                        output.number(widths.offset, extent);
-                    }
-                }
-                for (std::size_t i = 0; i < fields.size(); ++i) {
-                    output.checkpoint();
-                    if (fields[i].fixed_width == 0) {
-                        output.append(record[i].value().bytes);
-                    }
-                }
-            } else {
-                for (std::size_t i = 0; i < fields.size(); ++i) {
-                    output.checkpoint();
-                    if (!record[i] || (presence && (valid[i / 8] & static_cast<std::byte>(1u << (i % 8))) ==
-                                                      std::byte{0})) {
-                        continue;
-                    }
-                    const auto bytes = record[i].value().bytes;
-                    if (fields[i].fixed_width == 0) {
-                        output.number(widths.length, bytes.size());
-                    }
-                    output.append(bytes);
-                }
-            }
-            if (envelope) {
-                output.patch_number(length_offset, widths.length, output.position() - record_start);
-            }
-        }
-        bitmap_lease.release();
+        write_record_frames(output, fields, records, layout, widths);
         return output.finish();
     });
 }
