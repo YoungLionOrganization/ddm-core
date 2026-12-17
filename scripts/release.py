@@ -71,6 +71,15 @@ def load_manifest(sha=None):
     return metadata
 
 
+def load_pins(sha):
+    pins = parse_object(read_file("scripts/conformance.json", sha), "conformance pins")
+    for key in ("spec_commit", "conformance_commit"):
+        value = pins.get(key)
+        if not nonempty(value) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value):
+            raise SystemExit(f"invalid pinned revision in {key}")
+    return pins
+
+
 def verify_report(metadata, sha):
     path = metadata["conformance_report"]
     if path is None:
@@ -85,6 +94,10 @@ def verify_report(metadata, sha):
         value = report.get(key)
         if not nonempty(value) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value):
             raise SystemExit(f"invalid full revision in {key}")
+    pins = load_pins(sha)
+    for key in ("spec_commit", "conformance_commit"):
+        if report[key] != pins[key]:
+            raise SystemExit(f"reviewed {key} differs from the CI revision")
     if report.get("review") != "approved":
         raise SystemExit("conformance review must be approved")
     for key in ("reviewer", "compiler", "architecture"):
@@ -126,12 +139,18 @@ def stage(metadata, sha, output, *, candidate=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "gate", "stage", "candidate", "readiness"))
+    parser.add_argument("action", choices=("pins", "check", "gate", "stage", "candidate", "readiness"))
     parser.add_argument("--output", type=Path, default=Path("dist/release"))
     args = parser.parse_args()
     sha = None
     if args.action != "check":
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if args.action in ("check", "pins"):
+        pins = load_pins(sha)
+        if args.action == "pins":
+            for key in ("spec_commit", "conformance_commit"):
+                print(f"{key}={pins[key]}")
+            return
     metadata = load_manifest(sha)
     if sha is not None:
         if args.action == "readiness":

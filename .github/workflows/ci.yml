@@ -105,10 +105,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Read tested revisions
+        id: pins
+        run: python3 scripts/release.py pins >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: YoungLionOrganization/ddm-conformance
-          ref: 0fa3af6bec39679c877b2e7bb81c80295b43e29679449a65d0b91c58ec765751
+          ref: ${{ steps.pins.outputs.conformance_commit }}
           path: independent-conformance
           persist-credentials: false
       - name: Install independent test providers
@@ -119,8 +122,16 @@ jobs:
       - name: Run independent golden vectors
         env:
           PROVIDERS: ${{ matrix.providers }}
+          SPEC_COMMIT: ${{ steps.pins.outputs.spec_commit }}
+          CORPUS_COMMIT: ${{ steps.pins.outputs.conformance_commit }}
         run: |
-          test "$(git -C independent-conformance rev-parse HEAD)" = 0fa3af6bec39679c877b2e7bb81c80295b43e29679449a65d0b91c58ec765751
+          test "$(git -C independent-conformance rev-parse HEAD)" = "$CORPUS_COMMIT"
+          python3 - <<'PYTHON'
+          import json, os
+          with open("independent-conformance/fixtures/cases.json", encoding="utf-8") as source:
+              if json.load(source)["spec_revision"] != os.environ["SPEC_COMMIT"]:
+                  raise SystemExit("fixture specification differs from the tested revision")
+          PYTHON
           flags=()
           providers=()
           if [ "$PROVIDERS" = enabled ]; then

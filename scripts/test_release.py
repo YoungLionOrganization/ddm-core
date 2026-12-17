@@ -20,7 +20,7 @@ class ReleaseGate(unittest.TestCase):
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
 
     def commit(self):
-        self.git("add", "source", "release")
+        self.git("add", "source", "release", "scripts")
         self.git("commit", "-qm", "synthetic fixture")
         return self.git("rev-parse", "HEAD")
 
@@ -33,6 +33,9 @@ class ReleaseGate(unittest.TestCase):
         self.git("config", "user.email", "test@example.invalid")
         self.git("config", "core.autocrlf", "false")
         (self.root / "source").write_bytes(b"tested")
+        self.pins = self.root / "scripts/conformance.json"
+        self.pins.parent.mkdir()
+        self.pins.write_text(json.dumps({"spec_commit": "a" * 40, "conformance_commit": "b" * 64}))
         self.manifest = self.root / "release/release.json"
         self.notes = self.root / "release/notes/v1.2.3.md"
         self.notes.parent.mkdir(parents=True)
@@ -81,6 +84,27 @@ class ReleaseGate(unittest.TestCase):
         self.cli("stage")
         (self.root / "source").write_bytes(b"changed")
         self.commit()
+        self.cli("gate", reject=True)
+
+    def test_mismatched_revisions(self):
+        for key in ("spec_commit", "conformance_commit"):
+            with self.subTest(key=key):
+                original = self.report[key]
+                self.report[key] = "c" * len(original)
+                self.record()
+                for action in ("readiness", "gate", "stage"):
+                    self.cli(action, reject=True)
+                self.assertFalse((self.root / "dist").exists())
+                self.report[key] = original
+
+    def test_pin_source(self):
+        self.record()
+        self.pins.write_text(json.dumps({"spec_commit": "a" * 40, "conformance_commit": "main"}))
+        self.cli("check", reject=True)
+        self.assertEqual(self.cli("pins"), "spec_commit=" + "a" * 40 + "\nconformance_commit=" + "b" * 64)
+        self.cli("gate")
+        self.commit()
+        self.cli("pins", reject=True)
         self.cli("gate", reject=True)
 
     def test_missing_review_details(self):

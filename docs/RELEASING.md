@@ -10,6 +10,15 @@ DDM Core follows the YoungLionOrganization manifest, verification and draft publ
 
 Set `conformance_report` to JSON `null` for candidate mode. After the same CI checks pass, the workflow packages commit-stamped ZIP and TAR.GZ files and checksums in a downloadable Actions artifact. Candidate runs create Actions artifacts only. A dispatch with `publish=true` requires a passing release gate before CI starts. An invalid or stale report fails the workflow. Use `python3 scripts/release.py readiness` to check which path applies and `python3 scripts/release.py candidate --output dist/candidate` to reproduce candidate packaging locally. The workflow uses the repository's GitHub token for the draft and requires permission to create releases.
 
+## Tested revisions
+
+Update [the CI pins](../scripts/conformance.json) before testing a new
+corpus. Use its full commit and the exact `spec_revision` in its
+`fixtures/cases.json`. CI reads both from the committed tree with
+`python3 scripts/release.py pins` and checks the checkout and manifest.
+The reviewed report must match both pins. Updating either pin changes
+the tested tree outside `release/` and requires a new test run.
+
 ## Reviewed report
 
 Use a UTF-8 JSON object with unique keys. Existing summaries that contain only
