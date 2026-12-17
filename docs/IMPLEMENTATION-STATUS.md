@@ -27,6 +27,17 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/7af0324d13546417cd1f9dce33b9e61286b3ecb75cbaa721a3eb154e920e5d37) · [Release gate](RELEASING.md)
 
+### Schema writer boundaries (7.1.6)
+
+The candidate [writer worksheet](https://github.com/YoungLionOrganization/ddm-conformance/blob/0fa3af6bec39679c877b2e7bb81c80295b43e29679449a65d0b91c58ec765751/fixtures/schema-writer.md)
+covers mode 5 fixed and inline records and modes 6, 7, 8, 9 and 12.
+For one- and eight-byte metadata it checks exact zero- and single-row
+writer output, duplicate IDs on read and write, and no output on rejection.
+With Core `1e8ed9399a2a698df8e4ed037469552d36b7ed4b07739e95cb80306611199c5f`
+both local provider configurations passed 218 cases each. The combined
+coverage audit counted 419 distinct assertions. Independent fixture
+approval is still pending.
+
 ### Schema record edits
 
 At `6c224b9c983a4331139762995a8689f46c82ca8f29f33c746a47c0776b2f7ad1`,
