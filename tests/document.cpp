@@ -2470,6 +2470,40 @@ void test_standard_nested_and_list_mutations() {
               DocumentErrorCode::unsupported_feature,
           "reject nested widening when document contains opaque payload");
 
+    {
+        using Layout = ddm::SequenceLayout;
+        using Type = ddm::ValueType;
+        using Profile = ddm::Profile;
+        auto empty = std::get<std::vector<B>>(ddm::encode_sequence(
+            Profile::standard, Layout::variable, Type::string, {}, {1, 2, 1, 1, 1}));
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(empty));
+        const auto packed = std::get<std::vector<B>>(ddm::repack_sequence(reader, Profile::packed, Layout::fixed));
+        const auto packed_reader = std::get<DocumentReader>(DocumentReader::open_memory(packed));
+        check(packed_reader.list_element_type() == Type::string &&
+                  std::get<std::vector<B>>(ddm::repack_sequence(packed_reader, Profile::standard,
+                                                                Layout::variable)) == empty,
+              "typed empty sequence retains wide descriptor across packed conversion");
+
+        const std::array nulls{ddm::RecordValueInput{Type::null, {}}, ddm::RecordValueInput{Type::null, {}}};
+        const auto offsets = std::get<std::vector<B>>(ddm::encode_sequence(
+            Profile::standard, Layout::offsets, Type::string, nulls, {1, 1, 1, 1, 1}));
+        const auto nullable = std::get<DocumentReader>(DocumentReader::open_memory(offsets));
+        check(nullable.list_element_type() == Type::string &&
+                  std::get<std::vector<B>>(ddm::repack_sequence(nullable, Profile::standard, Layout::offsets)) == offsets,
+              "all-NULL offset repack preserves validity bits and declared type");
+        check(std::get<DocumentError>(ddm::repack_sequence(nullable, Profile::packed, Layout::variable)).code ==
+                  DocumentErrorCode::invalid_structure,
+              "all-NULL typed sequence requires a nullable homogeneous layout");
+
+        auto unknown = empty;
+        unknown.back() = B{0x7f};
+        const auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(unknown));
+        check(!invalid.list_element_type() &&
+                  std::get<DocumentError>(ddm::repack_sequence(invalid, Profile::standard, Layout::variable)).code ==
+                      DocumentErrorCode::unsupported_feature,
+              "unknown empty list descriptors cannot be silently replaced with NULL");
+    }
+
     // 5. mutate_standard_list across variable, fixed, adaptive, offsets, heterogeneous, and 1.0 + registry:
     const std::vector<ddm::RecordValueInput> var_items{
         {ddm::ValueType::string, std::as_bytes(std::span{"one", 3})},

@@ -1183,15 +1183,14 @@ DocumentResult<std::vector<std::byte>> repack_sequence(
         const auto& stored = std::get<std::vector<FieldValue>>(decoded);
         detail::context_checkpoint(context);
 
-        auto type = stored.empty() ? ValueType::null : stored.front().type;
-        if (layout == SequenceLayout::offsets) {
-            const auto value = std::ranges::find_if(stored, [](const FieldValue& item) {
-                return item.type != ValueType::null;
-            });
-            if (value != stored.end()) {
-                type = value->type;
-            }
-        }
+        // A validity bitmap can hide every payload. Do not convert a typed
+        // nullable sequence into an untyped list of NULL values.
+        const auto first_present = std::ranges::find_if(stored, [](const FieldValue& item) {
+            return item.type != ValueType::null;
+        });
+        const auto type = first_present == stored.end()
+            ? source.list_element_type().value_or(ValueType::null)
+            : first_present->type;
         OperationContext::AllocationLease values_lease;
         if (context) {
             detail::require_status(context->charge_work(std::max<std::size_t>(1, stored.size())));
@@ -1254,21 +1253,7 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
             default: return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
         }
 
-        ValueType declared_type = ValueType::null;
-        if (target_layout != SequenceLayout::heterogeneous) {
-            BinaryReader hdr_cursor(source.subspan(static_cast<std::size_t>(info.header_bytes + 1)));
-            std::uint64_t ignored_count = 0;
-            std::uint64_t raw_elem_type = 0;
-            if (hdr_cursor.read_uint_le(info.length_width, ignored_count) != BinaryError::none ||
-                hdr_cursor.read_uint_le(info.type_width, raw_elem_type) != BinaryError::none) {
-                return DocumentError{Code::truncated_input, info.header_bytes, std::nullopt};
-            }
-            if (raw_elem_type > std::numeric_limits<std::uint16_t>::max()) {
-                return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
-            }
-            declared_type = static_cast<ValueType>(raw_elem_type);
-        }
-
+        const auto declared_type = reader.list_element_type().value_or(ValueType::null);
         const auto loaded = reader.list_values(max_output_bytes);
         if (const auto* err = std::get_if<DocumentError>(&loaded)) {
             return *err;

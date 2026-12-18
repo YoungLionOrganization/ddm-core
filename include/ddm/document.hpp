@@ -256,6 +256,9 @@ public:
     // Returning false stops before the next frame, leaving its bytes unchecked.
     using ListVisitor = std::function<bool(std::uint64_t, const FieldValue&)>;
     [[nodiscard]] std::optional<DocumentError> visit_list(const ListVisitor& visitor) const;
+    // Supported common type declared by a standalone homogeneous sequence,
+    // including empty and all-NULL lists. No inference from individual values.
+    [[nodiscard]] std::optional<ValueType> list_element_type() const noexcept;
     // Decodes the whole standalone scalar/composite list under one memory budget.
     [[nodiscard]] DocumentResult<std::vector<FieldValue>>
     list_values(std::size_t max_materialized_bytes = 64 * 1024 * 1024) const;

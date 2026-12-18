@@ -238,6 +238,9 @@ ddm::DocumentResult<ddm::EncodedPackedUInt> optimize_uint_file(const char* path)
     }
     std::vector<std::uint64_t> integers;
     const auto& items = std::get<std::vector<ddm::FieldValue>>(values);
+    if (items.empty() && reader.list_element_type() != ddm::ValueType::unsigned_integer) {
+        return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+    }
     integers.reserve(items.size());
     for (std::size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];

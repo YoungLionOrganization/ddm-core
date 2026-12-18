@@ -259,6 +259,16 @@ def main():
         assert run("element", target, 2).stdout == "UINT 1 bytes 07\n"
 
 
+        header = bytes.fromhex("44 44 4D 00 01 01 01 00 01 01 01 01 01 01 11 00 00")
+        for suffix in ("01 00 05", "00 00"):
+            path.write_bytes(header + bytes.fromhex(suffix))
+            failed = run("optimize", path, target)
+            assert failed.returncode == 1 and "unsupported_feature" in failed.stderr, failed
+            assert run("element", target, 2).stdout == "UINT 1 bytes 07\n"
+        path.write_bytes(header + bytes.fromhex("01 00 03"))
+        assert run("optimize", path, "--dry-run").returncode == 0
+        path.write_bytes(variable)
+
         snapshot = path.with_name("snapshot.ddm")
         result = run("snapshot", path, snapshot)
         assert result.returncode == 0, result

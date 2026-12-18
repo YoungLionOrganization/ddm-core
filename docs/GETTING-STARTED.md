@@ -301,6 +301,12 @@ ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
 
+`list_element_type()` reports the shared type of a homogeneous sequence
+even if it has no values. Repacking into another homogeneous layout
+retains the type for empty sequences. All-NULL typed offset lists require
+a nullable destination to preserve their type and validity bits. For an
+empty input, `optimize` requires an explicit UINT descriptor.
+
 Snapshot and delta commands require a fresh output path. Delta creation
 and application require OpenSSL for SHA-256. The delta writer uses
 multiple ranges for distant equal-size changes and a prefix/suffix

@@ -4669,6 +4669,15 @@ std::optional<DocumentError> DocumentReader::visit_list(const ListVisitor& visit
     return error;
 }
 
+std::optional<ValueType> DocumentReader::list_element_type() const noexcept {
+    if (state_->root != RootKind::list ||
+        (state_->profile != Profile::standard && state_->profile != Profile::packed) ||
+        state_->mode == 0 || state_->record_mode() || state_->descriptor_error) {
+        return std::nullopt;
+    }
+    return static_cast<ValueType>(state_->common_type);
+}
+
 DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t max_materialized_bytes) const {
     auto result = detail::translate_document_result([&]() -> DocumentResult<std::vector<FieldValue>> {
         state_->checkpoint(0);
@@ -4676,6 +4685,9 @@ DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t 
             (state_->profile != Profile::standard && state_->profile != Profile::packed) ||
             state_->record_mode()) {
             fail(Code::unsupported_feature, 13);
+        }
+        if (state_->descriptor_error) {
+            return *state_->descriptor_error;
         }
         return state_->collect_list(max_materialized_bytes);
     });
