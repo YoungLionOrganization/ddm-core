@@ -18,7 +18,8 @@ using Code = DocumentErrorCode;
 
 DocumentResult<Bytes> read_bytes(
     const std::filesystem::path& path, std::size_t max_file_bytes,
-    const std::shared_ptr<OperationContext>& context) {
+    const ReadLimits& limits) {
+    const auto& context = limits.context;
     detail::context_checkpoint(context);
     std::error_code status_error;
     if (!std::filesystem::is_regular_file(path, status_error)) {
@@ -31,7 +32,7 @@ DocumentResult<Bytes> read_bytes(
     }
     const auto size = static_cast<std::uintmax_t>(end);
     Bytes bytes;
-    if (size > max_file_bytes || size > bytes.max_size() ||
+    if (size > max_file_bytes || size > limits.max_file_bytes || size > bytes.max_size() ||
         size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
         return DocumentError{Code::resource_limit, 0, std::nullopt};
     }
@@ -57,7 +58,7 @@ DocumentResult<Bytes> read_bytes(
 
 DocumentResult<Bytes> read_validated_bytes(const std::filesystem::path& path,
                                            std::size_t max_file_bytes, const ReadLimits& limits) {
-    auto bytes = read_bytes(path, max_file_bytes, limits.context);
+    auto bytes = read_bytes(path, max_file_bytes, limits);
     if (const auto* error = std::get_if<DocumentError>(&bytes)) {
         return *error;
     }
@@ -156,7 +157,7 @@ std::optional<DocumentError> copy_snapshot_file(const std::filesystem::path& sou
                                                 const std::filesystem::path& target,
                                                 std::size_t max_file_bytes, ReadLimits limits) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
-        const auto input = read_bytes(source, max_file_bytes, limits.context);
+        const auto input = read_bytes(source, max_file_bytes, limits);
         if (const auto* error = std::get_if<DocumentError>(&input)) {
             return *error;
         }
@@ -169,7 +170,7 @@ std::optional<DocumentError> reencode_standard_file(
     std::size_t max_file_bytes, ReadLimits limits) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         const auto bound = static_cast<std::size_t>(std::min<std::uint64_t>(max_file_bytes, limits.max_file_bytes));
-        const auto input = read_bytes(source, bound, limits.context);
+        const auto input = read_bytes(source, bound, limits);
         if (const auto* error = std::get_if<DocumentError>(&input)) {
             return *error;
         }
@@ -229,13 +230,13 @@ std::optional<DocumentError> compact_delta_chain(
         if (deltas.size() > max_chain_length) {
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         }
-        auto current = read_bytes(base, max_file_bytes, limits.context);
+        auto current = read_bytes(base, max_file_bytes, limits);
         if (const auto* error = std::get_if<DocumentError>(&current)) {
             return *error;
         }
         for (const auto& path : deltas) {
             detail::context_checkpoint(limits.context);
-            const auto patch = read_bytes(path, max_file_bytes, limits.context);
+            const auto patch = read_bytes(path, max_file_bytes, limits);
             if (const auto* error = std::get_if<DocumentError>(&patch)) {
                 return *error;
             }

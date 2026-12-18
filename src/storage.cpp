@@ -968,7 +968,7 @@ std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& 
                 return io_error();
             }
             const auto size = static_cast<std::uint64_t>(end);
-            if (size > max_file_bytes || size > bytes.max_size() ||
+            if (size > max_file_bytes || size > limits.max_file_bytes || size > bytes.max_size() ||
                 size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
                 return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
             }

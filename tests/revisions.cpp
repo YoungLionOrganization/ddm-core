@@ -380,6 +380,31 @@ void exercise_operation_context(const std::filesystem::path& directory) {
     write_bytes(base, base_bytes);
     write_bytes(revised, revised_bytes);
 
+    // A stricter reader limit must reject the extent before the full-file
+    // read, even when the operation itself accepts a larger file.
+    ReadLimits short_read;
+    short_read.context = OperationContext::create();
+    short_read.max_file_bytes = base_bytes.size() - 1;
+    const auto oversized = directory / "ctx-oversized.ddm";
+    check_error(copy_snapshot_file(base, oversized, 4096, short_read), Code::resource_limit,
+                "preflight snapshot source size");
+    check_error(upgrade_document_file(base, oversized, 4096, short_read), Code::resource_limit,
+                "preflight version conversion source size");
+    check_error(create_delta_file(base, revised, oversized, 4096, short_read), Code::resource_limit,
+                "preflight buffered delta source size");
+    const std::array chain{delta};
+    check_error(compact_delta_chain(base, chain, oversized, 1, 4096, short_read), Code::resource_limit,
+                "preflight compaction base size");
+    check(short_read.context->usage().input_bytes == 0 && !std::filesystem::exists(oversized),
+          "reject oversized sources before charging input or creating output");
+
+    short_read.max_file_bytes = base_bytes.size();
+    const std::array large_patch{revised};
+    check_error(compact_delta_chain(base, large_patch, oversized, 1, 4096, short_read), Code::resource_limit,
+                "preflight each patch independently of the base");
+    check(short_read.context->usage().input_bytes == base_bytes.size() && !std::filesystem::exists(oversized),
+          "read the exact-limit base only");
+
     auto ctx = OperationContext::create();
     check(!publish_document(published, base_bytes, {.context = ctx}),
           "publish snapshot under OperationContext");
