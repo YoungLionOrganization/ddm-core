@@ -387,6 +387,47 @@ void test_packed_uint_writer() {
     verify(repeated, ddm::PackedUIntLayout::run_length);
     verify(wide, ddm::PackedUIntLayout::fixed);
     verify({}, ddm::PackedUIntLayout::fixed);
+    using Layout = ddm::PackedUIntLayout;
+    constexpr std::array<std::uint64_t, 5> outlier{1, 2, 3, 4, 0xffffffffffffffffULL};
+    verify(outlier, Layout::variable);
+    const std::array extra{ddm::FeatureEnvelope{610, false, {B{0xab}, B{0xcd}}}};
+    const auto compare_sizes = [&](std::span<const std::uint64_t> input) {
+        const auto automatic = std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint(input, 65536, extra));
+        const auto& plan = automatic.plan;
+        for (const auto& [layout, expected] : {
+                std::pair{Layout::fixed, plan.fixed_bytes},
+                std::pair{Layout::run_length, plan.run_length_bytes},
+                std::pair{Layout::variable, plan.variable_bytes},
+                std::pair{Layout::bit_packed, plan.bit_packed_bytes}}) {
+            const auto forced = std::get<ddm::EncodedPackedUInt>(
+                ddm::encode_packed_uint(input, expected, extra, {}, layout));
+            check(forced.plan.layout == layout && forced.bytes.size() == expected,
+                  "requested layout and estimated extent match");
+            const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(forced.bytes));
+            check(!reader.validate_all() && reader.features().size() == 1 &&
+                  reader.info().entry_count == input.size(), "forced layout with envelope");
+            check(forced.bytes[reader.info().header_bytes] == static_cast<B>(layout), "requested mode byte");
+            const auto values = std::get<std::vector<ddm::FieldValue>>(reader.list_values());
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                ddm::BinaryReader bytes(values[i].bytes);
+                std::uint64_t value = 0;
+                check(bytes.read_uint_le(values[i].bytes.size(), value) == ddm::BinaryError::none &&
+                      value == input[i], "forced encoding preserves UINT");
+            }
+            const auto too_small = ddm::encode_packed_uint(input, expected - 1, extra, {}, layout);
+            check(std::get<DocumentError>(too_small).code == DocumentErrorCode::resource_limit,
+                  "output cap cannot change requested layout");
+        }
+    };
+    compare_sizes({});
+    compare_sizes(varied);
+    compare_sizes(wide);
+    compare_sizes(outlier);
+    compare_sizes(std::span{repeated}.first(255));
+    compare_sizes(repeated);
+    check(std::get<DocumentError>(ddm::encode_packed_uint(
+              varied, 65536, {}, {}, static_cast<Layout>(4))).code == DocumentErrorCode::unsupported_feature,
+          "offset mode is not a PackedDDM UINT layout");
     check(std::get<DocumentError>(ddm::encode_packed_uint(varied, 8)).code ==
           DocumentErrorCode::resource_limit, "optimizer respects output limit");
 }

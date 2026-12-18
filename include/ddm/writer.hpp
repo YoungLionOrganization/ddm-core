@@ -222,13 +222,14 @@ struct NestedMutation {
     std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits limits = {});
 
-enum class PackedUIntLayout { fixed = 2, run_length = 7, bit_packed = 8 };
+enum class PackedUIntLayout { variable = 1, fixed = 2, run_length = 7, bit_packed = 8 };
 
 struct PackedUIntPlan {
     PackedUIntLayout layout;
     std::size_t fixed_bytes;
     std::size_t run_length_bytes;
     std::size_t bit_packed_bytes;
+    std::size_t variable_bytes;
 };
 
 struct EncodedPackedUInt {
@@ -237,11 +238,13 @@ struct EncodedPackedUInt {
 };
 
 // Choose the smallest complete encoding for machine-width UINT values.
-// Ties prefer fixed, then bit-packed, then run-length storage.
+// Ties prefer fixed, then bit-packed, run-length and variable storage.
+// An explicit layout is mandatory when supplied, even if another is smaller.
 [[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024,
     std::span<const FeatureEnvelope> features = {},
-    std::shared_ptr<OperationContext> context = {});
+    std::shared_ptr<OperationContext> context = {},
+    std::optional<PackedUIntLayout> requested = std::nullopt);
 
 struct ContainerSection {
     std::uint64_t id;

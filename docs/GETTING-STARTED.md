@@ -204,9 +204,13 @@ the target. Serialize writes and control the target directory.
   `migrate_schema_records()` to re-encode compatible revisions under the same
   schema ID. Hybrid mode 12 stores variable fields inline up to their declared
   capacity and puts larger values in an overflow tail.
-- `encode_packed_uint()` compares complete fixed, RLE and bit-packed
-  sizes and writes the smallest candidate. It accepts machine-width UINT
-  values and returns all three sizes with its decision.
+- `encode_packed_uint()` measures complete fixed, bit-packed, RLE and
+  variable-length files for machine-width UINT, including optional
+  envelopes. It selects the smallest in that tie order and keeps fixed
+  storage for empty input by default. Pass the optional last argument
+  `PackedUIntLayout` to force one of these layouts. Unsupported requests
+  and insufficient space fail without falling back to another mode.
+  Offsets are available through Standard mode 4 only.
 - `blob_range()` checks each touched chunk and reads across boundaries.
   `publish_snapshot()` uses a fresh path without replacing a prior
   snapshot. `apply_snapshot_delta()` verifies a SHA-256 base, applies
