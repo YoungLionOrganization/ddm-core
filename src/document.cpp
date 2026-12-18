@@ -4107,6 +4107,54 @@ std::span<const SectionInfo> DocumentReader::sections() const noexcept {
     return state_->sections;
 }
 
+DocumentResult<bool> DocumentReader::stream_section_bytes(std::uint64_t id, std::ostream& output) const {
+    const auto state = state_;
+    auto result = detail::translate_document_result([&]() -> DocumentResult<bool> {
+        state->checkpoint();
+        if (state->root != RootKind::sections && state->root != RootKind::mixed) {
+            fail(Code::invalid_structure, 13);
+        }
+        const auto found = state->section_index.find(id);
+        if (found == state->section_index.end()) {
+            return false;
+        }
+        const auto& entry = state->sections[found->second];
+        if (entry.length == 0) {
+            return true;
+        }
+        const auto& limits = state->limits;
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>({
+            entry.length, 64 * 1024, limits.max_value_bytes, limits.max_reader_allocation_bytes}));
+        if (chunk == 0) {
+            fail(Code::resource_limit, entry.offset);
+        }
+        OperationContext::AllocationLease lease;
+        if (limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, chunk);
+            detail::require_status(status, entry.offset);
+            lease = std::move(acquired);
+            detail::require_status(limits.context->charge_output(entry.length), entry.offset);
+        }
+        std::vector<Byte> buffer(chunk);
+        for (std::uint64_t copied = 0; copied < entry.length;) {
+            const auto offset = entry.offset + copied;
+            state->checkpoint(offset);
+            const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(chunk, entry.length - copied));
+            auto bytes = std::span{buffer}.first(amount);
+            state->read(offset, bytes);
+            if (const auto error = detail::write_exact(output, offset, bytes)) {
+                return *error;
+            }
+            copied += amount;
+        }
+        return true;
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        state->annotate_error(*error);
+    }
+    return result;
+}
+
 DocumentResult<std::optional<ByteView>> DocumentReader::section_bytes(std::uint64_t id) const {
     auto result = detail::translate_document_result([&]() -> DocumentResult<std::optional<ByteView>> {
         state_->checkpoint(0);

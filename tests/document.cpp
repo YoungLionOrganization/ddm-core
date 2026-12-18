@@ -606,6 +606,47 @@ void test_snapshot_delta(const std::filesystem::path& path) {
     }
 }
 
+void test_section_stream(const std::filesystem::path& path) {
+    using namespace ddm;
+    std::vector<B> opaque(131075);
+    for (std::size_t i = 0; i < opaque.size(); ++i) {
+        opaque[i] = static_cast<B>(i % 251);
+    }
+    const std::array sections{ContainerSection{12, 0xff, false, opaque}};
+    const auto bytes = std::get<std::vector<B>>(encode_container(sections));
+    {
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        check(static_cast<bool>(file), "write streaming container");
+    }
+    ReadLimits limits;
+    limits.max_value_bytes = 4096;
+    limits.context = OperationContext::create({.max_output_bytes = opaque.size()});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_file(path, limits));
+    const auto baseline = limits.context->usage().live_allocated_bytes;
+    check(std::get<DocumentError>(reader.section_bytes(12)).code == DocumentErrorCode::resource_limit,
+          "whole opaque extent exceeds value cap");
+    std::ostringstream sink;
+    check(!std::get<bool>(reader.stream_section_bytes(11, sink)) && sink.str().empty(), "absent section");
+    check(std::get<bool>(reader.stream_section_bytes(12, sink)), "copy opaque file in chunks");
+    const auto stored = sink.str();
+    check(std::ranges::equal(std::as_bytes(std::span{stored}), opaque), "stored bytes include final partial chunk");
+    const auto usage = limits.context->usage();
+    check(usage.output_bytes == opaque.size() && usage.live_allocated_bytes == baseline,
+          "charge output once and release scratch");
+    std::ostringstream refused;
+    check(std::get<DocumentError>(reader.stream_section_bytes(12, refused)).code ==
+          DocumentErrorCode::resource_limit && refused.str().empty(), "output budget checked before write");
+    limits.context->cancel();
+    check(std::get<DocumentError>(reader.stream_section_bytes(12, refused)).code ==
+          DocumentErrorCode::cancelled, "cancel stored copy");
+    const auto memory = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    std::ostream broken(nullptr);
+    const auto failure = std::get<DocumentError>(memory.stream_section_bytes(12, broken));
+    check(failure.code == DocumentErrorCode::io_error && failure.offset == memory.sections()[0].offset,
+          "failed sink reports stored offset");
+}
+
 void test_profile_writers() {
     constexpr std::array first{B{0x41}, B{0x42}};
     constexpr std::array second{B{0x43}, B{0x44}};
@@ -945,6 +986,17 @@ void test_encrypted_container() {
         0x4f, 0xc4, 0xd2, 0xbb, 0xf3, 0x8c, 0x18, 0x72, 0x60,
     });
     const auto input = std::as_bytes(std::span{bytes});
+    bool key_requested = false;
+    ddm::ReadLimits raw_limits;
+    raw_limits.max_value_bytes = 3;
+    raw_limits.section_key = [&](auto) { key_requested = true; return ddm::Aes256Key{}; };
+    const auto raw = std::get<DocumentReader>(DocumentReader::open_memory(input, raw_limits));
+    std::ostringstream encrypted_sink;
+    check(std::get<bool>(raw.stream_section_bytes(7, encrypted_sink)) && !key_requested,
+          "stored section bypasses key lookup");
+    const auto ciphertext = encrypted_sink.str();
+    check(std::ranges::equal(std::as_bytes(std::span{ciphertext}), input.subspan(23)),
+          "preserve encrypted envelope verbatim");
     const auto unavailable = std::get<DocumentReader>(DocumentReader::open_memory(input)).validate_all();
     check(unavailable && unavailable->code == (ddm::aes_gcm_available()
               ? DocumentErrorCode::key_unavailable : DocumentErrorCode::provider_unavailable),
@@ -3609,6 +3661,7 @@ int main(int argc, char** argv) {
     test_lazy_composite_and_streaming_canonical();
     test_standard_nested_and_list_mutations();
     test_container_growth_and_mixed_profiles();
+    test_section_stream(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {
         std::ofstream output(path, std::ios::binary);

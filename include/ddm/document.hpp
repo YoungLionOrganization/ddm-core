@@ -234,6 +234,9 @@ public:
     // Return the stored extent without parsing or authenticating it. This includes
     // opaque optional sections and ciphertext. Use section() to open logical data.
     [[nodiscard]] DocumentResult<std::optional<ByteView>> section_bytes(std::uint64_t id) const;
+    // Copy stored bytes without decrypting or authenticating them. False means
+    // absent. An I/O failure or cancellation may leave a prefix in the sink.
+    [[nodiscard]] DocumentResult<bool> stream_section_bytes(std::uint64_t id, std::ostream& output) const;
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<DocumentReader> resolve_reference(const FieldValue& value) const;
     // Registry declarations in wire order, including declarations with no root value.

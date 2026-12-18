@@ -128,6 +128,19 @@ stored record even when it resolves to a default. Removing a field or
 attempting an unsupported conversion returns an error. Neither operation
 publishes a file.
 
+## Streaming a stored section
+
+Use `reader.stream_section_bytes(id, output)` to copy a section to an
+output stream. The result is true on success, false for an absent ID or
+a `DocumentError`. The scratch buffer is capped at 64 KiB and by the
+reader's value and allocation limits. The operation context reserves
+the full output budget before the first write. A sink failure or
+cancellation can leave a partial copy.
+
+This operation copies the stored envelope as is, including ciphertext,
+without key lookup, authentication or decompression. Treat the bytes as
+untrusted. Use `section(id)` to open the logical child.
+
 ## CLI exit codes
 
 | Code | Meaning |
