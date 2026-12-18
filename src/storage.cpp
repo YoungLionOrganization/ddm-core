@@ -491,10 +491,14 @@ std::optional<DocumentError> publish_durable_snapshot(const std::filesystem::pat
 
 namespace {
 
+template<class Edit>
 DocumentResult<detail::RevisionBuffer> reconstruct_snapshot(
     std::span<const std::byte> base, const Sha256Digest& expected_base,
-    std::span<const DeltaEdit> edits, std::size_t max_output_bytes, const ReadLimits& limits) {
+    std::span<const Edit> edits, std::size_t max_output_bytes, const ReadLimits& limits) {
     detail::context_checkpoint(limits.context);
+    if (base.size() > limits.max_file_bytes || edits.size() > limits.max_fields) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
     if (limits.context) {
         detail::require_status(limits.context->charge_work(base.size()));
     }
@@ -513,24 +517,10 @@ DocumentResult<detail::RevisionBuffer> reconstruct_snapshot(
     if (const auto error = std::get<DocumentReader>(opened).validate_all()) {
         return *error;
     }
+    // Validate the complete edit plan before reserving a single target buffer.
     std::vector<std::byte> output;
-    OperationContext::AllocationLease alloc_lease;
-    if (limits.context) {
-        auto [alloc_status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
-        detail::require_status(alloc_status);
-        alloc_lease = std::move(acquired);
-    }
-    const auto append = [&](std::span<const std::byte> bytes) {
-        if (bytes.size() > max_output_bytes - output.size() ||
-            bytes.size() > output.max_size() - output.size()) {
-            return false;
-        }
-        if (limits.context) {
-            detail::require_status(alloc_lease.add(bytes.size()), output.size());
-        }
-        output.insert(output.end(), bytes.begin(), bytes.end());
-        return true;
-    };
+    const auto bound = std::min<std::uint64_t>(std::min(max_output_bytes, output.max_size()), limits.max_file_bytes);
+    std::size_t size = 0;
     std::size_t cursor = 0;
     for (const auto& edit : edits) {
         detail::context_checkpoint(limits.context, edit.offset);
@@ -539,17 +529,36 @@ DocumentResult<detail::RevisionBuffer> reconstruct_snapshot(
             return DocumentError{DocumentErrorCode::invalid_structure, edit.offset, std::nullopt};
         }
         const auto start = static_cast<std::size_t>(edit.offset);
-        if (!append(base.subspan(cursor, start - cursor)) || !append(edit.inserted)) {
+        const auto kept = start - cursor;
+        if (kept > bound - size || edit.inserted.size() > bound - size - kept ||
+            edit.inserted.size() > limits.max_value_bytes) {
             return DocumentError{DocumentErrorCode::resource_limit, edit.offset, std::nullopt};
         }
+        size += kept + edit.inserted.size();
         cursor = start + static_cast<std::size_t>(edit.remove_bytes);
     }
-    if (!append(base.subspan(cursor))) {
+    if (base.size() - cursor > bound - size) {
         return DocumentError{DocumentErrorCode::resource_limit, cursor, std::nullopt};
     }
+    size += base.size() - cursor;
     if (limits.context) {
-        detail::require_status(limits.context->charge_output(output.size()));
+        detail::require_status(limits.context->charge_output(size));
     }
+    auto [status, alloc_lease] = OperationContext::AllocationLease::acquire(limits.context, size);
+    detail::require_status(status);
+    output.reserve(size);
+    const auto append = [&](std::span<const std::byte> bytes) {
+        output.insert(output.end(), bytes.begin(), bytes.end());
+    };
+    cursor = 0;
+    for (const auto& edit : edits) {
+        detail::context_checkpoint(limits.context, edit.offset);
+        const auto start = static_cast<std::size_t>(edit.offset);
+        append(base.subspan(cursor, start - cursor));
+        append(edit.inserted);
+        cursor = start + static_cast<std::size_t>(edit.remove_bytes);
+    }
+    append(base.subspan(cursor));
     return detail::RevisionBuffer{std::move(alloc_lease), std::move(output)};
 }
 
@@ -591,10 +600,16 @@ DocumentResult<detail::RevisionBuffer> detail::reconstruct_revision(
             return DocumentError{DocumentErrorCode::invalid_structure, 0, std::nullopt};
         }
         const auto count = delta.info().entry_count;
-        if (info->target_bytes > max_output_bytes || count > limits.max_fields) {
+        if (info->target_bytes > max_output_bytes || info->target_bytes > limits.max_file_bytes ||
+            info->base_bytes > limits.max_file_bytes || count > limits.max_fields ||
+            count > std::vector<StoredDeltaEdit>{}.max_size()) {
             return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
         }
+        auto [edit_status, edit_lease] = OperationContext::AllocationLease::acquire(
+            limits.context, count * sizeof(StoredDeltaEdit));
+        detail::require_status(edit_status);
         std::vector<StoredDeltaEdit> stored;
+        stored.reserve(static_cast<std::size_t>(count));
         for (std::uint64_t i = 0; i < count; ++i) {
             detail::context_checkpoint(limits.context);
             auto edit = delta.delta_edit(i);
@@ -607,12 +622,8 @@ DocumentResult<detail::RevisionBuffer> detail::reconstruct_revision(
             }
             stored.push_back(std::move(entry));
         }
-        std::vector<DeltaEdit> edits;
-        edits.reserve(stored.size());
-        for (const auto& edit : stored) {
-            edits.push_back(DeltaEdit{edit.offset, edit.remove_bytes, edit.inserted});
-        }
-        auto output = reconstruct_snapshot(base, info->base_digest, edits, max_output_bytes, limits);
+        auto output = reconstruct_snapshot(base, info->base_digest, std::span<const StoredDeltaEdit>{stored},
+                                           max_output_bytes, limits);
         if (const auto* error = std::get_if<DocumentError>(&output)) {
             return *error;
         }

@@ -336,6 +336,23 @@ void exercise_revisions(const std::filesystem::path& directory) {
     write_bytes(revised, longer);
     check(!create_delta_file(base, revised, delta), "generate a patch for a larger revision");
     check(read_bytes(delta).size() <= shorter.size(), "make the output bound smaller than only the target");
+    {
+        const auto patch = std::get<DocumentReader>(DocumentReader::open_file(delta));
+        ReadLimits limits;
+        limits.max_file_bytes = shorter.size();
+        limits.context = OperationContext::create();
+        const auto denied = reconstruct_delta_document(shorter, patch, longer.size(), limits);
+        check(std::get<DocumentError>(denied).code == Code::resource_limit &&
+                  limits.context->usage().allocated_bytes == 0 && limits.context->usage().output_bytes == 0,
+              "reject declared target beyond reader limit before collecting or applying edits");
+    }
+    {
+        const auto patch = std::get<DocumentReader>(DocumentReader::open_file(delta));
+        const auto context = OperationContext::create();
+        const auto exact = reconstruct_delta_document(shorter, patch, longer.size(), {.context = context});
+        check(std::get<std::vector<B>>(exact) == longer && context->usage().live_allocated_bytes == 0,
+              "return the exact-limit result without retaining temporary buffers");
+    }
     check_error(apply_delta_file(base, delta, applied, shorter.size()), Code::resource_limit,
                 "bound reconstruction before publishing");
     check(!std::filesystem::exists(applied), "leave over-limit reconstruction unpublished");
