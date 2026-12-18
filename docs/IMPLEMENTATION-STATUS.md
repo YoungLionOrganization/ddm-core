@@ -22,10 +22,27 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 242 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 251 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/e4eb014f1eeaee874a7b996afdab0ee9c948cd8a7af1eadd88f2644d35577e42) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/c9d9c69261396af24432b4940ab81c706a2c2987a556afad203abedea27fc435) · [Release gate](RELEASING.md)
+
+### Packed UINT layout choices (8.1.8.1–8.1.8.3)
+
+At Core `0358853`, `src/writer.cpp` and `tests/document.cpp` cover fixed,
+inline variable, RLE and bit-packed machine UINT choices, optional
+envelopes, count width transitions and rejection of unsupported offsets.
+Offsets use Standard mode 4. The [independent worksheet](https://github.com/YoungLionOrganization/ddm-conformance/blob/c9d9c69261396af24432b4940ab81c706a2c2987a556afad203abedea27fc435/fixtures/packed-choice.md)
+checks 29, 29, 31 and 26 byte outputs, selection and short budgets.
+Both builds passed 12/12 CTest tests and 251 cases each. The combined
+audit counted 477 distinct assertions.
+
+The [layouts benchmark](../benchmarks/README.md) at `dc12f5f` produced
+32 ranked samples across two distributions and four workloads with
+three iterations per sample on a local unoptimized GCC 14 build.
+For short runs, fixed had the lowest median random access time and RLE
+the lowest median sequential time. Memory figures cover tracked allocations
+only. Broader composition and automatic workload selection remain open.
 
 ### Schema relations (4.2.4.3)
 
