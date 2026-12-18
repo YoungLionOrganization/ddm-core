@@ -24,8 +24,17 @@ the tested tree outside `release/` and requires a new test run.
 After both provider builds, `conformance-audit` checks the two observation
 artifacts against the same Core SHA and pinned corpus. Missing reports,
 inconsistent observations and assertions skipped by both builds fail CI.
-The publication workflow calls this same CI workflow. This check covers
-execution only. Independent review is still required.
+For a reviewed report, CI also runs the following check against the
+same pinned checkout after auditing all assertions.
+
+```sh
+python3 scripts/release.py readiness --corpus independent-conformance/fixtures/cases.json
+```
+
+The publication workflow requires this CI workflow. Local `gate` checks
+the report structure and revision bindings. Supply the same `--corpus`
+argument to `gate` to check the case IDs locally. Without a report,
+`readiness` still returns `candidate` and `gate` still rejects publication.
 
 ## Reviewed report
 
@@ -42,8 +51,17 @@ the gate can accept them.
 | `build_flags` | Array of nonempty strings describing the tested options, including provider settings. Use an empty array for defaults. |
 | `results` | An object with `pass` for each required profile |
 | `compatibility_scope` | An object with a nonempty description of the reviewed versions, layouts and operations for each required profile |
+| `layout_results` | Nonempty array of reviewed results with one entry per claimed profile, wire version and layout |
 
-Both profile objects require StandardDDM, SchemaDDM, PackedDDM, ContainerDDM,
+Each entry has `profile`, `version` and `layout` strings matching the
+corpus exactly, `result` set to `pass`, and a nonempty `cases` array of
+distinct case IDs. Each ID can support only one entry. CI uses the
+case's profile override when present and the vector's approval status.
+Missing, candidate, failed and untested evidence cannot support a claim.
+Record every claimed layout and check the descriptions against the
+reviewed operations. CI cannot infer omitted claims from free text.
+
+The profile summaries and layout results must each cover StandardDDM, SchemaDDM, PackedDDM, ContainerDDM,
 ImmutableDDM, DeltaDDM, LazyDDM, MappedDDM and BlobDDM. Link the layout-level
 evidence in the release notes. Reviewers must verify the external revision
 IDs, scope and source results. The digest detects changed report bytes.

@@ -43,8 +43,14 @@ class ReleaseGate(unittest.TestCase):
         self.metadata = {"version": "1.2.3", "title": "test", "prerelease": False,
                          "notes": "release/notes/v1.2.3.md", "conformance_report": None}
         self.save_manifest()
+        self.corpus = {"spec_revision": "a" * 40, "vectors": [
+            {"profile": profile, "version": "1.0", "layout": "test", "review": "approved",
+             "cases": [{"id": f"CASE-{i}"}]} for i, profile in enumerate(PROFILES)]}
         self.report = {"version": "1.2.3", "core_commit": self.commit(),
                        "spec_commit": "a" * 40, "conformance_commit": "b" * 64,
+                       "layout_results": [
+                           {"profile": profile, "version": "1.0", "layout": "test",
+                            "result": "pass", "cases": [f"CASE-{i}"]} for i, profile in enumerate(PROFILES)],
                        "results": dict.fromkeys(PROFILES, "pass"),
                        "review": "approved", "reviewer": "test reviewer",
                        "compiler": "test compiler", "architecture": "test architecture",
@@ -62,8 +68,12 @@ class ReleaseGate(unittest.TestCase):
         self.save_manifest()
         self.commit()
 
-    def cli(self, action, *, reject=False):
-        result = subprocess.run([sys.executable, str(SCRIPT), action], cwd=self.root,
+    def cli(self, action, *, reject=False, corpus=False):
+        args = [sys.executable, str(SCRIPT), action]
+        if corpus:
+            (self.root / "cases.json").write_text(json.dumps(self.corpus))
+            args.extend(["--corpus", "cases.json"])
+        result = subprocess.run(args, cwd=self.root,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1 if reject else 0, result)
         self.assertNotIn("Traceback", result.stderr)
@@ -129,6 +139,41 @@ class ReleaseGate(unittest.TestCase):
         self.report["results"]["MappedDDM"] = "not_tested"
         self.record()
         self.cli("gate", reject=True)
+
+    def test_layout_results(self):
+        rows = self.report["layout_results"]
+        for invalid in ([], rows[:-1], rows + rows[:1], None, [42]):
+            self.report["layout_results"] = invalid
+            self.record()
+            self.cli("gate", reject=True)
+        self.report["layout_results"] = rows
+        for key, value in (("result", "not_tested"), ("result", "fail"), ("profile", "Other"),
+                           ("version", ""), ("layout", None), ("cases", []), ("cases", ["CASE-0"] * 2),
+                           ("cases", [1]), ("cases", ["CASE-1"])):
+            original = rows[0][key]
+            rows[0][key] = value
+            self.record()
+            self.cli("readiness", reject=True)
+            rows[0][key] = original
+
+    def test_corpus_evidence(self):
+        self.assertEqual(self.cli("readiness", corpus=True), "candidate")
+        self.record()
+        vector = self.corpus["vectors"][0]
+        vector["cases"][0]["profile"] = vector["profile"]
+        vector["profile"] = "different source profile"
+        self.assertEqual(self.cli("readiness", corpus=True), "release")
+        for key, value in (("review", "candidate"), ("layout", "other"), ("version", "1.1"),
+                           ("cases", []), ("cases", [{"id": "CASE-0", "profile": "BlobDDM"}])):
+            original = vector[key]
+            vector[key] = value
+            self.cli("gate", reject=True, corpus=True)
+            vector[key] = original
+        self.corpus["vectors"].append(vector)
+        self.cli("gate", reject=True, corpus=True)
+        self.corpus["vectors"].pop()
+        self.corpus["spec_revision"] = "f" * 40
+        self.cli("gate", reject=True, corpus=True)
 
     def test_invalid_fields(self):
         for key, invalid in (("reviewer", "  "), ("compiler", 5), ("architecture", None),

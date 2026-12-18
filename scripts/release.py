@@ -80,7 +80,58 @@ def load_pins(sha):
     return pins
 
 
-def verify_report(metadata, sha):
+def layout_claims(report):
+    rows = report.get("layout_results")
+    if not isinstance(rows, list):
+        raise SystemExit("missing layout_results array")
+    layouts = set()
+    claims = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("result") != "pass":
+            raise SystemExit("every claimed layout needs a passing result")
+        key = tuple(row.get(field) for field in ("profile", "version", "layout"))
+        if not all(map(nonempty, key)) or key[0] not in RELEASE_PROFILES or key in layouts:
+            raise SystemExit("invalid or duplicate profile/version/layout")
+        layouts.add(key)
+        cases = row.get("cases")
+        if not isinstance(cases, list) or not cases:
+            raise SystemExit(f"no cases for {key}")
+        for case in cases:
+            if not nonempty(case) or case in claims:
+                raise SystemExit("invalid or repeated case in layout_results")
+            claims[case] = key
+    missing = set(RELEASE_PROFILES) - {key[0] for key in layouts}
+    if missing:
+        raise SystemExit(f"missing layout results for {sorted(missing)}")
+    return claims
+
+
+def verify_corpus(path, claims, spec):
+    # CI verifies the checkout revision and audits every assertion separately.
+    corpus = parse_object(read_file(path, None), "corpus")
+    if corpus.get("spec_revision") != spec:
+        raise SystemExit("corpus specification differs from reviewed revision")
+    approved = {}
+    seen = set()
+    vectors = corpus.get("vectors")
+    if not isinstance(vectors, list):
+        raise SystemExit("invalid corpus vectors")
+    for vector in vectors:
+        if not isinstance(vector, dict) or not isinstance(vector.get("cases"), list):
+            raise SystemExit("invalid corpus vector")
+        for case in vector["cases"]:
+            if not isinstance(case, dict) or not nonempty(case.get("id")) or case["id"] in seen:
+                raise SystemExit("invalid or repeated corpus case")
+            seen.add(case["id"])
+            if vector.get("review") == "approved":
+                approved[case["id"]] = (case.get("profile", vector.get("profile")),
+                                        vector.get("version"), vector.get("layout"))
+    for case, key in claims.items():
+        if approved.get(case) != key:
+            raise SystemExit(f"no matching approved corpus case {case} for {key}")
+
+
+def verify_report(metadata, sha, corpus=None):
     path = metadata["conformance_report"]
     if path is None:
         raise SystemExit("release requires a reviewed conformance report")
@@ -114,6 +165,10 @@ def verify_report(metadata, sha):
         if not isinstance(scope, dict) or not nonempty(scope.get(profile)):
             raise SystemExit(f"missing compatibility scope for {profile}")
 
+    claims = layout_claims(report)
+    if corpus is not None:
+        verify_corpus(corpus, claims, report["spec_commit"])
+
     # Only release metadata and evidence may change after testing.
     tested = report["core_commit"]
     if len(tested) != len(sha) or subprocess.run(["git", "merge-base", "--is-ancestor", tested, sha]).returncode:
@@ -141,7 +196,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("pins", "check", "gate", "stage", "candidate", "readiness"))
     parser.add_argument("--output", type=Path, default=Path("dist/release"))
+    parser.add_argument("--corpus", type=Path, help="cross-check reviewed cases against pinned fixtures/cases.json")
     args = parser.parse_args()
+    if args.corpus is not None and args.action not in ("gate", "readiness"):
+        parser.error("--corpus requires gate or readiness")
     sha = None
     if args.action != "check":
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -157,11 +215,11 @@ def main():
             if metadata["conformance_report"] is None:
                 print("candidate")
                 return
-            verify_report(metadata, sha)
+            verify_report(metadata, sha, args.corpus)
             print("release")
             return
         if args.action == "gate":
-            verify_report(metadata, sha)
+            verify_report(metadata, sha, args.corpus)
         else:
             stage(metadata, sha, args.output, candidate=args.action == "candidate")
     print(f'ddm-core v{metadata["version"]}')

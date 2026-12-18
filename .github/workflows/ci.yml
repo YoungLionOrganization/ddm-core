@@ -160,6 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Read tested revisions
         id: pins
@@ -183,3 +184,5 @@ jobs:
             --implementation-revision "$GITHUB_SHA" \
             observations/ddm-conformance-observations-disabled/conformance-results.json \
             observations/ddm-conformance-observations-enabled/conformance-results.json
+      - name: Match reviewed layouts to approved cases in the audited corpus
+        run: python3 scripts/release.py readiness --corpus independent-conformance/fixtures/cases.json
