@@ -469,6 +469,28 @@ void exercise_operation_context(const std::filesystem::path& directory) {
     check_error(publish_document(directory / "missing-parent-dir" / "out.ddm", base_bytes),
                 Code::io_error, "missing parent directory translates to io_error");
 
+    // Moving from a mapping to a buffer, then growing the buffer, must
+    // account for the old and new allocations at the same time.
+    const auto capacity = base_bytes.size() + 4;
+    const auto resize_ctx = OperationContext::create({.max_live_allocated_bytes = 2 * capacity});
+    {
+        auto edit = std::get<MappedEdit>(MappedEdit::open(base, capacity + 1, resize_ctx));
+        check(!edit.resize(capacity) && !edit.is_mapped(), "materialize private bytes on resize");
+        edit.bytes().back() = B{42};
+        check_error(edit.resize(capacity + 1), Code::resource_limit, "bound both buffers during growth");
+        check(edit.bytes().size() == capacity && edit.bytes().back() == B{42} &&
+                  resize_ctx->usage().live_allocated_bytes == capacity,
+              "rejected growth leaves data and charge unchanged");
+        const auto allocated = resize_ctx->usage().allocated_bytes;
+        check(!edit.resize(base_bytes.size()) && resize_ctx->usage().live_allocated_bytes == capacity,
+              "shrinking a vector keeps its reserved capacity charged");
+        check(!edit.resize(capacity) && edit.bytes().back() == B{0} &&
+                  resize_ctx->usage().allocated_bytes == allocated,
+              "reuse charged capacity without exposing old bytes");
+    }
+    check(resize_ctx->usage().live_allocated_bytes == 0 && resize_ctx->usage().retained_bytes == 0,
+          "release private edit storage on destruction");
+
     OperationLimits tight_ret;
     tight_ret.max_retained_bytes = 1;
     auto tight_ret_ctx = OperationContext::create(tight_ret);

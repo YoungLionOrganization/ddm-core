@@ -141,23 +141,22 @@ std::optional<DocumentError> MappedEdit::resize(std::size_t size) {
         if (size == bytes().size()) {
             return std::nullopt;
         }
-        if (mapping_) {
-            if (context_) {
-                auto [alloc_status, next_alloc] =
-                    OperationContext::AllocationLease::acquire(context_, size);
-                detail::require_status(alloc_status);
-                allocation_lease_ = std::move(next_alloc);
-            }
+        if (!mapping_ && size <= buffer_.capacity()) {
+            // Shrinking retains capacity. Keep it charged and reuse it on growth.
             buffer_.resize(size);
-            std::ranges::copy(bytes().first(std::min(size, mapped_size_)), buffer_.begin());
-            mapping_.reset();
-            retained_lease_.release();
-        } else {
-            if (context_) {
-                detail::require_status(allocation_lease_.resize_to(size));
-            }
-            buffer_.resize(size);
+            return std::nullopt;
         }
+
+        // Keep the old backing and charge until the complete replacement
+        // exists. A denied lease or allocation failure leaves both intact.
+        auto [status, next_charge] = OperationContext::AllocationLease::acquire(context_, size);
+        detail::require_status(status);
+        std::vector<std::byte> replacement(size);
+        std::ranges::copy(bytes().first(std::min(size, bytes().size())), replacement.begin());
+        buffer_ = std::move(replacement);
+        allocation_lease_ = std::move(next_charge);
+        mapping_.reset();
+        retained_lease_.release();
         return std::nullopt;
     });
 }
