@@ -776,7 +776,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 14.2.3.2 Add malformed/truncated vectors for every structural boundary — [Architecture L3734–L3738](ARCHITECTURE.md#L3734-L3738)
     - [ ] 14.2.3.3 Add writer exact-byte fixtures independently of writer code — [Architecture L3740–L3744](ARCHITECTURE.md#L3740-L3744)
   - [ ] 14.2.4 Provide independent writer byte comparisons and cross-reader interoperability — [Architecture L3747–L3751](ARCHITECTURE.md#L3747-L3751)
-  - [ ] 14.2.5 Test wire 1.0/1.1 version skew and unknown features — [Architecture L3753–L3757](ARCHITECTURE.md#L3753-L3757)
+  - [x] 14.2.5 Test wire 1.0/1.1 version skew and unknown features — [Architecture L3753–L3757](ARCHITECTURE.md#L3753-L3757)
   - [x] 14.2.6 Publish per-profile read/write/validation evidence with explicit NOT_TESTED cells — [Architecture L3759–L3763](ARCHITECTURE.md#L3759-L3763)
   - [ ] 14.2.7 Require reviewed report for each of nine v0.1.0 profiles — [Architecture L3765–L3769](ARCHITECTURE.md#L3765-L3769)
 

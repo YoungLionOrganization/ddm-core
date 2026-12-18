@@ -22,10 +22,27 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 298 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 307 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/146612d71c44ed63b7c124a5262c4986d1bc357e18a62958ad63284c2da189bd) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/41c326a82367cde372a6c4ba8f638b4bcd5251deaa7550e9a67fabb97ef012a3) · [Release gate](RELEASING.md)
+
+### Compatibility and revision budgets (14.2.5, 2.3.3, 10.2.1)
+
+Local `tests/version_skew.py` at `465253a` exercised the historical Core
+`9f97a94` against the installed CLI from `c0f62f3`. Its 1.0 writer produced
+the independent UINT fixture. Both readers decoded the original and
+widened 1.0 bytes. The legacy reader rejected the 1.1 upgrade at byte 4.
+Corpus `41c326a` verifies ordered opaque metadata during edits, rejects
+unsafe width changes and exercises unknown required envelopes. Both builds
+passed 307 cases, with 565 distinct assertions across the reports.
+
+At `9f98ccc`, `973e3a5` and `c0f62f3`, snapshot and patch reads check
+file limits before allocation, compaction accounts for simultaneous
+buffers, and reconstruction plans the output extent before allocating it.
+`tests/revisions.cpp` includes exact and insufficient budget checks. Both
+CMake configurations passed 13 tests. Next expand independent lazy and
+mapped evidence, including late corruption and private edits.
 
 ### Typed list conversion and storage replay (6.2.7, 10.1, 10.2)
 
