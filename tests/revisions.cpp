@@ -492,22 +492,28 @@ void exercise_operation_context(const std::filesystem::path& directory) {
           "release private edit storage on destruction");
 
     OperationLimits tight_ret;
+#ifdef DDM_DISABLE_MMAP
+    tight_ret.max_live_allocated_bytes = 1;
+#else
     tight_ret.max_retained_bytes = 1;
+#endif
     auto tight_ret_ctx = OperationContext::create(tight_ret);
     const auto rejected_edit = MappedEdit::open(base, base_bytes.size(), tight_ret_ctx);
     check(std::holds_alternative<DocumentError>(rejected_edit) &&
               std::get<DocumentError>(rejected_edit).code == Code::resource_limit &&
-              tight_ret_ctx->usage().retained_bytes == 0,
-          "MappedEdit enforces max_retained_bytes before mapping");
+              tight_ret_ctx->usage().retained_bytes == 0 && tight_ret_ctx->usage().live_allocated_bytes == 0,
+          "MappedEdit enforces the backing budget before loading the file");
 
     auto edit_ctx = OperationContext::create();
     {
         auto edit = std::get<MappedEdit>(MappedEdit::open(base, base_bytes.size() + 8, edit_ctx));
-        check(edit_ctx->usage().retained_bytes == base_bytes.size() &&
-                  edit.bytes().size() == base_bytes.size(),
-              "MappedEdit accounts retained backing");
+        check(edit_ctx->usage().retained_bytes == (edit.is_mapped() ? base_bytes.size() : 0) &&
+                  edit_ctx->usage().live_allocated_bytes == (edit.is_mapped() ? 0 : base_bytes.size()) &&
+                  std::ranges::equal(edit.bytes(), base_bytes),
+              "MappedEdit charges its mapped or buffered backing once");
     }
-    check(edit_ctx->usage().retained_bytes == 0, "MappedEdit releases retained lease on drop");
+    check(edit_ctx->usage().retained_bytes == 0 && edit_ctx->usage().live_allocated_bytes == 0,
+          "MappedEdit releases its backing on drop");
 }
 
 }  // namespace

@@ -3383,17 +3383,20 @@ void test_operation_context_and_diagnostics(const std::filesystem::path& path) {
     auto map_ctx = ddm::OperationContext::create();
     {
         std::optional<ddm::ByteView> mapped_view;
+        std::size_t retained = 0;
         {
             auto r1 = std::get<DocumentReader>(DocumentReader::open_mapped(mapped_path, {.context = map_ctx}));
-            check(map_ctx->usage().retained_bytes == fixture.size(),
-                  "open_mapped accounts retained backing");
+            check(map_ctx->usage().retained_bytes == (r1.is_mapped() ? fixture.size() : 0),
+                  "only a mapping retains the whole file");
             DocumentReader r2 = r1;
             mapped_view = std::get<ddm::ByteView>(r2.byte_view(0, 16));
-            check(map_ctx->usage().retained_bytes == fixture.size(),
-                  "mapped copies and views do not double-count retained backing");
+            retained = r1.is_mapped() ? fixture.size() : 16;
+            check(map_ctx->usage().retained_bytes == retained,
+                  "retain either the shared mapping or the requested buffered slice");
         }
-        check(map_ctx->usage().retained_bytes == fixture.size(),
-              "ByteView keeps mapped RetainedLease alive after reader drops");
+        check(map_ctx->usage().retained_bytes == retained &&
+                  std::ranges::equal(mapped_view->bytes(), std::span{fixture}.first(16)),
+              "ByteView keeps its backing and lease alive after reader destruction");
     }
     check(map_ctx->usage().retained_bytes == 0, "mapped RetainedLease releases on final drop");
 
