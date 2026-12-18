@@ -147,7 +147,7 @@ jobs:
           /usr/bin/python3 independent-conformance/tools/run_vectors.py --verify-providers "${flags[@]}" \
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
-            --implementation-revision "$GITHUB_SHA" --report conformance-results.json
+            --implementation-revision "$GITHUB_SHA" --report conformance-results.json --matrix "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

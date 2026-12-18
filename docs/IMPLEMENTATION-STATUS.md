@@ -25,7 +25,18 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 254 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/abaf0b2a9fc55ef2b3a020a38521117e51712c90467448d52a4705d3de65b5af) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/84bf148368a69366b3b02f7c2ba671cdbc4190f429fec4c226e4c622f165be2c) · [Release gate](RELEASING.md)
+
+### Per-layout operation evidence (14.2.6)
+
+The CI conformance jobs use `ddm-conformance` runner `84bf148` to publish
+separate Markdown tables and machine-readable operation counts for each
+provider configuration. Local runs on Core `97e9d45` produced 64 groups
+each, including explicit NOT_TESTED cells. Reads, writes and validations
+are distinct from conversions and edits. Counts include the number of
+expected nonzero exits. The initial matrix exposed missing direct
+ImmutableDDM reads and DeltaDDM writer controls. A table only describes
+layouts listed in the pinned manifest.
 
 ### Publication and cleanup (12.2.3, 12.2.4)
 
