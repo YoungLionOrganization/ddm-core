@@ -154,3 +154,32 @@ jobs:
           name: ddm-conformance-observations-${{ matrix.providers }}
           path: conformance-results.json
           if-no-files-found: warn
+  conformance-audit:
+    needs: conformance
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read tested revisions
+        id: pins
+        run: python3 scripts/release.py pins >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: YoungLionOrganization/ddm-conformance
+          ref: ${{ steps.pins.outputs.conformance_commit }}
+          path: independent-conformance
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: ddm-conformance-observations-*
+          path: observations
+      - name: Require complete coverage across both provider builds
+        env:
+          CORPUS_COMMIT: ${{ steps.pins.outputs.conformance_commit }}
+        run: |
+          test "$(git -C independent-conformance rev-parse HEAD)" = "$CORPUS_COMMIT"
+          python3 independent-conformance/tools/audit_coverage.py \
+            --implementation-revision "$GITHUB_SHA" \
+            observations/ddm-conformance-observations-disabled/conformance-results.json \
+            observations/ddm-conformance-observations-enabled/conformance-results.json

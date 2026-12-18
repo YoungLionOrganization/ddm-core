@@ -19,6 +19,14 @@ corpus. Use its full commit and the exact `spec_revision` in its
 The reviewed report must match both pins. Updating either pin changes
 the tested tree outside `release/` and requires a new test run.
 
+## Combined CI coverage
+
+After both provider builds, `conformance-audit` checks the two observation
+artifacts against the same Core SHA and pinned corpus. Missing reports,
+inconsistent observations and assertions skipped by both builds fail CI.
+The publication workflow calls this same CI workflow. This check covers
+execution only. Independent review is still required.
+
 ## Reviewed report
 
 Use a UTF-8 JSON object with unique keys. Existing summaries that contain only
