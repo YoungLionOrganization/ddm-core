@@ -380,6 +380,13 @@ std::optional<DocumentError> publish_streamed_container(
             }
             offset = prefix;
             for (const auto& section : sections) {
+                if (section.source_offset) {
+                    detail::StreamReadCursor input(section.input);
+                    if (auto error = input.seek(*section.source_offset)) {
+                        error->path.section_chain.push_back(section.id);
+                        return error;
+                    }
+                }
                 auto remaining = section.length;
                 while (remaining) {
                     detail::context_checkpoint(context, offset);
@@ -411,6 +418,55 @@ std::optional<DocumentError> publish_streamed_container(
             }
         }
         return move_staged(staged, target, true, plan.total_bytes, context);
+    });
+}
+
+std::optional<DocumentError> replace_streamed_section(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t id, std::istream& replacement, std::uint64_t length,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        detail::context_checkpoint(limits.context);
+        if (length == 0) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        const auto opened = DocumentReader::open_file(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        const auto& reader = std::get<DocumentReader>(opened);
+        if (reader.profile() != Profile::container) {
+            return DocumentError{Code::unsupported_feature, 6, std::nullopt};
+        }
+        const auto entries = reader.sections();
+        if (std::ranges::find(entries, id, &SectionInfo::id) == entries.end()) {
+            return DocumentError{Code::invalid_structure, reader.info().header_bytes, std::nullopt};
+        }
+        if (auto error = reader.validate_all()) {
+            return error;
+        }
+        std::ifstream original(source, std::ios::binary);
+        if (!original) {
+            return io_error();
+        }
+        std::vector<StreamedSection> sections;
+        if (entries.size() > sections.max_size() ||
+            entries.size() > limits.max_reader_allocation_bytes / sizeof(StreamedSection)) {
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        auto [status, lease] = OperationContext::AllocationLease::acquire(
+            limits.context, entries.size() * sizeof(StreamedSection));
+        detail::require_status(status);
+        sections.reserve(entries.size());
+        for (const auto& entry : entries) {
+            detail::context_checkpoint(limits.context, entry.offset);
+            const bool replace = entry.id == id;
+            sections.push_back({entry.id, static_cast<std::uint8_t>(entry.profile), entry.required,
+                                replace ? replacement : original, replace ? length : entry.length,
+                                entry.encrypted, replace ? std::nullopt : std::optional{entry.offset}});
+        }
+        return publish_streamed_container(target, sections, max_output_bytes, limits, reader.features());
     });
 }
 

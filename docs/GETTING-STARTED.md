@@ -146,6 +146,13 @@ validation key callback. Opaque sections retain their bytes. Publication
 replaces the target only after validation. An error can consume part of an
 input stream. Use a caller-controlled destination directory.
 
+To update an existing section, call `replace_streamed_section` with a
+stable source path, a destination, the section ID, an input stream and
+its stored length. The function verifies the source, copies each sibling
+by stored extent, recalculates the directory and validates the result.
+A changed child must keep its original profile and flags. Use a distinct
+destination if the platform prevents replacing an open source file.
+
 ## Streaming a stored section
 
 Use `reader.stream_section_bytes(id, output)` to copy a section to an

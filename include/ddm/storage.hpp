@@ -21,15 +21,25 @@ struct StreamedSection {
     std::istream& input;
     std::uint64_t length;
     bool encrypted = false;
+    // Optional absolute position for copying an extent of a seekable input.
+    std::optional<std::uint64_t> source_offset{};
 };
 
 // Consume exactly length stored bytes from each stream in directory order.
-// Input streams need not seek. Validate the staged 1.1 container before
+// Inputs with no source_offset need not seek. Validate the staged 1.1 container before
 // atomically replacing target. A failure may consume a prefix of the inputs.
 [[nodiscard]] std::optional<DocumentError> publish_streamed_container(
     const std::filesystem::path& target, std::span<const StreamedSection> sections,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {},
     std::span<const FeatureEnvelope> features = {});
+
+// Rewrite a verified container with a single replacement stored extent.
+// Keep the directory order, IDs, profiles, flags, envelopes and all other
+// stored bytes. Keep the source stable until publication completes.
+[[nodiscard]] std::optional<DocumentError> replace_streamed_section(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t id, std::istream& replacement, std::uint64_t length,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
 // Preserve the existing profile, payloads and section-relative offsets.
 // Validate both the source and the staged 1.1 destination.

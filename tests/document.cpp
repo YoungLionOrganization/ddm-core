@@ -668,6 +668,38 @@ void test_streamed_container(const std::filesystem::path& path) {
     const std::string saved{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     check(std::ranges::equal(std::as_bytes(std::span{saved}), expected),
           "stream and memory writers agree across width boundaries");
+    file.close();
+    auto target = path;
+    target += ".stream-edit";
+    check(!publish_document(target, fixture), "prior replacement target");
+    std::istringstream update("BC!");
+    const auto missing = replace_streamed_section(path, target, 42, update, 2);
+    check(missing && missing->code == DocumentErrorCode::invalid_structure && update.peek() == 'B',
+          "unknown ID leaves input untouched");
+    std::istringstream invalid("bad");
+    check(replace_streamed_section(path, target, 7, invalid, 3).has_value(), "invalid child rejected");
+    check_document(std::get<DocumentReader>(DocumentReader::open_file(target)));
+    check(!replace_streamed_section(path, target, 500, update, 2) && update.get() == '!',
+          "replace only the opaque extent");
+    constexpr std::array changed{B{0x42}, B{0x43}};
+    const std::array shrunk{ContainerSection{500, 0xff, false, changed}, known[1]};
+    const auto smaller = std::get<std::vector<B>>(encode_container(shrunk, 100000, {}, extra));
+    const auto matches = [](const auto& name, const auto& wanted) {
+        std::ifstream stream(name, std::ios::binary);
+        const std::string actual{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+        return std::ranges::equal(std::as_bytes(std::span{actual}), wanted);
+    };
+    check(matches(target, smaller) && matches(path, expected), "shrink directory and preserve unrelated fields");
+    std::istringstream grow(std::string(payload.size(), 'A'));
+    check(!replace_streamed_section(target, path, 500, grow, payload.size()) && matches(path, expected),
+          "grow stored section and relocate sibling");
+    const auto child = std::get<std::vector<B>>(encode_standard_fields_v1_1({}));
+    std::istringstream input(std::string(reinterpret_cast<const char*>(child.data()), child.size()));
+    check(!replace_streamed_section(path, target, 7, input, child.size()), "replace second child");
+    const std::array modified{known[0], ContainerSection{7, 1, true, child}};
+    check(matches(target, std::get<std::vector<B>>(encode_container(modified, 100000, {}, extra))),
+          "retain large opaque first extent");
+    std::filesystem::remove(target);
 }
 
 void test_section_stream(const std::filesystem::path& path) {
