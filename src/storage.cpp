@@ -156,8 +156,13 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
 namespace {
 
 std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesystem::path& target,
-                                         bool replace,
-                                         const std::shared_ptr<OperationContext>& context = {}) {
+                                         bool replace, std::uint64_t output_bytes,
+                                         const std::shared_ptr<OperationContext>& context) {
+    // Complete fallible budget checks before the atomic filesystem change.
+    // Like other cumulative charges, a reservation survives a failed move.
+    if (context) {
+        detail::require_status(context->charge_output(output_bytes));
+    }
     detail::context_checkpoint(context);
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
@@ -250,11 +255,8 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
                 return error;
             }
         }
-        if (const auto error = move_staged(temp, target, replace, limits.context)) {
+        if (const auto error = move_staged(temp, target, replace, bytes.size(), limits.context)) {
             return error;
-        }
-        if (limits.context) {
-            detail::require_status(limits.context->charge_output(bytes.size()));
         }
 #ifndef _WIN32
         if (durable && !sync_file(directory_handle.fd)) {
@@ -598,11 +600,8 @@ std::optional<DocumentError> create_delta_file_streaming(
                 return error;
             }
         }
-        if (const auto error = move_staged(temp, delta, false, limits.context)) {
+        if (const auto error = move_staged(temp, delta, false, output_offset, limits.context)) {
             return error;
-        }
-        if (limits.context) {
-            detail::require_status(limits.context->charge_output(output_offset));
         }
         return std::nullopt;
     });
@@ -752,11 +751,8 @@ std::optional<DocumentError> apply_delta_file(
         if (const auto error = validate_file(temp.path)) {
             return error;
         }
-        if (const auto error = move_staged(temp, target, false, limits.context)) {
+        if (const auto error = move_staged(temp, target, false, info->target_bytes, limits.context)) {
             return error;
-        }
-        if (limits.context) {
-            detail::require_status(limits.context->charge_output(info->target_bytes));
         }
         return std::nullopt;
     });
@@ -1093,11 +1089,8 @@ std::optional<DocumentError> restore_block_snapshot(
                 return error;
             }
         }
-        if (const auto error = move_staged(staged, target, false, limits.context)) {
+        if (const auto error = move_staged(staged, target, false, offset, limits.context)) {
             return error;
-        }
-        if (limits.context) {
-            detail::require_status(limits.context->charge_output(offset));
         }
         return std::nullopt;
     });

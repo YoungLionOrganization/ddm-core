@@ -66,6 +66,12 @@ void exercise_streamed_delta(const std::filesystem::path& directory) {
     const auto new_bytes = document(std::string(137'000, 'b'));
     write_bytes(base, old_bytes);
     write_bytes(target, new_bytes);
+    if (aes_gcm_available()) {
+        const auto denied = OperationContext::create({.max_output_bytes = 0});
+        check_error(create_delta_file_streaming(base, target, delta, 1024 * 1024, {.context = denied}),
+                    Code::resource_limit, "reject delta exceeding output budget");
+        check(!std::filesystem::exists(delta), "no delta published on budget failure");
+    }
     const auto generated = create_delta_file_streaming(base, target, delta);
     if (!aes_gcm_available()) {
         check_error(generated, Code::provider_unavailable, "streamed delta generation needs SHA-256");
@@ -74,6 +80,10 @@ void exercise_streamed_delta(const std::filesystem::path& directory) {
     check(!generated, "generate a delta without buffering whole revisions");
     const auto reader = std::get<DocumentReader>(DocumentReader::open_file(delta));
     check(reader.info().entry_count >= 3, "split a large replacement into bounded edit extents");
+    const auto limited = OperationContext::create({.max_output_bytes = new_bytes.size() - 1});
+    check_error(apply_delta_file(base, delta, restored, 1024 * 1024, {.context = limited}),
+                Code::resource_limit, "reject reconstructed target exceeding output budget");
+    check(!std::filesystem::exists(restored), "no reconstruction published on budget failure");
     check(!apply_delta_file(base, delta, restored) && read_bytes(restored) == new_bytes,
           "reconstruct a revised document from an independently streamed delta");
 }
@@ -163,6 +173,10 @@ void exercise_blocks(const std::filesystem::path& directory) {
     check(!std::filesystem::exists(restored), "do not publish an invalid manifest");
     check_error(restore_block_snapshot(block_dir, decoded, restored, data.size() - 1), Code::resource_limit,
                 "reject a restore above the output budget before publication");
+    const auto denied = OperationContext::create({.max_output_bytes = data.size() - 1});
+    check_error(restore_block_snapshot(block_dir, decoded, restored, data.size(), {.context = denied}),
+                Code::resource_limit, "check output budget before linking a restored snapshot");
+    check(!std::filesystem::exists(restored), "no restored snapshot on budget failure");
     check(!restore_block_snapshot(block_dir, decoded, restored, data.size()) && read_bytes(restored) == data,
           "restore a verified snapshot at a fresh path");
     check_error(restore_block_snapshot(block_dir, manifest, restored), Code::destination_exists,

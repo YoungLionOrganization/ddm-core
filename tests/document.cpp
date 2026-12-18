@@ -244,7 +244,14 @@ void test_atomic_publication(const std::filesystem::path& path) {
     }
 
     const auto updated = std::get<std::vector<B>>(ddm::encode_standard_fields_v1_1({}));
-    check(!ddm::publish_document(path, updated), "replace original with validated file");
+    const auto tight = ddm::OperationContext::create({.max_output_bytes = updated.size() - 1});
+    const auto denied = ddm::publish_document(path, updated, {.context = tight});
+    check(denied && denied->code == DocumentErrorCode::resource_limit, "refuse over-budget replacement");
+    check(std::filesystem::file_size(path) == fixture.size(), "output budget failure preserves prior file");
+    check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
+    const auto exact = ddm::OperationContext::create({.max_output_bytes = updated.size()});
+    check(!ddm::publish_document(path, updated, {.context = exact}) && exact->usage().output_bytes == updated.size(),
+          "replace original with exact output budget");
     const auto reader = std::get<DocumentReader>(DocumentReader::open_file(path));
     check(reader.version() == ddm::FormatVersion{1, 1} && reader.info().entry_count == 0,
           "open new document after replacement");
@@ -579,6 +586,10 @@ void test_snapshot_delta(const std::filesystem::path& path) {
     auto snapshot = path;
     snapshot += ".snapshot-test";
     std::filesystem::remove(snapshot);
+    const auto limited = ddm::OperationContext::create({.max_output_bytes = 0});
+    const auto denied = ddm::publish_snapshot(snapshot, fixture, {.context = limited});
+    check(denied && denied->code == DocumentErrorCode::resource_limit && !std::filesystem::exists(snapshot),
+          "failed publication leaves no new snapshot");
     check(!ddm::publish_snapshot(snapshot, fixture), "publish immutable snapshot");
     const auto collision = ddm::publish_snapshot(snapshot, fixture);
     check(collision && collision->code == DocumentErrorCode::destination_exists,
