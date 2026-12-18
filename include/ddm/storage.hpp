@@ -14,6 +14,23 @@ namespace ddm {
     const std::filesystem::path& target, std::span<const std::byte> bytes,
     ReadLimits limits = {});
 
+struct StreamedSection {
+    std::uint64_t id;
+    std::uint8_t profile;
+    bool required;
+    std::istream& input;
+    std::uint64_t length;
+    bool encrypted = false;
+};
+
+// Consume exactly length stored bytes from each stream in directory order.
+// Input streams need not seek. Validate the staged 1.1 container before
+// atomically replacing target. A failure may consume a prefix of the inputs.
+[[nodiscard]] std::optional<DocumentError> publish_streamed_container(
+    const std::filesystem::path& target, std::span<const StreamedSection> sections,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {},
+    std::span<const FeatureEnvelope> features = {});
+
 // Preserve the existing profile, payloads and section-relative offsets.
 // Validate both the source and the staged 1.1 destination.
 [[nodiscard]] std::optional<DocumentError> upgrade_document_file(

@@ -7,6 +7,7 @@
 #include "error_boundary.hpp"
 #include "stream_io.hpp"
 #include "header.hpp"
+#include "width_plan.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -288,6 +289,129 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
                                               std::span<const std::byte> bytes,
                                               ReadLimits limits) {
     return publish_impl(target, bytes, std::move(limits), true);
+}
+
+std::optional<DocumentError> publish_streamed_container(
+    const std::filesystem::path& target, std::span<const StreamedSection> sections,
+    std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        const auto& context = limits.context;
+        detail::context_checkpoint(context);
+        if (target.filename().empty()) {
+            return io_error();
+        }
+        const DocumentError resource{Code::resource_limit, 0, std::nullopt};
+        if (sections.size() > limits.max_fields ||
+            sections.size() > limits.max_reader_allocation_bytes / 128) {
+            return resource;
+        }
+        // Reserve a conservative allowance for duplicate-ID checks and
+        // width planning, even when the payloads are tiny.
+        auto [status, metadata] = OperationContext::AllocationLease::acquire(context, sections.size() * 128ULL);
+        detail::require_status(status);
+        const auto planned = detail::plan_container_extents(
+            sections, [](const auto& section) { return section.length; }, features, std::nullopt,
+            WidthGrowthPolicy::reencode, max_output_bytes, context);
+        if (const auto* error = std::get_if<DocumentError>(&planned)) {
+            return *error;
+        }
+        const auto& plan = std::get<WidthPlanOutcome>(planned);
+        const auto widths = plan.planned_widths;
+        // The planner already checked each sum and product against max_output_bytes.
+        const auto prefix = static_cast<std::size_t>(plan.header_bytes) + widths.length +
+            sections.size() * (widths.id + 2 + widths.offset + widths.length);
+        if (plan.total_bytes > limits.max_file_bytes || plan.header_bytes > limits.max_header_bytes ||
+            prefix > limits.max_reader_allocation_bytes || plan.total_bytes < prefix) {
+            return resource;
+        }
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        TemporaryFile staged;
+        {
+            const auto chunk = std::min<std::uint64_t>({65536, plan.total_bytes - prefix,
+                                                        limits.max_reader_allocation_bytes});
+            const auto capacity = std::max<std::uint64_t>(prefix, chunk);
+            if (context) {
+                detail::require_status(metadata.add(capacity));
+            }
+            std::vector<std::byte> buffer(static_cast<std::size_t>(capacity));
+            if (auto error = detail::write_bootstrap(std::span{buffer}.first<detail::bootstrap_size>(),
+                    {1, 1}, Profile::container, RootKind::sections, widths,
+                    static_cast<std::uint16_t>(plan.header_bytes))) {
+                return error;
+            }
+            BinaryWriter writer(std::span{buffer}.first(prefix));
+            const auto put = [&](std::size_t width, std::uint64_t value) {
+                if (writer.write_uint_le(width, value) != BinaryError::none) {
+                    throw DocumentError{Code::invalid_width, writer.position(), std::nullopt};
+                }
+            };
+            if (writer.seek(detail::bootstrap_size) != BinaryError::none) {
+                return resource;
+            }
+            put(widths.length, 0);
+            if (auto error = detail::write_feature_envelopes(writer, features)) {
+                return error;
+            }
+            put(widths.length, sections.size());
+            std::uint64_t offset = prefix;
+            for (const auto& section : sections) {
+                detail::context_checkpoint(context);
+                put(widths.id, section.id);
+                put(1, section.profile);
+                put(1, (section.required ? 1u : 0u) | (section.encrypted ? 2u : 0u));
+                put(widths.offset, offset);
+                put(widths.length, section.length);
+                offset += section.length;
+            }
+            if (writer.position() != prefix || offset != plan.total_bytes) {
+                return DocumentError{Code::invalid_structure, writer.position(), std::nullopt};
+            }
+            if (auto error = write_temp(parent, std::span{buffer}.first(prefix), staged, context)) {
+                return error;
+            }
+            detail::require_status(staged.temp_lease.resize_to(plan.total_bytes));
+            std::ofstream output(staged.path, std::ios::binary | std::ios::app);
+            if (!output) {
+                return io_error(prefix);
+            }
+            if (context) {
+                detail::require_status(context->charge_input(plan.total_bytes - prefix));
+            }
+            offset = prefix;
+            for (const auto& section : sections) {
+                auto remaining = section.length;
+                while (remaining) {
+                    detail::context_checkpoint(context, offset);
+                    const auto size = static_cast<std::size_t>(std::min(remaining, chunk));
+                    const auto bytes = std::span{buffer}.first(size);
+                    if (auto error = detail::read_exact(section.input, offset, bytes)) {
+                        error->path.section_chain.push_back(section.id);
+                        return error;
+                    }
+                    if (auto error = detail::write_exact(output, offset, bytes)) {
+                        return error;
+                    }
+                    remaining -= size;
+                    offset += size;
+                }
+            }
+            output.close();
+            if (!output || !flush_staged(staged.path)) {
+                return io_error(offset);
+            }
+        }
+        {
+            const auto opened = DocumentReader::open_file(staged.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) {
+                return *error;
+            }
+            if (auto error = std::get<DocumentReader>(opened).validate_all()) {
+                return error;
+            }
+        }
+        return move_staged(staged, target, true, plan.total_bytes, context);
+    });
 }
 
 std::optional<DocumentError> publish_snapshot(const std::filesystem::path& target,

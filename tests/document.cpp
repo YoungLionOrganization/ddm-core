@@ -617,6 +617,59 @@ void test_snapshot_delta(const std::filesystem::path& path) {
     }
 }
 
+void test_streamed_container(const std::filesystem::path& path) {
+    using namespace ddm;
+    struct ForwardBuffer : std::streambuf {
+        explicit ForwardBuffer(std::string& bytes) {
+            setg(bytes.data(), bytes.data(), bytes.data() + bytes.size());
+        }
+    };
+    const std::vector<B> payload(65537, B{0x41});
+    const std::array extra{FeatureEnvelope{610, false, {B{42}}}};
+    const std::array known{ContainerSection{500, 0xff, false, payload}, ContainerSection{7, 1, true, fixture}};
+    const auto expected = std::get<std::vector<B>>(encode_container(known, 100000, {}, extra));
+    std::string data(payload.size(), 'A');
+    data.append(reinterpret_cast<const char*>(fixture.data()), fixture.size());
+    data.push_back('!');
+    ForwardBuffer buffer(data);
+    std::istream source(&buffer);
+    const std::array sections{StreamedSection{500, 0xff, false, source, payload.size()},
+                              StreamedSection{7, 1, true, source, fixture.size()}};
+    check(!publish_document(path, fixture), "prior streamed publication");
+    auto duplicate = sections;
+    duplicate[1].id = 500;
+    const auto conflict = publish_streamed_container(path, duplicate);
+    check(conflict && conflict->code == DocumentErrorCode::invalid_structure && source.peek() == 'A',
+          "reject duplicate before consuming input");
+    const auto short_budget = publish_streamed_container(path, sections, expected.size() - 1, {}, extra);
+    check(short_budget && short_budget->code == DocumentErrorCode::resource_limit,
+          "reject extent larger than output cap");
+    const auto tight = OperationContext::create({.max_temp_storage_bytes = expected.size() - 1});
+    const auto denied = publish_streamed_container(path, sections, expected.size(), {.context = tight}, extra);
+    check(denied && denied->code == DocumentErrorCode::resource_limit &&
+          tight->usage().temp_storage_bytes == 0 && source.peek() == 'A', "preflight staging budget");
+    std::istringstream truncated("abc");
+    const std::array short_section{StreamedSection{17, 0xff, false, truncated, 4}};
+    const auto failed = publish_streamed_container(path, short_section);
+    check(failed && failed->code == DocumentErrorCode::truncated_input &&
+          failed->path.section_chain == std::vector<std::uint64_t>{17}, "short input identifies section");
+    std::istringstream bad("bad");
+    const std::array malformed{StreamedSection{7, 1, true, bad, 3}};
+    check(publish_streamed_container(path, malformed).has_value(), "validate staged child before commit");
+    check_document(std::get<DocumentReader>(DocumentReader::open_file(path)));
+    const auto ctx = OperationContext::create({.max_output_bytes = expected.size(),
+                                               .max_temp_storage_bytes = expected.size()});
+    check(!publish_streamed_container(path, sections, expected.size(), {.context = ctx}, extra),
+          "stream mixed directory through a nonseekable input");
+    check(source.get() == '!' && ctx->usage().output_bytes == expected.size() &&
+          ctx->usage().temp_storage_bytes == 0 && ctx->usage().live_allocated_bytes == 0,
+          "consume exact lengths and release staging leases");
+    std::ifstream file(path, std::ios::binary);
+    const std::string saved{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    check(std::ranges::equal(std::as_bytes(std::span{saved}), expected),
+          "stream and memory writers agree across width boundaries");
+}
+
 void test_section_stream(const std::filesystem::path& path) {
     using namespace ddm;
     std::vector<B> opaque(131075);
@@ -3672,6 +3725,7 @@ int main(int argc, char** argv) {
     test_lazy_composite_and_streaming_canonical();
     test_standard_nested_and_list_mutations();
     test_container_growth_and_mixed_profiles();
+    test_streamed_container(path);
     test_section_stream(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {

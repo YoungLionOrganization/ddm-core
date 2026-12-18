@@ -520,8 +520,9 @@ struct PlannedStandardEdit {
     });
 }
 
-[[nodiscard]] inline DocumentResult<WidthPlanOutcome> plan_container_widths_impl(
-    std::span<const ContainerSection> sections,
+template<class Section, class Length>
+[[nodiscard]] inline DocumentResult<WidthPlanOutcome> plan_container_extents(
+    std::span<const Section> sections, Length length_of,
     std::span<const FeatureEnvelope> features,
     std::optional<MetadataWidths> current_widths,
     WidthGrowthPolicy policy,
@@ -536,7 +537,7 @@ struct PlannedStandardEdit {
         std::unordered_set<std::uint64_t> seen;
         for (const auto& section : sections) {
             context_checkpoint(context);
-            if (section.document.empty() || !seen.insert(section.id).second) {
+            if (length_of(section) == 0 || !seen.insert(section.id).second) {
                 return DocumentError{Code::invalid_structure, 0, section.id};
             }
         }
@@ -585,14 +586,14 @@ struct PlannedStandardEdit {
                     require_status(context->charge_work(1), start);
                 }
                 max_id = std::max(max_id, section.id);
-                max_length = std::max<std::uint64_t>(max_length, section.document.size());
+                max_length = std::max<std::uint64_t>(max_length, length_of(section));
                 max_offset = std::max<std::uint64_t>(max_offset, start);
                 if (min_uint_width(section.id) > baseline.id ||
-                    min_uint_width(section.document.size()) > baseline.length ||
+                    min_uint_width(length_of(section)) > baseline.length ||
                     min_uint_width(start) > baseline.offset) {
                     affected.push_back(section.id);
                 }
-                if (!checked_add_u64(start, section.document.size(), max_output_bytes)) {
+                if (!checked_add_u64(start, length_of(section), max_output_bytes)) {
                     return DocumentError{Code::resource_limit, start, section.id};
                 }
             }
@@ -633,6 +634,17 @@ struct PlannedStandardEdit {
         }
         return DocumentError{Code::invalid_width, 8, std::nullopt};
     });
+}
+
+[[nodiscard]] inline DocumentResult<WidthPlanOutcome> plan_container_widths_impl(
+    std::span<const ContainerSection> sections,
+    std::span<const FeatureEnvelope> features,
+    std::optional<MetadataWidths> current_widths,
+    WidthGrowthPolicy policy,
+    std::size_t max_output_bytes,
+    const std::shared_ptr<OperationContext>& context = {}) {
+    return plan_container_extents(sections, [](const auto& section) { return section.document.size(); },
+                                  features, current_widths, policy, max_output_bytes, context);
 }
 
 }  // namespace ddm::detail

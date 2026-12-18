@@ -128,6 +128,24 @@ stored record even when it resolves to a default. Removing a field or
 attempting an unsupported conversion returns an error. Neither operation
 publishes a file.
 
+## Building a container from streams
+
+`publish_streamed_container` in `ddm/storage.hpp` accepts a target path
+and a span of `StreamedSection` descriptors. Each descriptor supplies an
+ID, profile, required flag, input stream, exact stored byte count and
+optional encrypted flag. Inputs need no seeking. Several consecutive
+sections can share one stream. The caller must keep inputs and descriptors
+alive and stable throughout the call.
+
+The writer plans a 1.1 directory, stages the prefix and copies sections in
+order with at most 64 KiB per transfer. Memory also includes the directory,
+planning indexes and reader validation state. The staged file must fit the
+temporary storage budget. Input charges include the payload transfers and
+validation of the completed file. Known encrypted children need the normal
+validation key callback. Opaque sections retain their bytes. Publication
+replaces the target only after validation. An error can consume part of an
+input stream. Use a caller-controlled destination directory.
+
 ## Streaming a stored section
 
 Use `reader.stream_section_bytes(id, output)` to copy a section to an
