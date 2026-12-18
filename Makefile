@@ -20,14 +20,46 @@ CPPFLAGS += -DDDM_WITH_DEFLATE
 LDLIBS += -lz
 endif
 
+# Reuse core objects only inside a single test invocation. Each suite
+# starts with an empty directory so provider and sanitizer flags cannot mix.
 .PHONY: test
-test: test-transforms test-lazy test-view test-integer test-decimal test-blob-stream test-revisions test-compression test-numeric
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/binary.cpp tests/binary.cpp $(LDFLAGS) -o "$$executable"; \
-	"$$executable"
+test:
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp tests/document.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
-	"$$scratch/test" "$$scratch/standard.ddm"
+	$(MAKE) --no-print-directory DDM_TEST_DIR="$$scratch" test-suite
+
+ifneq ($(DDM_TEST_DIR),)
+test_sources = $(patsubst src/%.cpp,$(DDM_TEST_DIR)/%.o,$(1))
+$(DDM_TEST_DIR)/%.o: src/%.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread -std=c++20 -Iinclude -c $< -o $@
+else
+# Focused test targets remain usable without a prior build.
+test_sources = $(1)
+endif
+
+TEST_TARGETS = test-binary test-document test-transforms test-lazy test-view test-integer \
+               test-decimal test-blob-stream test-revisions test-compression test-numeric
+.PHONY: test-suite $(TEST_TARGETS)
+test-suite: $(TEST_TARGETS)
+
+test-binary: $(call test_sources,src/binary.cpp) tests/binary.cpp
+test-document: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/document.cpp
+test-transforms: $(call test_sources,src/transform.cpp) tests/transform.cpp
+test-lazy: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/lazy.cpp) tests/lazy.cpp
+test-view: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp) tests/view.cpp
+test-integer: $(call test_sources,src/integer.cpp) tests/integer.cpp
+test-decimal: $(call test_sources,src/integer.cpp src/decimal.cpp) tests/decimal.cpp
+test-blob-stream: $(call test_sources,$(DOCUMENT_SRCS) src/profile_writer.cpp src/blob_stream.cpp) tests/blob_stream.cpp
+test-revisions: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
+test-compression: $(call test_sources,src/compression.cpp src/transform.cpp) tests/compression.cpp
+test-numeric: $(call test_sources,$(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/semantic_delta.cpp src/writer.cpp src/profile_writer.cpp) tests/numeric.cpp
+
+test-document: test_argument = standard.ddm
+test-revisions: test_argument = revisions
+test-view: test_argument = view.ddm
+$(TEST_TARGETS):
+	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread -std=c++20 -Iinclude $^ $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
+	"$$scratch/test" $(if $(test_argument),"$$scratch/$(test_argument)")
 
 .PHONY: all
 all: ddm-inspect
@@ -47,70 +79,9 @@ fuzz-smoke:
 	$(CXX) $(CPPFLAGS) -std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Iinclude $(DOCUMENT_SRCS) tests/fuzz_document.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/fuzz"; \
 	"$$scratch/fuzz" -runs=2000 -max_len=4096 -print_final_stats=1 "$$scratch/corpus"
 
-
-.PHONY: test-transforms
-test-transforms:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/transform.cpp tests/transform.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
-	"$$executable"
-
-
-.PHONY: test-lazy
-test-lazy:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -pthread -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/lazy.cpp tests/lazy.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
-	"$$executable"
-
-
-.PHONY: test-view
-test-view:
-	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp tests/view.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
-	"$$scratch/test" "$$scratch/view.ddm"
-
-
-.PHONY: test-integer
-test-integer:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/integer.cpp tests/integer.cpp $(LDFLAGS) -o "$$executable"; \
-	"$$executable"
-
-
 .PHONY: bench
 bench: ddm-bench
 	./ddm-bench
 
 ddm-bench: benchmarks/bench.cpp $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $^ $(LDFLAGS) $(LDLIBS) -o $@
-
-
-.PHONY: test-decimal
-test-decimal:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/integer.cpp src/decimal.cpp tests/decimal.cpp $(LDFLAGS) -o "$$executable"; \
-	"$$executable"
-
-
-.PHONY: test-blob-stream
-test-blob-stream:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/profile_writer.cpp src/blob_stream.cpp tests/blob_stream.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
-	"$$executable"
-
-.PHONY: test-revisions
-test-revisions:
-	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp tests/revisions.cpp $(LDFLAGS) $(LDLIBS) -o "$$scratch/test"; \
-	"$$scratch/test" "$$scratch/revisions"
-
-.PHONY: test-compression
-test-compression:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude src/compression.cpp src/transform.cpp tests/compression.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
-	"$$executable"
-
-.PHONY: test-numeric
-test-numeric:
-	@set -eu; executable=$$(mktemp); trap 'rm -f "$$executable"' EXIT; \
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/semantic_delta.cpp src/writer.cpp src/profile_writer.cpp tests/numeric.cpp $(LDFLAGS) $(LDLIBS) -o "$$executable"; \
-	"$$executable"
