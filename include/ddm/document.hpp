@@ -95,6 +95,9 @@ struct ReadLimits {
     std::uint64_t max_reader_allocation_bytes = 1024ULL * 1024 * 1024;
     // Optional unified operation budget and cancellation context.
     std::shared_ptr<OperationContext> context{};
+    // Nonzero scans list modes 0 and 1 at open and indexes every Nth frame.
+    // Zero keeps lazy frame discovery and allocates no checkpoints.
+    std::uint64_t list_checkpoint_interval = 0;
 };
 
 enum class RootKind { fields, list, sections, mixed };

@@ -419,6 +419,7 @@ struct DocumentReader::State {
         std::uint64_t stride;
     };
     std::vector<Block> blocks;
+    std::vector<std::uint64_t> list_checkpoints;
     std::vector<Block> runs;
     struct Extent {
         std::uint64_t offset;
@@ -3516,7 +3517,7 @@ struct DocumentReader::State {
         }
 
         std::optional<FieldValue> selected;
-        visit_sized_list(index, [&](auto ordinal, auto type, auto offset, auto length) {
+        visit_sized_list(index, [&](auto ordinal, auto, auto type, auto offset, auto length) {
             auto value = read_value(type, offset, length, budget);
             if (index) {
                 selected = std::move(value);
@@ -3529,14 +3530,23 @@ struct DocumentReader::State {
     template<class Visit>
     void visit_sized_list(std::optional<std::uint64_t> index, Visit visit) const {
         auto offset = body;
-        for (std::uint64_t i = 0; i < field_count; ++i) {
+        std::uint64_t first = 0;
+        if (index && !list_checkpoints.empty()) {
+            const auto slot = *index / limits.list_checkpoint_interval;
+            if (slot != 0) {
+                first = slot * limits.list_checkpoint_interval;
+                offset = list_checkpoints[static_cast<std::size_t>(slot - 1)];
+            }
+        }
+        for (auto i = first; i < field_count; ++i) {
+            const auto frame = offset;
             checkpoint(offset);
             try {
                 const auto type = mode == 0 ? read_uint(offset, type_width) : common_type;
                 const auto length = mode == 2 ? stride : read_uint(offset, length_width);
                 check_range(offset, length);
                 if (!index || *index == i) {
-                    if (!visit(i, type, offset, length) || index) {
+                    if (!visit(i, frame, type, offset, length) || index) {
                         return;
                     }
                 }
@@ -3551,6 +3561,26 @@ struct DocumentReader::State {
         if (offset != size) {
             fail(Code::invalid_structure, offset);
         }
+    }
+
+    void index_list_frames(ValidationBudget& budget) {
+        const auto interval = limits.list_checkpoint_interval;
+        if (interval == 0 || root != RootKind::list || mode > 1) {
+            return;
+        }
+        // The first frame is always at body. Only store later boundaries.
+        const auto count = field_count == 0 ? 0 : (field_count - 1) / interval;
+        if (count > list_checkpoints.max_size()) {
+            fail(Code::resource_limit, body);
+        }
+        budget.allocate(count * sizeof(std::uint64_t), body);
+        list_checkpoints.reserve(static_cast<std::size_t>(count));
+        visit_sized_list(std::nullopt, [&](auto ordinal, auto frame, auto, auto, auto) {
+            if (ordinal != 0 && ordinal % interval == 0) {
+                list_checkpoints.push_back(frame);
+            }
+            return true;
+        });
     }
 
     std::vector<FieldValue> collect_list(std::size_t budget) const {
@@ -3585,7 +3615,7 @@ struct DocumentReader::State {
             return read_value(type, offset, length);
         };
         if (mode <= 2) {
-            visit_sized_list(std::nullopt, [&](auto, auto type, auto offset, auto length) {
+            visit_sized_list(std::nullopt, [&](auto, auto, auto type, auto offset, auto length) {
                 append(bounded_value(type, offset, length));
                 return true;
             });
@@ -3884,6 +3914,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             state->common_type = state->read_uint(state->body, state->type_width);
             state->observe_descriptor(state->common_type, type_offset);
         }
+        state->index_list_frames(budget);
         if (state->mode == 2) {
             const auto stride_offset = state->body;
             state->stride = state->read_uint(state->body, state->length_width);

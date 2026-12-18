@@ -701,6 +701,65 @@ void test_validation_budgets() {
               DocumentErrorCode::resource_limit, "bound the file extent when opening");
 }
 
+void test_list_checkpoints() {
+    using namespace ddm;
+    constexpr MetadataWidths widths{3, 3, 3, 3, 3};
+    constexpr std::array text{B{65}, B{66}, B{67}};
+    const RecordValueInput empty{ValueType::string, {}};
+    const RecordValueInput word{ValueType::string, text};
+    const RecordValueInput null{ValueType::null, {}};
+    for (const auto profile : {Profile::standard, Profile::packed}) {
+        for (const auto layout : {SequenceLayout::heterogeneous, SequenceLayout::variable}) {
+            if (profile == Profile::packed && layout == SequenceLayout::heterogeneous) {
+                continue;
+            }
+            const std::array items{word, empty, layout == SequenceLayout::heterogeneous ? null : word,
+                                   empty, word, empty, word};
+            auto bytes = std::get<std::vector<B>>(encode_sequence(
+                profile, layout, word.type, items, widths));
+            for (const auto step : {1U, 2U, 3U, 7U, 100U}) {
+                const auto indexed = std::get<DocumentReader>(DocumentReader::open_memory(
+                    bytes, {.list_checkpoint_interval = step}));
+                for (auto i = items.size(); i-- > 0;) {
+                    const auto item = std::get<std::optional<FieldValue>>(indexed.at(i));
+                    check(item && item->type == items[i].type && std::ranges::equal(item->bytes, items[i].bytes),
+                          "checkpoint preserves variable frame");
+                }
+                check(!std::get<std::optional<FieldValue>>(indexed.at(items.size())), "index past end");
+                std::size_t next = 0;
+                check(!indexed.visit_list([&](auto i, const auto&) { return next++ == i; }) &&
+                      next == items.size(), "indexed iteration still starts at zero");
+            }
+            bytes.push_back(B{0});
+            const auto extra = DocumentReader::open_memory(bytes, {.list_checkpoint_interval = 2});
+            check(std::get<DocumentError>(extra).code == DocumentErrorCode::invalid_structure,
+                  "index rejects trailing bytes");
+            bytes.pop_back();
+            bytes.pop_back();
+            const auto broken = DocumentReader::open_memory(bytes, {.list_checkpoint_interval = 2});
+            const auto& error = std::get<DocumentError>(broken);
+            check(error.code == DocumentErrorCode::truncated_input && error.path.logical_index == 6,
+                  "index detects truncated last item");
+        }
+    }
+    const auto zero = std::get<std::vector<B>>(encode_sequence(
+        Profile::standard, SequenceLayout::variable, word.type, {}, widths));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(zero, {.list_checkpoint_interval = 1}));
+    check(!std::get<std::optional<FieldValue>>(reader.at(0)), "no checkpoints on empty input");
+
+    const std::vector<RecordValueInput> many(4096, empty);
+    const auto batch = std::get<std::vector<B>>(encode_sequence(
+        Profile::standard, SequenceLayout::variable, word.type, many, widths));
+    ReadLimits limits;
+    limits.max_reader_allocation_bytes = 24576;
+    limits.list_checkpoint_interval = 1;
+    check(std::get<DocumentError>(DocumentReader::open_memory(batch, limits)).code ==
+          DocumentErrorCode::resource_limit, "dense index charged to reader");
+    limits.list_checkpoint_interval = 64;
+    check(std::holds_alternative<DocumentReader>(DocumentReader::open_memory(batch, limits)),
+          "sparse index fits reader limit");
+}
+
 void test_list_visit() {
     using namespace ddm;
     constexpr std::array a{B{7}};
@@ -3475,6 +3534,7 @@ int main(int argc, char** argv) {
     test_container_scoped_writer();
     test_hybrid_schema();
     test_authenticated_blob();
+    test_list_checkpoints();
     test_list_visit();
     test_standard_mixed_writer();
     test_validation_budgets();
