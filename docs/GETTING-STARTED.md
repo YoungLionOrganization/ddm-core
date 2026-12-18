@@ -464,3 +464,12 @@ the caller-controlled block directory stable during these operations.
 Run `ddm-inspect blob-extract FILE OFFSET LENGTH > output.bin` to stream
 a binary range. If extraction fails, the file can contain a verified
 prefix. Publish the destination only after the command succeeds.
+
+## Check StandardDDM version compatibility
+
+From a full Core checkout on Linux with a C++20 compiler, run
+`python3 tests/version_skew.py /path/to/ddm-inspect`. The test builds
+the historical 1.0 reader and writer at `9f97a94` in a temporary directory.
+It checks exact writer bytes, reads a UINT before and after changing
+widths with the current CLI, then verifies that the legacy reader refuses
+the 1.1 upgrade. The test uses only local Git objects.

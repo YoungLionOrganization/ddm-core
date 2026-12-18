@@ -104,6 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Read tested revisions
         id: pins
@@ -148,6 +149,9 @@ jobs:
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
             --implementation-revision "$GITHUB_SHA" --report conformance-results.json --matrix "$GITHUB_STEP_SUMMARY"
+      - name: Cross-read StandardDDM with the last 1.0-only Core revision
+        if: matrix.providers == 'disabled'
+        run: python3 tests/version_skew.py "$RUNNER_TEMP/conformance-install/bin/ddm-inspect"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
