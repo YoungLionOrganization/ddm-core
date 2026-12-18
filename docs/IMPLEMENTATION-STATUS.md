@@ -27,6 +27,25 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/dc0e345a4c99e916fc604e8f065febf31aca6dbec03f3d737c1fb7cd6332e0fa) · [Release gate](RELEASING.md)
 
+### Publication and cleanup (12.2.3, 12.2.4)
+
+At `54f532d`, `src/storage.cpp` checks output limits before committing
+documents, snapshots, streamed deltas, reconstructions and block restores.
+`tests/document.cpp` reproduced replacement despite an error under the
+previous ordering. It now checks old bytes and fresh-path absence, as
+does `tests/revisions.cpp` for provider-dependent operations.
+The [platform contract](GETTING-STARTED.md#publishing-files-safely-1223)
+at `da0c52a` describes name conflicts, staging permissions and sync scope.
+
+At `89814fa`, Linux CMake tests in `tests/publication.cpp` use linker
+wrappers to inject temporary creation collision, disk full, short write,
+interrupted and failed file sync, failed rename, failed parent sync and
+cancellation after creation. They verify old or new contents, temporary
+name cleanup, lease release and descriptor closure. The cancellation
+control exposed a leaked descriptor before the fix. Both Linux provider
+configurations passed 13/13 tests. Short reads, allocation and mapping
+faults and broader platform crash testing remain open.
+
 ### Stored section streaming (9.1.7)
 
 At Core `8643b93`, `DocumentReader::stream_section_bytes` in `src/document.cpp`
