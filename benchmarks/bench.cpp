@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "ddm/binary.hpp"
 #include "ddm/document.hpp"
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
@@ -106,7 +107,7 @@ public:
     explicit Benchmark(unsigned iterations) : iterations_(iterations) {}
 
     template<class Work>
-    void time(std::string_view dataset, std::string_view operation, std::size_t operations,
+    double time(std::string_view dataset, std::string_view operation, std::size_t operations,
               std::size_t logical_bytes, Work work) const {
         using Clock = std::chrono::steady_clock;
         const auto expected = work(0);
@@ -131,6 +132,7 @@ public:
                   << operations << ',' << logical_bytes << ',' << median * 1e3 << ','
                   << samples.front() * 1e3 << ',' << seconds_per_operation * 1e9 << ','
                   << mib_per_second << ',' << expected << '\n';
+        return median;
     }
 
 private:
@@ -170,6 +172,102 @@ std::uint64_t sample_value(const ddm::FieldValue& value) {
     }
     return type + value.bytes.size() + std::to_integer<unsigned>(value.bytes.front()) +
            std::to_integer<unsigned>(value.bytes.back());
+}
+
+void benchmark_layouts(const Benchmark& benchmark) {
+    using Layout = ddm::PackedUIntLayout;
+    constexpr std::size_t count = 1024;
+    constexpr std::size_t probes = 128;
+    constexpr auto payload = count * sizeof(std::uint64_t);
+    struct Sample {
+        std::string_view name;
+        double seconds;
+        std::uint64_t peak;
+        std::size_t bytes;
+    };
+    constexpr std::array work{"encode", "sequential", "random", "replace_rewrite"};
+    for (const std::string_view dataset : {"short_runs", "rare_wide"}) {
+        std::vector<std::uint64_t> values(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            values[i] = dataset == "short_runs" ? i / 16 : i % 97 == 0 ? (1ULL << 60) : i % 17;
+        }
+        std::array<std::vector<Sample>, work.size()> samples;
+        for (const auto& [layout, name] : {std::pair{Layout::fixed, "fixed"},
+                 std::pair{Layout::variable, "variable"}, std::pair{Layout::bit_packed, "bitpack"},
+                 std::pair{Layout::run_length, "rle"}}) {
+            const auto encoded = require(ddm::encode_packed_uint(values, mebibyte, {}, {}, layout));
+            const auto reader = require(DocumentReader::open_memory(encoded.bytes));
+            require_success(reader.validate_all());
+            const auto number = [](const ddm::FieldValue& item) {
+                ddm::BinaryReader source(item.bytes);
+                std::uint64_t result = 0;
+                check(item.type == ValueType::unsigned_integer &&
+                      source.read_uint_le(item.bytes.size(), result) == ddm::BinaryError::none,
+                      "expected machine UINT");
+                return result;
+            };
+            for (std::size_t op = 0; op < work.size(); ++op) {
+                std::uint64_t peak = 0;
+                const auto measure = [&](unsigned) {
+                    const auto context = ddm::OperationContext::create();
+                    std::uint64_t checksum = 0;
+                    if (op == 0) {
+                        const auto output = require(ddm::encode_packed_uint(values, mebibyte, {}, context, layout));
+                        check(output.bytes == encoded.bytes, "unstable layout");
+                        checksum = output.bytes.size();
+                    } else {
+                        const auto source = require(DocumentReader::open_memory(encoded.bytes, {.context = context}));
+                        if (op == 2) {
+                            for (std::size_t j = 0; j < probes; ++j) {
+                                const auto i = (j * 997) % count;
+                                const auto value = number(present(require(source.at(i))));
+                                check(value == values[i], "random value mismatch");
+                                checksum += value;
+                            }
+                        } else {
+                            const auto items = require(source.list_values());
+                            check(items.size() == count, "unexpected row count");
+                            std::vector<std::uint64_t> edited;
+                            if (op == 3) {
+                                edited.reserve(count);
+                            }
+                            for (std::size_t i = 0; i < count; ++i) {
+                                const auto value = number(items[i]);
+                                check(value == values[i], "sequential value mismatch");
+                                checksum += value;
+                                if (op == 3) {
+                                    edited.push_back(value);
+                                }
+                            }
+                            if (op == 3) {
+                                edited[count / 2] ^= 1;
+                                const auto changed = require(ddm::encode_packed_uint(edited, mebibyte, {}, context, layout));
+                                const auto verified = require(DocumentReader::open_memory(changed.bytes, {.context = context}));
+                                check(number(present(require(verified.at(count / 2)))) == edited[count / 2],
+                                      "changed value mismatch");
+                                checksum = changed.bytes.size();
+                            }
+                        }
+                    }
+                    peak = std::max(peak, context->usage().peak_allocated_bytes);
+                    return checksum;
+                };
+                const auto seconds = benchmark.time(dataset, std::string(name) + "_" + work[op],
+                    op == 2 ? probes : op == 1 ? count : 1, op == 2 ? probes * sizeof(std::uint64_t) : payload, measure);
+                samples[op].push_back({name, seconds, peak, encoded.bytes.size()});
+            }
+        }
+        for (std::size_t op = 0; op < work.size(); ++op) {
+            auto& group = samples[op];
+            std::ranges::sort(group, [](const Sample& a, const Sample& b) {
+                return a.seconds != b.seconds ? a.seconds < b.seconds : a.peak < b.peak;
+            });
+            for (const auto& sample : group) {
+                std::cout << "rank," << dataset << ',' << work[op] << ',' << sample.name << ','
+                          << sample.seconds * 1e3 << ',' << sample.peak << ',' << sample.bytes << '\n';
+            }
+        }
+    }
 }
 
 void benchmark_lists(const Benchmark& benchmark) {
@@ -661,8 +759,8 @@ int main(int argc, char** argv) {
     try {
         unsigned iterations = 3;
         const auto suite = argc > 2 ? std::string_view(argv[2]) : "all";
-        constexpr std::array suites{"all", "uint", "lists", "records", "strings", "blob", "snapshots"};
-        constexpr std::string_view usage = "usage: ddm-bench [iterations 1-100] [all|uint|lists|records|strings|blob|snapshots]";
+        constexpr std::array suites{"all", "uint", "layouts", "lists", "records", "strings", "blob", "snapshots"};
+        constexpr std::string_view usage = "usage: ddm-bench [iterations 1-100] [all|uint|layouts|lists|records|strings|blob|snapshots]";
         if (argc > 1 && std::string_view(argv[1]) == "--help") {
             std::cout << usage << '\n';
             return 0;
@@ -685,6 +783,10 @@ int main(int argc, char** argv) {
         const ScratchDirectory scratch;
         if (suite == "all" || suite == "uint") {
             benchmark_uint(benchmark, scratch);
+        }
+        if (suite == "all" || suite == "layouts") {
+            std::cout << "# rank,dataset,workload,layout,median_ms,context_peak_bytes,file_bytes\n";
+            benchmark_layouts(benchmark);
         }
         if (suite == "all" || suite == "lists") {
             benchmark_lists(benchmark);

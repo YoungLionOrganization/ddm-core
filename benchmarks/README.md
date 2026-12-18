@@ -17,7 +17,7 @@ c++ -std=c++20 -O2 -Iinclude benchmarks/bench.cpp src/*.cpp -o /tmp/ddm-bench
 /tmp/ddm-bench 3 all
 ```
 
-Acceptable suites are `all`, `uint`, `lists`, `records`, `strings`, `blob`, and
+Acceptable suites are `all`, `uint`, `layouts`, `lists`, `records`, `strings`, `blob`, and
 `snapshots`. The default is three measured samples per operation and one
 discarded warmup. The runner accepts 1 to 100 samples. It puts file-backed
 fixtures in a unique directory under the system temporary directory and removes
@@ -36,6 +36,7 @@ output. With CMake, a build with `--verbose` gives the compile and link commands
 
 | Suite | Deterministic data | Measured operations |
 | --- | --- | --- |
+| `layouts` | 1,024 UINTs in runs of 16 or with a 61-bit outlier every 97 values. | Compare four forced Packed layouts for encoding, sequential reads, 128 random probes and a one-item rewrite. |
 | `lists` | 2,048 Standard mode 1 strings cycling through lengths 0–3. | Open with and without 32-item checkpoints, read every ordinal in a fixed permutation and visit the list once. |
 | `uint` | 1,000,000 UINT values with three-byte logical representations. A fixed-seed generator also selects 4,096 indices. | PackedDDM layout selection and encoding, sequential materialization from memory and a true mapping, random lookup from memory, file I/O and a true mapping. |
 | `records` | 512 records with a three-byte UINT, a signed 16-byte INT and a three-byte string. A nullable version replaces half the strings with NULL. A second fixture wraps two levels of nested records in 64 ContainerDDM sections. | Same fixed records encoded, validated and decoded under StandardDDM, SchemaDDM and PackedDDM. SchemaDDM presence layout, ContainerDDM encode and validate, and nested lookup with and without a container. |
@@ -96,3 +97,21 @@ with `-lzstd -lcrypto`. These are medians from `ddm-bench 3 all`.
 | Apply the four-step delta chain | 7.360 ms | 106 bytes per delta |
 
 The run reported a process peak RSS of 143,867,904 bytes.
+
+### Packed layout rankings (8.1.8.3)
+
+Run `ddm-bench 3 layouts` for a short comparison. For each dataset and
+workload, the four `rank` rows appear in ascending median elapsed time,
+using peak allocation as the tie breaker. The last two columns show the
+maximum allocation tracked by a single Core operation context and the
+original file size in bytes. This peak excludes caller-owned vectors and
+untracked allocations. It is distinct from process RSS.
+
+Each sample uses a new context. Read samples include opening from memory.
+Sequential reads materialize all items. Random reads use the same
+permutation prefix in each layout. The rewrite sample materializes the
+list, flips the low bit of the middle value, re-encodes the whole list,
+then reopens it and checks the changed item. Encoding verifies the
+output against a warm-up encoding. These measurements include the checks
+and do not model in-place updates. Compare results on the intended host
+and build before choosing a layout.
