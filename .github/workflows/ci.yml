@@ -39,7 +39,7 @@ jobs:
         env:
           CXX: ${{ matrix.compiler }}
           CXXFLAGS: -O2 -Wall -Wextra -Wconversion -Werror
-        run: make test test-inspect
+        run: make -j2 test && make test-inspect
       - name: Check publish metadata
         run: python3 scripts/release.py check
   sanitizer:
@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - name: AddressSanitizer and UndefinedBehaviorSanitizer
-        run: make test CXX=clang++ CXXFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+        run: make -j2 test CXX=clang++ CXXFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
       - name: Exercise parser fuzz target
         run: make fuzz-smoke CXX=clang++
   windows:
