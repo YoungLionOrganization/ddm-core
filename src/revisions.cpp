@@ -5,6 +5,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/storage.hpp"
 #include "error_boundary.hpp"
+#include "revision_buffer.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -16,7 +17,7 @@ namespace {
 using Bytes = std::vector<std::byte>;
 using Code = DocumentErrorCode;
 
-DocumentResult<Bytes> read_bytes(
+DocumentResult<detail::RevisionBuffer> read_bytes(
     const std::filesystem::path& path, std::size_t max_file_bytes,
     const ReadLimits& limits) {
     const auto& context = limits.context;
@@ -53,16 +54,16 @@ DocumentResult<Bytes> read_bytes(
                                       static_cast<std::streamsize>(bytes.size())))) {
         return DocumentError{Code::io_error, 0, std::nullopt};
     }
-    return bytes;
+    return detail::RevisionBuffer{std::move(alloc_lease), std::move(bytes)};
 }
 
-DocumentResult<Bytes> read_validated_bytes(const std::filesystem::path& path,
+DocumentResult<detail::RevisionBuffer> read_validated_bytes(const std::filesystem::path& path,
                                            std::size_t max_file_bytes, const ReadLimits& limits) {
     auto bytes = read_bytes(path, max_file_bytes, limits);
     if (const auto* error = std::get_if<DocumentError>(&bytes)) {
         return *error;
     }
-    const auto opened = DocumentReader::open_memory(std::get<Bytes>(bytes), limits);
+    const auto opened = DocumentReader::open_memory(std::get<detail::RevisionBuffer>(bytes).bytes, limits);
     if (const auto* error = std::get_if<DocumentError>(&opened)) {
         return *error;
     }
@@ -161,7 +162,7 @@ std::optional<DocumentError> copy_snapshot_file(const std::filesystem::path& sou
         if (const auto* error = std::get_if<DocumentError>(&input)) {
             return *error;
         }
-        return publish_snapshot(target, std::get<Bytes>(input), limits);
+        return publish_snapshot(target, std::get<detail::RevisionBuffer>(input).bytes, limits);
     });
 }
 
@@ -174,7 +175,7 @@ std::optional<DocumentError> reencode_standard_file(
         if (const auto* error = std::get_if<DocumentError>(&input)) {
             return *error;
         }
-        const auto output = reencode_standard_fields(std::get<Bytes>(input), widths, bound, limits);
+        const auto output = reencode_standard_fields(std::get<detail::RevisionBuffer>(input).bytes, widths, bound, limits);
         if (const auto* error = std::get_if<DocumentError>(&output)) {
             return *error;
         }
@@ -195,8 +196,8 @@ std::optional<DocumentError> create_delta_file(const std::filesystem::path& base
         if (const auto* error = std::get_if<DocumentError>(&revised_file)) {
             return *error;
         }
-        const std::span<const std::byte> base_bytes = std::get<Bytes>(base_file);
-        const std::span<const std::byte> revised_bytes = std::get<Bytes>(revised_file);
+        const std::span<const std::byte> base_bytes = std::get<detail::RevisionBuffer>(base_file).bytes;
+        const std::span<const std::byte> revised_bytes = std::get<detail::RevisionBuffer>(revised_file).bytes;
         const auto base_digest = document_digest(base_bytes, limits.context);
         if (const auto* error = std::get_if<DocumentError>(&base_digest)) {
             return *error;
@@ -240,18 +241,18 @@ std::optional<DocumentError> compact_delta_chain(
             if (const auto* error = std::get_if<DocumentError>(&patch)) {
                 return *error;
             }
-            const auto opened = DocumentReader::open_memory(std::get<Bytes>(patch), limits);
+            const auto opened = DocumentReader::open_memory(std::get<detail::RevisionBuffer>(patch).bytes, limits);
             if (const auto* error = std::get_if<DocumentError>(&opened)) {
                 return *error;
             }
-            auto next = reconstruct_delta_document(std::get<Bytes>(current), std::get<DocumentReader>(opened),
-                                                   max_file_bytes, limits);
+            auto next = detail::reconstruct_revision(std::get<detail::RevisionBuffer>(current).bytes,
+                                                     std::get<DocumentReader>(opened), max_file_bytes, limits);
             if (const auto* error = std::get_if<DocumentError>(&next)) {
                 return *error;
             }
             current = std::move(next);
         }
-        return publish_snapshot(target, std::get<Bytes>(current), limits);
+        return publish_snapshot(target, std::get<detail::RevisionBuffer>(current).bytes, limits);
     });
 }
 

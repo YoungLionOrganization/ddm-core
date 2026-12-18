@@ -6,6 +6,7 @@
 #include "ddm/revisions.hpp"
 #include "error_boundary.hpp"
 #include "stream_io.hpp"
+#include "revision_buffer.hpp"
 #include "header.hpp"
 #include "width_plan.hpp"
 
@@ -490,7 +491,7 @@ std::optional<DocumentError> publish_durable_snapshot(const std::filesystem::pat
 
 namespace {
 
-DocumentResult<std::vector<std::byte>> reconstruct_snapshot(
+DocumentResult<detail::RevisionBuffer> reconstruct_snapshot(
     std::span<const std::byte> base, const Sha256Digest& expected_base,
     std::span<const DeltaEdit> edits, std::size_t max_output_bytes, const ReadLimits& limits) {
     detail::context_checkpoint(limits.context);
@@ -549,7 +550,7 @@ DocumentResult<std::vector<std::byte>> reconstruct_snapshot(
     if (limits.context) {
         detail::require_status(limits.context->charge_output(output.size()));
     }
-    return output;
+    return detail::RevisionBuffer{std::move(alloc_lease), std::move(output)};
 }
 
 }  // namespace
@@ -563,14 +564,24 @@ std::optional<DocumentError> apply_snapshot_delta(
         if (const auto* error = std::get_if<DocumentError>(&output)) {
             return *error;
         }
-        return publish_snapshot(target, std::get<std::vector<std::byte>>(output), limits);
+        return publish_snapshot(target, std::get<detail::RevisionBuffer>(output).bytes, limits);
     });
 }
 
 DocumentResult<std::vector<std::byte>> reconstruct_delta_document(
     std::span<const std::byte> base, const DocumentReader& delta,
     std::size_t max_output_bytes, ReadLimits limits) {
-    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+    auto result = detail::reconstruct_revision(base, delta, max_output_bytes, std::move(limits));
+    if (const auto* error = std::get_if<DocumentError>(&result)) {
+        return *error;
+    }
+    return std::move(std::get<detail::RevisionBuffer>(result).bytes);
+}
+
+DocumentResult<detail::RevisionBuffer> detail::reconstruct_revision(
+    std::span<const std::byte> base, const DocumentReader& delta,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<detail::RevisionBuffer> {
         if (!limits.context) {
             limits.context = delta.operation_context();
         }
@@ -605,7 +616,7 @@ DocumentResult<std::vector<std::byte>> reconstruct_delta_document(
         if (const auto* error = std::get_if<DocumentError>(&output)) {
             return *error;
         }
-        const auto& bytes = std::get<std::vector<std::byte>>(output);
+        const auto& bytes = std::get<detail::RevisionBuffer>(output).bytes;
         const auto digest = sha256(bytes);
         const auto* target_digest = std::get_if<Sha256Digest>(&digest);
         if (bytes.size() != info->target_bytes || !target_digest || *target_digest != info->target_digest) {
@@ -629,11 +640,11 @@ std::optional<DocumentError> apply_delta_document(
         if (!limits.context) {
             limits.context = delta.operation_context();
         }
-        const auto reconstructed = reconstruct_delta_document(base, delta, max_output_bytes, limits);
+        const auto reconstructed = detail::reconstruct_revision(base, delta, max_output_bytes, limits);
         if (const auto* error = std::get_if<DocumentError>(&reconstructed)) {
             return *error;
         }
-        return publish_snapshot(target, std::get<std::vector<std::byte>>(reconstructed), limits);
+        return publish_snapshot(target, std::get<detail::RevisionBuffer>(reconstructed).bytes, limits);
     });
 }
 

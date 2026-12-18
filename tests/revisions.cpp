@@ -405,6 +405,15 @@ void exercise_operation_context(const std::filesystem::path& directory) {
     check(short_read.context->usage().input_bytes == base_bytes.size() && !std::filesystem::exists(oversized),
           "read the exact-limit base only");
 
+    // The base and a patch are live at the same time. Each fits separately.
+    auto live = OperationContext::create({.max_live_allocated_bytes =
+        base_bytes.size() + revised_bytes.size() - 1});
+    check_error(compact_delta_chain(base, large_patch, oversized, 1, 4096, {.context = live}),
+                Code::resource_limit, "budget the overlapping base and patch before decoding");
+    check(live->usage().live_allocated_bytes == 0 && live->usage().allocated_bytes == base_bytes.size() &&
+              !std::filesystem::exists(oversized),
+          "release the base and do not allocate a patch beyond the live budget");
+
     auto ctx = OperationContext::create();
     check(!publish_document(published, base_bytes, {.context = ctx}),
           "publish snapshot under OperationContext");
