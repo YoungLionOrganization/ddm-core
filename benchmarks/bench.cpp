@@ -172,6 +172,49 @@ std::uint64_t sample_value(const ddm::FieldValue& value) {
            std::to_integer<unsigned>(value.bytes.back());
 }
 
+void benchmark_lists(const Benchmark& benchmark) {
+    constexpr std::string_view dataset = "variable_strings";
+    constexpr std::size_t count = 2048;
+    constexpr std::array text{Byte{65}, Byte{66}, Byte{67}};
+    std::vector<ddm::RecordValueInput> items;
+    for (std::size_t i = 0; i < count; ++i) {
+        items.push_back({ValueType::string, std::span{text}.first(i % 4)});
+    }
+    constexpr auto payload = count * 3 / 2;
+    const auto bytes = require(ddm::encode_sequence(Profile::standard, SequenceLayout::variable,
+        ValueType::string, items, {1, 1, 2, 1, 2}));
+    const auto open = [&](std::uint64_t interval) {
+        return require(DocumentReader::open_memory(bytes, {.list_checkpoint_interval = interval}));
+    };
+    const auto plain = open(0);
+    const auto sparse = open(32);
+    const auto read = [&](const DocumentReader& reader) {
+        std::uint64_t sum = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto index = (i * 997) % count;
+            const auto value = present(require(reader.at(index)));
+            check(std::ranges::equal(value.bytes, items[index].bytes), "wrong indexed string");
+            sum += sample_value(value);
+        }
+        return sum;
+    };
+    benchmark.time(dataset, "open_lazy", 1, bytes.size(),
+                   [&](unsigned) { return open(0).info().entry_count; });
+    benchmark.time(dataset, "open_index_32", 1, bytes.size(),
+                   [&](unsigned) { return open(32).info().entry_count; });
+    benchmark.time(dataset, "random_lazy", count, payload, [&](unsigned) { return read(plain); });
+    benchmark.time(dataset, "random_index_32", count, payload, [&](unsigned) { return read(sparse); });
+    benchmark.time(dataset, "visit", count, payload, [&](unsigned) {
+        std::uint64_t sum = 0;
+        require_success(plain.visit_list([&](auto index, const auto& value) {
+            check(std::ranges::equal(value.bytes, items[index].bytes), "wrong visited string");
+            sum += sample_value(value);
+            return true;
+        }));
+        return sum;
+    });
+}
+
 void benchmark_uint(const Benchmark& benchmark, const ScratchDirectory& scratch) {
     constexpr std::string_view dataset = "million_uint";
     constexpr std::size_t count = 1'000'000;
@@ -618,8 +661,8 @@ int main(int argc, char** argv) {
     try {
         unsigned iterations = 3;
         const auto suite = argc > 2 ? std::string_view(argv[2]) : "all";
-        constexpr std::array suites{"all", "uint", "records", "strings", "blob", "snapshots"};
-        constexpr std::string_view usage = "usage: ddm-bench [iterations 1-100] [all|uint|records|strings|blob|snapshots]";
+        constexpr std::array suites{"all", "uint", "lists", "records", "strings", "blob", "snapshots"};
+        constexpr std::string_view usage = "usage: ddm-bench [iterations 1-100] [all|uint|lists|records|strings|blob|snapshots]";
         if (argc > 1 && std::string_view(argv[1]) == "--help") {
             std::cout << usage << '\n';
             return 0;
@@ -642,6 +685,9 @@ int main(int argc, char** argv) {
         const ScratchDirectory scratch;
         if (suite == "all" || suite == "uint") {
             benchmark_uint(benchmark, scratch);
+        }
+        if (suite == "all" || suite == "lists") {
+            benchmark_lists(benchmark);
         }
         if (suite == "all" || suite == "records") {
             benchmark_records(benchmark);

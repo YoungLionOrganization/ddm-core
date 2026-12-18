@@ -17,7 +17,7 @@ c++ -std=c++20 -O2 -Iinclude benchmarks/bench.cpp src/*.cpp -o /tmp/ddm-bench
 /tmp/ddm-bench 3 all
 ```
 
-Acceptable suites are `all`, `uint`, `records`, `strings`, `blob`, and
+Acceptable suites are `all`, `uint`, `lists`, `records`, `strings`, `blob`, and
 `snapshots`. The default is three measured samples per operation and one
 discarded warmup. The runner accepts 1 to 100 samples. It puts file-backed
 fixtures in a unique directory under the system temporary directory and removes
@@ -36,6 +36,7 @@ output. With CMake, a build with `--verbose` gives the compile and link commands
 
 | Suite | Deterministic data | Measured operations |
 | --- | --- | --- |
+| `lists` | 2,048 Standard mode 1 strings cycling through lengths 0–3. | Open with and without 32-item checkpoints, read every ordinal in a fixed permutation and visit the list once. |
 | `uint` | 1,000,000 UINT values with three-byte logical representations. A fixed-seed generator also selects 4,096 indices. | PackedDDM layout selection and encoding, sequential materialization from memory and a true mapping, random lookup from memory, file I/O and a true mapping. |
 | `records` | 512 records with a three-byte UINT, a signed 16-byte INT and a three-byte string. A nullable version replaces half the strings with NULL. A second fixture wraps two levels of nested records in 64 ContainerDDM sections. | Same fixed records encoded, validated and decoded under StandardDDM, SchemaDDM and PackedDDM. SchemaDDM presence layout, ContainerDDM encode and validate, and nested lookup with and without a container. |
 | `strings` | A 4 MiB string, 16,384 strings drawn from four 128-byte values, and a variant with every eighth item replaced by NULL. | StandardDDM encode and decode, StandardDDM to PackedDDM dictionary conversion, dictionary reads and StandardDDM offset-based nullable reads and writes. |
