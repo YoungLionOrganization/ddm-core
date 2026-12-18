@@ -139,7 +139,7 @@ if(DDM_BUILD_TESTS)
         add_executable(ddm-test-publication tests/publication.cpp)
         target_link_libraries(ddm-test-publication PRIVATE ddm-core)
         target_link_options(ddm-test-publication PRIVATE
-            "LINKER:--wrap=fsync,--wrap=rename,--wrap=write,--wrap=mkstemp")
+            "LINKER:--wrap=fsync,--wrap=rename,--wrap=write,--wrap=mkstemp,--wrap=mmap")
         add_test(NAME publication COMMAND ddm-test-publication "${CMAKE_CURRENT_BINARY_DIR}/test-publication")
     endif()
     add_executable(ddm-test-revisions tests/revisions.cpp)

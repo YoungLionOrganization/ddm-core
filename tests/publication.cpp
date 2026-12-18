@@ -11,11 +11,14 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <new>
+#include <sstream>
 #include <unistd.h>
 
 namespace {
-enum class Fault { none, collision, cancel, short_write, full, flush, interrupt, replace, directory };
+enum class Fault { none, mapping, collision, cancel, short_write, full, flush, interrupt, replace, directory };
 Fault fault = Fault::none;
 int staged = -1;
 bool injected = false;
@@ -30,6 +33,18 @@ void check(bool ok, const char* message) {
 }  // namespace
 
 extern "C" {
+#ifndef DDM_DISABLE_MMAP
+void* __real_mmap(void*, size_t, int, int, int, off_t);
+
+void* __wrap_mmap(void* addr, size_t size, int prot, int flags, int fd, off_t offset) {
+    if (fault == Fault::mapping && fd >= 0 && prot == PROT_READ) {
+        injected = true;
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    return __real_mmap(addr, size, prot, flags, fd, offset);
+}
+#endif
 int __real_mkstemp(char*);
 int __real_fsync(int);
 int __real_rename(const char*, const char*);
@@ -129,6 +144,37 @@ int main(int argc, char** argv) {
             verify(before);
         }
     }
+    // Fail after directory staging but before any payload is committed.
+    struct NoMemory : std::streambuf {
+        std::streamsize xsgetn(char*, std::streamsize) override { throw std::bad_alloc{}; }
+    } failing;
+    std::istream exhausted(&failing);
+    exhausted.exceptions(std::ios::badbit);
+    std::istringstream short_input("x");
+    for (const auto& [source, expected] : {
+             std::pair<std::istream*, DocumentErrorCode>{&short_input, DocumentErrorCode::truncated_input},
+             std::pair<std::istream*, DocumentErrorCode>{&exhausted, DocumentErrorCode::resource_limit}}) {
+        const auto context = OperationContext::create();
+        const std::array sections{StreamedSection{3, 0xff, false, *source, 2}};
+        const auto error = publish_streamed_container(target, sections, 1024, {.context = context});
+        check(error && error->code == expected && context->usage().temp_storage_bytes == 0 &&
+              context->usage().live_allocated_bytes == 0, "stream failure must release staging resources");
+        verify(before);
+    }
+#ifndef DDM_DISABLE_MMAP
+    fault = Fault::mapping;
+    injected = false;
+    const auto context = OperationContext::create();
+    {
+        const auto opened = DocumentReader::open_mapped(target, {.context = context});
+        fault = Fault::none;
+        const auto* reader = std::get_if<DocumentReader>(&opened);
+        check(injected && reader && !reader->is_mapped() && !reader->validate_all(),
+              "mapping allocation failure falls back to buffered validation");
+    }
+    check(context->usage().retained_bytes == 0, "mapping failure releases retained budget");
+    verify(before);
+#endif
     fs::remove(target);
     fs::remove(directory);
 }
