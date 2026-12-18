@@ -25,7 +25,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 238 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/d3350fde0bdd8e7fdb0b28fd86c73905f551a5ad840d5b53a60b839cb8ecdbc7) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/523599f9c5ce2ae9f75113592580d6a64b0e70dc830bc9c7bd1f1b6eba967955) · [Release gate](RELEASING.md)
 
 ### Standard list coverage and traversal (6.2.4, 6.2.5)
 
@@ -39,7 +39,18 @@ counted 457 distinct assertions. These are candidate fixtures pending review.
 
 `DocumentReader::visit_list` in `src/document.cpp` scans modes 0–4 once.
 `tests/document.cpp` exercises limits, early stop and malformed tails.
-Both builds passed 12/12 CTest tests. Random access checkpoints remain open.
+Both builds passed 12/12 CTest tests. At `697efef`, opt-in sparse
+checkpoints limit the headers scanned per variable lookup to the interval.
+The same tests cover malformed tails, nulls and allocation caps. Against
+conformance `523599f`, both builds passed 238 cases including reverse
+reads and truncated opens, with 463 distinct assertions across builds.
+
+The `benchmarks/bench.cpp` lists suite at `01ad49e` measured 2,048
+variable strings in a fixed permutation. One local unoptimized GCC 14
+run (three samples, medians) took 835 ms without checkpoints and 20 ms
+with interval 32. Open cost rose from 0.005 to 0.608 ms. A visit took
+7 ms. All three reads returned checksum 214528. These are observations
+for that workload, not performance guarantees.
 
 ### Release evidence (14.4.7)
 
