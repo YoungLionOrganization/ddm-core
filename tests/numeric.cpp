@@ -477,6 +477,26 @@ int main() {
         return EXIT_FAILURE;
     }
 
+    // Even an empty document needs a bounded target-ID index.
+    const auto no_rows = std::get<std::vector<B>>(encode_schema_records(
+        {7, 1}, target, {}, SchemaLayout::presence, {1, 1, 1, 1, 1}));
+    const auto empty_source = std::get<DocumentReader>(DocumentReader::open_memory(no_rows));
+    auto duplicate_ids = target;
+    duplicate_ids.back().id = target.front().id;
+    const auto check_index = [&](OperationLimits limits, std::size_t budget, DocumentErrorCode expected) {
+        const auto ctx = OperationContext::create(limits);
+        const auto result = preview_schema_migration(empty_source, {7, 2}, duplicate_ids,
+            SchemaLayout::presence, {1, 1, 1, 1, 1}, budget, ctx);
+        const auto* failure = std::get_if<DocumentError>(&result);
+        return failure && failure->code == expected && ctx->usage().live_allocated_bytes == 0;
+    };
+    if (!check_index({}, 1, DocumentErrorCode::resource_limit) ||
+        !check_index({.max_live_allocated_bytes = 1}, 4096, DocumentErrorCode::resource_limit) ||
+        !check_index({.max_work = 0}, 4096, DocumentErrorCode::resource_limit) ||
+        !check_index({}, 4096, DocumentErrorCode::invalid_structure)) {
+        return EXIT_FAILURE;
+    }
+
     auto mig_ctx = OperationContext::create();
     {
         const auto mig_records = std::get<DocumentReader>(

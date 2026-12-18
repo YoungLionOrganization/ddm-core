@@ -6,7 +6,6 @@
 #include "reencode.hpp"
 
 #include <algorithm>
-#include <unordered_map>
 
 namespace ddm {
 namespace {
@@ -359,38 +358,57 @@ DocumentResult<std::vector<std::byte>> run_migration(
              scan_work > max_bytes)) {
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         }
+        // Descriptor lookup is needed even if there are no rows. Bound it
+        // independently of the cell count and account for each comparison.
+        std::vector<const SchemaFieldInput*> by_id;
+        std::size_t index_bytes = 0;
+        if (fields.size() > by_id.max_size() ||
+            checked_mul(fields.size(), sizeof(const SchemaFieldInput*), index_bytes) != BinaryError::none ||
+            index_bytes > remaining) {
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        remaining -= index_bytes;
         OperationContext::AllocationLease buffer_lease;
         if (context) {
             if (scan_work != 0) {
                 detail::require_status(context->charge_work(scan_work));
             }
             auto [status, acquired] =
-                OperationContext::AllocationLease::acquire(context, row_alloc + cells_alloc);
+                OperationContext::AllocationLease::acquire(context, row_alloc + cells_alloc + index_bytes);
             detail::require_status(status);
             buffer_lease = std::move(acquired);
         }
-        std::unordered_map<std::uint64_t, const SchemaFieldInput*> by_id;
+        by_id.reserve(fields.size());
         for (const auto& field : fields) {
             detail::context_checkpoint(context);
-            if (!by_id.emplace(field.id, &field).second) {
-                return DocumentError{Code::invalid_structure, 0, field.id};
+            by_id.push_back(&field);
+        }
+        const auto id_of = [&](const SchemaFieldInput* field) {
+            if (context) {
+                detail::require_status(context->charge_work(1));
             }
+            return field->id;
+        };
+        std::ranges::sort(by_id, {}, id_of);
+        const auto duplicate = std::ranges::adjacent_find(by_id, {}, id_of);
+        if (duplicate != by_id.end()) {
+            return DocumentError{Code::invalid_structure, 0, (*duplicate)->id};
         }
         for (const auto& field : current->fields) {
             detail::context_checkpoint(context);
             if (context) {
                 detail::require_status(context->charge_work(1));
             }
-            const auto found = by_id.find(field.id);
-            if (found == by_id.end()) {
+            const auto found = std::ranges::lower_bound(by_id, field.id, std::ranges::less{}, id_of);
+            if (found == by_id.end() || (*found)->id != field.id) {
                 return DocumentError{Code::constraint_violation, 0, field.id};
             }
             if (!field.default_value) {
                 continue;
             }
-            const auto& fallback = found->second->default_value;
+            const auto& fallback = (*found)->default_value;
             const auto type = static_cast<ValueType>(field.type_id);
-            if (!fallback || fallback->type != type || found->second->type != type) {
+            if (!fallback || fallback->type != type || (*found)->type != type) {
                 return DocumentError{Code::constraint_violation, 0, field.id};
             }
             const auto& old = *field.default_value;
