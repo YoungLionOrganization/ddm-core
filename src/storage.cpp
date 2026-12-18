@@ -54,6 +54,18 @@ DocumentError io_error(std::uint64_t offset = 0) {
 }
 
 #ifdef _WIN32
+struct StagedHandle {
+    HANDLE handle;
+    ~StagedHandle() {
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
+    bool finish() {
+        return CloseHandle(std::exchange(handle, INVALID_HANDLE_VALUE)) != 0;
+    }
+};
+
 std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
                                        std::span<const std::byte> bytes, TemporaryFile& temp,
                                        const std::shared_ptr<OperationContext>& context = {}) {
@@ -81,6 +93,7 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
     if (file == INVALID_HANDLE_VALUE) {
         return io_error();
     }
+    StagedHandle handle{file};
     std::size_t offset = 0;
     while (offset < bytes.size()) {
         detail::context_checkpoint(context, offset);
@@ -88,19 +101,21 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
         const auto count = static_cast<DWORD>(std::min<std::size_t>(chunk_size, bytes.size() - offset));
         DWORD written = 0;
         if (!WriteFile(file, bytes.data() + offset, count, &written, nullptr) || written == 0) {
-            CloseHandle(file);
             return io_error(offset);
         }
         offset += written;
     }
     const bool flushed = FlushFileBuffers(file) != 0;
-    const bool closed = CloseHandle(file) != 0;
+    const bool closed = handle.finish();
     return flushed && closed ? std::nullopt : std::optional{io_error(offset)};
 }
 #else
-struct DirectoryHandle {
+struct FileDescriptor {
     int fd;
-    ~DirectoryHandle() {
+    int finish() {
+        return close(std::exchange(fd, -1));
+    }
+    ~FileDescriptor() {
         if (fd >= 0) {
             close(fd);
         }
@@ -129,6 +144,7 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
     if (file < 0) {
         return io_error();
     }
+    FileDescriptor handle{file};
     temp.path = std::move(pattern);
     std::size_t offset = 0;
     while (offset < bytes.size()) {
@@ -140,13 +156,12 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
             continue;
         }
         if (written <= 0) {
-            close(file);
             return io_error(offset);
         }
         offset += static_cast<std::size_t>(written);
     }
     const bool flushed = sync_file(file);
-    const auto closed = close(file);
+    const auto closed = handle.finish();
     return flushed && closed == 0 ? std::nullopt : std::optional{io_error(offset)};
 }
 #endif
@@ -235,7 +250,7 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
             return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
         }
 #else
-        const DirectoryHandle directory_handle{
+        const FileDescriptor directory_handle{
             durable ? ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1,
         };
         if (durable && directory_handle.fd < 0) {

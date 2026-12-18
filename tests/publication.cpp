@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Linux linker wrappers affect only this test executable.
+#include "ddm/storage.hpp"
+#include "ddm/writer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <fstream>
+#include <iterator>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+enum class Fault { none, collision, cancel, short_write, full, flush, interrupt, replace, directory };
+Fault fault = Fault::none;
+int staged = -1;
+bool injected = false;
+ddm::CancellationToken token;
+
+void check(bool ok, const char* message) {
+    if (!ok) {
+        std::fprintf(stderr, "%s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+}  // namespace
+
+extern "C" {
+int __real_mkstemp(char*);
+int __real_fsync(int);
+int __real_rename(const char*, const char*);
+ssize_t __real_write(int, const void*, size_t);
+
+int __wrap_mkstemp(char* path) {
+    if (fault == Fault::collision) {
+        injected = true;
+        errno = EEXIST;
+        return -1;
+    }
+    staged = __real_mkstemp(path);
+    if (fault == Fault::cancel && staged >= 0) {
+        injected = true;
+        token.cancel();
+    }
+    return staged;
+}
+
+ssize_t __wrap_write(int fd, const void* bytes, size_t count) {
+    if (fd == staged && !injected && fault == Fault::short_write && count > 1) {
+        injected = true;
+        return __real_write(fd, bytes, 1);
+    }
+    if (fd == staged && fault == Fault::full) {
+        injected = true;
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_write(fd, bytes, count);
+}
+
+int __wrap_fsync(int fd) {
+    struct stat info{};
+    if (!injected && fstat(fd, &info) == 0) {
+        const bool directory = S_ISDIR(info.st_mode);
+        if ((directory && fault == Fault::directory) ||
+            (!directory && (fault == Fault::flush || fault == Fault::interrupt))) {
+            injected = true;
+            errno = fault == Fault::interrupt ? EINTR : EIO;
+            return -1;
+        }
+    }
+    return __real_fsync(fd);
+}
+
+int __wrap_rename(const char* from, const char* to) {
+    if (fault == Fault::replace) {
+        injected = true;
+        errno = EIO;
+        return -1;
+    }
+    return __real_rename(from, to);
+}
+}
+
+int main(int argc, char** argv) {
+    using namespace ddm;
+    namespace fs = std::filesystem;
+    check(argc == 2, "expected test directory");
+    const fs::path directory = argv[1];
+    fs::create_directories(directory);
+    const auto target = directory / "current.ddm";
+    const auto before = std::get<std::vector<std::byte>>(encode_standard_fields_v1_1({}));
+    const std::array extra{FeatureEnvelope{610, false, {std::byte{42}}}};
+    const auto after = std::get<std::vector<std::byte>>(encode_standard_fields_v1_1(
+        {}, extra));
+    const auto verify = [&](const auto& expected) {
+        std::ifstream input(target, std::ios::binary);
+        const std::string data{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        check(std::ranges::equal(std::as_bytes(std::span{data}), expected), "unexpected published bytes");
+        check(std::distance(fs::directory_iterator(directory), fs::directory_iterator{}) == 1,
+              "staged file leaked");
+    };
+    for (const auto point : {Fault::collision, Fault::full, Fault::flush, Fault::replace,
+                             Fault::short_write, Fault::interrupt, Fault::directory, Fault::cancel}) {
+        check(!publish_document(target, before), "publish original");
+        fault = point;
+        injected = false;
+        staged = -1;
+        const auto context = OperationContext::create({}, token);
+        const auto error = publish_durable_document(target, after, {.context = context});
+        fault = Fault::none;
+        check(injected && context->usage().temp_storage_bytes == 0, "expected fault and released staging lease");
+        if (staged >= 0) {
+            check(fcntl(staged, F_GETFD) == -1 && errno == EBADF, "staged descriptor leaked");
+        }
+        if (point == Fault::short_write || point == Fault::interrupt) {
+            check(!error, "retry short write or interrupted fsync");
+            verify(after);
+        } else if (point == Fault::directory) {
+            check(error && error->code == DocumentErrorCode::durability_uncertain, "report visible replacement");
+            verify(after);
+        } else {
+            const auto code = point == Fault::cancel ? DocumentErrorCode::cancelled : DocumentErrorCode::io_error;
+            check(error && error->code == code, "expected pre-publication error");
+            verify(before);
+        }
+    }
+    fs::remove(target);
+    fs::remove(directory);
+}
