@@ -305,7 +305,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 4.2.7 Implement transactional schema migration with dry-run report — [Architecture L1338–L1342](ARCHITECTURE.md#L1338-L1342)
     - [ ] 4.2.7.1 Plan source/target schema and identity mapping — [Architecture L1344–L1348](ARCHITECTURE.md#L1344-L1348)
     - [ ] 4.2.7.2 Plan logical and physical conversions independently — [Architecture L1350–L1354](ARCHITECTURE.md#L1350-L1354)
-    - [ ] 4.2.7.3 Report rewrite scope, cost and data-loss risk — [Architecture L1356–L1360](ARCHITECTURE.md#L1356-L1360)
+    - [x] 4.2.7.3 Report rewrite scope, cost and data-loss risk — [Architecture L1356–L1360](ARCHITECTURE.md#L1356-L1360)
     - [ ] 4.2.7.4 Stage, verify and publish migration — [Architecture L1362–L1366](ARCHITECTURE.md#L1362-L1366)
   - [ ] 4.2.8 Add independent migration and catalog vectors for incompatible and compatible revisions — [Architecture L1369–L1373](ARCHITECTURE.md#L1369-L1373)
 
