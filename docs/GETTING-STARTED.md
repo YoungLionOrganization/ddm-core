@@ -100,6 +100,21 @@ Index space counts against the reader allocation limit. Opening can now
 reject truncated frames or trailing bytes early. Use `validate_all()` to
 check the payloads. The default zero keeps lazy reads without an index.
 
+## Checking two fields in a record
+
+`validate_schema_relation(reader, row, {6, SchemaRelation::less_equal, 4})`
+checks that field 6 is at most field 4. The caller supplies one rule per
+call. Both IDs must be declared. The numeric relations `less`, `less_equal`
+and `equal` compare INT, UINT and DECIMAL exactly. Missing, null or
+nonnumeric operands fail at the offending ID. A false comparison fails
+at the right ID. Errors include the record ordinal and schema identity.
+
+`requires_present` means that a present left field requires a present
+right field. Explicit NULL counts as present. Passing true as the fourth
+argument resolves descriptor defaults before testing presence or comparing
+values. Use the reader's operation context to bound work across calls.
+This API does not add a stored expression or run document-supplied code.
+
 ## Previewing a schema rewrite
 
 Call `preview_schema_migration` from `ddm/schema.hpp` with the same reader,

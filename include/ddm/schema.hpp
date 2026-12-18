@@ -29,6 +29,22 @@ struct SchemaFieldConstraint {
     const DocumentReader& reader, std::uint64_t ordinal, std::span<const SchemaFieldConstraint> rules,
     bool resolve_defaults = false, DecimalLimits limits = {});
 
+enum class SchemaRelation { requires_present, equal, less, less_equal };
+
+struct SchemaFieldRelation {
+    std::uint64_t left;
+    SchemaRelation relation;
+    std::uint64_t right;
+};
+
+// Check one pair of declared IDs. Presence includes explicit NULL. Numeric
+// relations require two non-null INT, UINT or DECIMAL operands. An unsatisfied
+// relation identifies the right field. Missing or invalid operands identify
+// the offending field. No predicate is read from the document.
+[[nodiscard]] std::optional<DocumentError> validate_schema_relation(
+    const DocumentReader& reader, std::uint64_t ordinal, SchemaFieldRelation rule,
+    bool resolve_defaults = false, DecimalLimits limits = {});
+
 // Replace [first, first + erase_count) with all rows from an identically
 // described SchemaDDM document. An empty replacement span deletes rows.
 // The result owns its bytes. Neither source buffer is modified.

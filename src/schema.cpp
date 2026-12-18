@@ -89,6 +89,73 @@ std::optional<DocumentError> check_field(
 
 }  // namespace
 
+std::optional<DocumentError> validate_schema_relation(
+    const DocumentReader& reader, std::uint64_t ordinal, SchemaFieldRelation rule,
+    bool resolve_defaults, DecimalLimits limits) {
+    auto& context = limits.integer.context;
+    if (!context) {
+        context = reader.operation_context();
+    }
+    auto result = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(context);
+        const auto schema = reader.schema_layout();
+        if (!schema || ordinal >= reader.info().entry_count || rule.relation < SchemaRelation::requires_present ||
+            rule.relation > SchemaRelation::less_equal) {
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        }
+        const auto read = [&](std::uint64_t id) -> DocumentResult<std::optional<FieldValue>> {
+            for (const auto& field : schema->fields) {
+                if (context) {
+                    detail::require_status(context->charge_work(1));
+                }
+                if (field.id == id) {
+                    return resolve_defaults ? reader.resolved_record_field(ordinal, id)
+                                            : reader.record_field(ordinal, id);
+                }
+            }
+            return DocumentError{Code::invalid_structure, 0, id};
+        };
+        auto left = read(rule.left);
+        if (auto* error = std::get_if<DocumentError>(&left)) {
+            return std::move(*error);
+        }
+        auto right = read(rule.right);
+        if (auto* error = std::get_if<DocumentError>(&right)) {
+            return std::move(*error);
+        }
+        const auto& lhs = std::get<std::optional<FieldValue>>(left);
+        const auto& rhs = std::get<std::optional<FieldValue>>(right);
+        if (rule.relation == SchemaRelation::requires_present) {
+            if (!lhs || rhs) {
+                return std::nullopt;
+            }
+        } else {
+            const auto numeric = [](const auto& value) {
+                return value && (value->type == ValueType::integer ||
+                    value->type == ValueType::unsigned_integer || value->type == ValueType::decimal);
+            };
+            if (!numeric(lhs) || !numeric(rhs)) {
+                return DocumentError{Code::constraint_violation, 0, !numeric(lhs) ? rule.left : rule.right};
+            }
+            auto compared = compare_numeric(reader, *lhs, *rhs, limits);
+            if (auto* error = std::get_if<DocumentError>(&compared)) {
+                return std::move(*error);
+            }
+            const auto order = std::get<std::strong_ordering>(compared);
+            if ((rule.relation == SchemaRelation::equal && order == 0) ||
+                (rule.relation == SchemaRelation::less && order < 0) ||
+                (rule.relation == SchemaRelation::less_equal && order <= 0)) {
+                return std::nullopt;
+            }
+        }
+        return DocumentError{Code::constraint_violation, 0, rule.right};
+    });
+    if (result) {
+        annotate_schema_error(reader, *result, ordinal);
+    }
+    return result;
+}
+
 std::optional<DocumentError> validate_schema_record(
     const DocumentReader& reader, std::uint64_t ordinal, std::span<const SchemaFieldConstraint> rules,
     bool resolve_defaults, DecimalLimits limits) {

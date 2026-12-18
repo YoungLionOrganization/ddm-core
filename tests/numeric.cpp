@@ -8,6 +8,58 @@
 #include <cstdlib>
 
 namespace {
+bool check_relations() {
+    using namespace ddm;
+    using enum SchemaRelation;
+    constexpr std::array one{std::byte{1}};
+    constexpr std::array negative{std::byte{0xff}};
+    Decimal decimal;
+    if (Decimal::parse("1.00", decimal) != DecimalError::none) {
+        return false;
+    }
+    const auto exact = std::get<FieldValue>(encode_decimal(decimal, 1));
+    const std::array fields{
+        SchemaFieldInput{4, ValueType::unsigned_integer, 1, true, false,
+                         RecordValueInput{ValueType::unsigned_integer, one}},
+        SchemaFieldInput{6, ValueType::integer, 1, false, true},
+        SchemaFieldInput{8, ValueType::decimal, 0}};
+    const std::array<std::optional<RecordValueInput>, 3> first{
+        std::nullopt, RecordValueInput{ValueType::integer, negative},
+        RecordValueInput{ValueType::decimal, exact.bytes}};
+    auto second = first;
+    second[1] = RecordValueInput{ValueType::null, {}};
+    const std::array rows{RecordInput{first}, RecordInput{second}};
+    const auto bytes = std::get<std::vector<std::byte>>(encode_schema_records(
+        {7, 1}, fields, rows, SchemaLayout::presence, {1, 1, 1, 1, 1}));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    if (validate_schema_relation(reader, 0, {6, less, 8}) ||
+        validate_schema_relation(reader, 0, {6, less, 4}, true) ||
+        validate_schema_relation(reader, 0, {4, equal, 8}, true) ||
+        validate_schema_relation(reader, 0, {8, less_equal, 4}, true) ||
+        validate_schema_relation(reader, 1, {8, requires_present, 6}) ||
+        validate_schema_relation(reader, 1, {6, requires_present, 4}, true)) {
+        return false;
+    }
+    const auto violation = validate_schema_relation(reader, 1, {6, requires_present, 4});
+    if (!violation || violation->code != DocumentErrorCode::constraint_violation ||
+        violation->path.field_id != 4 || violation->path.logical_index != 1 ||
+        !violation->path.schema || violation->path.schema->id != 7) {
+        return false;
+    }
+    DecimalLimits limited;
+    limited.integer.context = OperationContext::create({.max_work = 0});
+    const auto exhausted = validate_schema_relation(reader, 0, {6, less, 8}, false, limited);
+    limited.integer.context->cancel();
+    const auto cancelled = validate_schema_relation(reader, 0, {6, less, 8}, false, limited);
+    return exhausted && exhausted->code == DocumentErrorCode::resource_limit &&
+        cancelled && cancelled->code == DocumentErrorCode::cancelled &&
+        validate_schema_relation(reader, 0, {4, equal, 8})->field_id == 4 &&
+        validate_schema_relation(reader, 1, {6, less, 8}, true)->field_id == 6 &&
+        validate_schema_relation(reader, 0, {4, less, 8}, true)->field_id == 8 &&
+        validate_schema_relation(reader, 0, {4, requires_present, 99})->code == DocumentErrorCode::invalid_structure &&
+        validate_schema_relation(reader, 2, {6, less, 8})->code == DocumentErrorCode::invalid_structure;
+}
+
 bool check_floats() {
     using namespace ddm;
     using enum FloatClass;
@@ -206,7 +258,7 @@ bool check_schema_field_replacement() {
 }  // namespace
 
 int main() {
-    if (!check_floats() || !check_schema_splice() || !check_schema_field_replacement()) {
+    if (!check_relations() || !check_floats() || !check_schema_splice() || !check_schema_field_replacement()) {
         return EXIT_FAILURE;
     }
     using namespace ddm;
