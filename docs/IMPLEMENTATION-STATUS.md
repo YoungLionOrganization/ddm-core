@@ -22,10 +22,30 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 279 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 298 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/c637f46d60c7d4abf10ed16fc63826ed0612c5de0751d478321c397c8b98c99a) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/146612d71c44ed63b7c124a5262c4986d1bc357e18a62958ad63284c2da189bd) · [Release gate](RELEASING.md)
+
+### Typed list conversion and storage replay (6.2.7, 10.1, 10.2)
+
+At `ca2343b`, `DocumentReader::list_element_type()` exposes supported
+homogeneous descriptors. Tests in `tests/document.cpp` and `tests/inspect.py`
+exercise empty STRING round trips, nullable repacking, incompatible
+PackedDDM conversion and rejection of empty non-UINT optimization.
+Both CMake configurations passed 13 tests. Candidate corpus `146612d`
+passed 298 scenarios in each local provider run and 553 distinct
+assertions in the combined audit. This includes block reuse, late restore
+failure, two physical delta encodings and failed chain compaction.
+Next extend compatibility checks for legacy readers and unknown features.
+
+### Reviewed layout claims (14.2.7)
+
+At `ea2d009`, `scripts/test_release.py` passed 16 synthetic gate tests.
+Summary-only approval no longer suffices. The CI audit matches each
+claimed profile, version and layout to approved cases in the pinned
+corpus. The checked-in manifest remains in candidate mode. All 72 vectors
+still require independent approval.
 
 ### Per-layout operation evidence (14.2.6)
 
@@ -38,7 +58,7 @@ expected nonzero exits. The initial matrix exposed missing direct
 ImmutableDDM reads and DeltaDDM writer controls. A table only describes
 layouts listed in the pinned manifest. Both matrix jobs and the combined
 audit passed in [Core CI at acd6217](https://github.com/YoungLionOrganization/ddm-core/actions/runs/50375898178).
-The pinned candidate suite now adds exact DDMB restore checks, DeltaDDM
+Candidate suite `c637f46` added exact DDMB restore checks, DeltaDDM
 reader and writer controls, and post-operation source hashes. On Core
 `97e9d45` both local configurations passed all 279 cases and the audit
 confirmed 521 distinct assertions. Independent review remains open (14.2.7).
