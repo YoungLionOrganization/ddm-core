@@ -397,11 +397,28 @@ section-key callback through `ReadLimits`. Use
 `encode_container_with_fields()` to build reference-bearing children in
 their parent directory scope.
 
-`publish_durable_document()` and `publish_durable_snapshot()` request
-POSIX parent-directory sync in addition to staged-file flush.
-`durability_uncertain` means the new name is visible and the directory
-sync failed. Windows continues to offer atomic visibility through
-`publish_document()` and `publish_snapshot()`.
+### Publishing files safely (12.2.3)
+
+Use a caller-controlled directory and serialize updates. Core creates a
+temporary file in that directory, writes and flushes it, closes the handle,
+then validates the staged document. A failed validation, cancellation or
+insufficient output budget before the move leaves the old name intact.
+The final output reservation counts against the operation's cumulative
+budget even if the filesystem subsequently refuses the move.
+
+| Operation | POSIX | Windows |
+| --- | --- | --- |
+| Stage and flush | `mkstemp` creates an owner-only file subject to the umask. `fsync` flushes its data. | `CreateFileW` uses `CREATE_NEW` and the default security descriptor. `FlushFileBuffers` flushes its data. |
+| `publish_document()` | `rename` replaces an existing destination atomically. | `MoveFileExW` requests replacement and write-through. Sharing modes may prevent replacement. |
+| `publish_snapshot()` | Link the new file at a fresh name, then unlink the staging name. | Move with write-through and without the replacement flag. |
+| Durable variants | After the name becomes visible, sync the parent directory. A failed sync returns `durability_uncertain`. | Return `unsupported_feature` before staging. |
+
+Snapshot collisions return `destination_exists` and preserve the earlier
+snapshot. Replacement publishes the staged file's permissions. Core does
+not copy the old file's ownership, access policy or extended attributes.
+Ordinary publication does not promise directory-entry survival after power
+loss. These guarantees depend on filesystem support for the stated
+operations. Cleanup of a temporary name after an error is best effort.
 
 In `ddm/blocks.hpp`, use `store_block_snapshot()` for an in-memory document
 or `store_block_snapshot_file()` for a stable source file. Both deduplicate
