@@ -22,10 +22,21 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 239 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 242 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/b3ac011382e1a31397628686e6a0fe532034ee7db81c8731299fffef01d28fcf) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/e4eb014f1eeaee874a7b996afdab0ee9c948cd8a7af1eadd88f2644d35577e42) · [Release gate](RELEASING.md)
+
+### Schema relations (4.2.4.3)
+
+At Core `106828c`, `validate_schema_relation` in `src/schema.cpp` supports
+two declared IDs and one presence or exact numeric relation per call.
+`tests/numeric.cpp` covers defaults, explicit nulls, INT/UINT/DECIMAL,
+diagnostic paths, cancellation and work limits. Conformance `e4eb014`
+cases SCH-RELATION-LESS, SCH-RELATION-EQUAL and SCH-RELATION-PRESENCE
+verify comparison and failure locations. Both builds passed 12/12 CTest
+tests and 242 cases each, with 468 distinct assertions across builds.
+Constraint persistence remains open.
 
 ### Schema migration preview (4.2.7.3)
 

@@ -298,7 +298,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 4.2.4 Persist full constraint and width-policy metadata — [Architecture L1295–L1299](ARCHITECTURE.md#L1295-L1299)
     - [ ] 4.2.4.1 Persist logical constraints and default values — [Architecture L1301–L1305](ARCHITECTURE.md#L1301-L1305)
     - [ ] 4.2.4.2 Persist width and encoding policies — [Architecture L1307–L1311](ARCHITECTURE.md#L1307-L1311)
-    - [ ] 4.2.4.3 Support deterministic bounded cross-field constraints — [Architecture L1313–L1317](ARCHITECTURE.md#L1313-L1317)
+    - [x] 4.2.4.3 Support deterministic bounded cross-field constraints — [Architecture L1313–L1317](ARCHITECTURE.md#L1313-L1317)
     - [ ] 4.2.4.4 Version and validate migration metadata — [Architecture L1319–L1323](ARCHITECTURE.md#L1319-L1323)
   - [ ] 4.2.5 Support stable field identity across schema and registry evolution — [Architecture L1326–L1330](ARCHITECTURE.md#L1326-L1330)
   - [ ] 4.2.6 Support multiple physical layouts per logical schema in one document — [Architecture L1332–L1336](ARCHITECTURE.md#L1332-L1336)
