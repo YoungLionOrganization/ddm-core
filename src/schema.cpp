@@ -295,10 +295,12 @@ DocumentResult<std::vector<std::byte>> splice_schema_records(
     });
 }
 
-DocumentResult<std::vector<std::byte>> migrate_schema_records(
+namespace {
+
+DocumentResult<std::vector<std::byte>> run_migration(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
-    std::shared_ptr<OperationContext> context) {
+    std::shared_ptr<OperationContext> context, SchemaMigrationReport& report) {
     if (!context) {
         context = source.operation_context();
     }
@@ -314,10 +316,18 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
         if (!detail::valid_widths(widths)) {
             return DocumentError{Code::invalid_width, 0, std::nullopt};
         }
-        const bool same_context_check = detail::same_widths(info, widths);
+        const bool same_context = detail::same_widths(info, widths);
+        report.source = current->logical;
+        report.target = target;
+        report.source_mode = current->mode;
+        report.target_layout = layout;
+        report.metadata_widths_changed = !same_context;
+        report.rows = info.entry_count;
+        report.source_bytes = info.file_bytes;
+        report.retained_fields = current->fields.size();
         for (const auto& feature : source.features()) {
             detail::context_checkpoint(context);
-            if (feature.required || !same_context_check) {
+            if (feature.required || !same_context) {
                 return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
             }
         }
@@ -359,7 +369,6 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
             detail::require_status(status);
             buffer_lease = std::move(acquired);
         }
-        const bool same_context = detail::same_widths(info, widths);
         std::unordered_map<std::uint64_t, const SchemaFieldInput*> by_id;
         for (const auto& field : fields) {
             detail::context_checkpoint(context);
@@ -433,8 +442,15 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
                     if (!field.optional) {
                         return DocumentError{Code::constraint_violation, 0, field.id};
                     }
+                    ++report.missing_cells;
+                    if (field.default_value) {
+                        ++report.missing_with_default;
+                    }
                     encoded.emplace_back();
                     continue;
+                }
+                if (value->type == ValueType::null) {
+                    ++report.explicit_nulls;
                 }
                 auto result = migrate_value(source, std::move(*value), field, widths, same_context,
                                             layout == SchemaLayout::capacity || layout == SchemaLayout::hybrid_capacity,
@@ -462,6 +478,31 @@ DocumentResult<std::vector<std::byte>> migrate_schema_records(
         annotate_schema_error(source, *error, active_row);
     }
     return result;
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> migrate_schema_records(
+    const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
+    std::shared_ptr<OperationContext> context) {
+    SchemaMigrationReport report{};
+    return run_migration(source, target, fields, layout, widths, max_bytes, std::move(context), report);
+}
+
+DocumentResult<SchemaMigrationReport> preview_schema_migration(
+    const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
+    std::shared_ptr<OperationContext> context) {
+    SchemaMigrationReport report{};
+    auto result = run_migration(source, target, fields, layout, widths, max_bytes, std::move(context), report);
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        return std::move(*error);
+    }
+    report.target_bytes = std::get<std::vector<std::byte>>(result).size();
+    // Successful migration requires all original IDs in the target.
+    report.added_fields = fields.size() - report.retained_fields;
+    return report;
 }
 
 }  // namespace ddm

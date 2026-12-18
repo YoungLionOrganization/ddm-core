@@ -278,6 +278,20 @@ int main() {
     };
     const auto upgraded = std::get<std::vector<B>>(migrate_schema_records(
         records, {7, 2}, target, SchemaLayout::presence, {1, 1, 1, 1, 1}));
+    const auto preview = std::get<SchemaMigrationReport>(preview_schema_migration(
+        records, {7, 2}, target, SchemaLayout::presence, {1, 1, 1, 1, 1}));
+    if (preview.source.id != 7 || preview.source.revision != 1 || preview.target.revision != 2 ||
+        preview.source_mode != 6 || preview.target_layout != SchemaLayout::presence ||
+        preview.metadata_widths_changed || preview.rows != 2 || preview.source_bytes != schema.size() ||
+        preview.target_bytes != upgraded.size() || preview.retained_fields != 2 || preview.added_fields != 1 ||
+        preview.missing_cells != 3 || preview.explicit_nulls != 1 || preview.missing_with_default != 0) {
+        return EXIT_FAILURE;
+    }
+    const auto too_small = preview_schema_migration(
+        records, {7, 2}, target, SchemaLayout::presence, {1, 1, 1, 1, 1}, 1);
+    if (std::get<DocumentError>(too_small).code != DocumentErrorCode::resource_limit) {
+        return EXIT_FAILURE;
+    }
     const auto migrated = std::get<DocumentReader>(DocumentReader::open_memory(upgraded));
     const auto missing_value = std::get<std::optional<FieldValue>>(migrated.record_field(0, 4));
     const auto empty = std::get<std::optional<FieldValue>>(migrated.record_field(0, 6));
@@ -286,6 +300,11 @@ int main() {
     if (migrated.schema_info()->revision != 2 || missing_value || !empty ||
         empty->type != ValueType::string || !empty->bytes.empty() || !nullable ||
         nullable->type != ValueType::null || !grown || grown->bytes != std::vector<B>(3)) {
+        return EXIT_FAILURE;
+    }
+    const auto refused = preview_schema_migration(
+        records, {7, 2}, std::span{target}.first(1), SchemaLayout::presence, {1, 1, 1, 1, 1});
+    if (std::get<DocumentError>(refused).field_id != 4 || records.validate_all()) {
         return EXIT_FAILURE;
     }
     const auto dropped = migrate_schema_records(
@@ -313,6 +332,12 @@ int main() {
         old_reader, {45, 2}, new_desc, SchemaLayout::presence, {2, 2, 2, 2, 2});
     const auto* wide_bytes = std::get_if<std::vector<B>>(&wide_schema);
     if (!wide_bytes) {
+        return EXIT_FAILURE;
+    }
+    const auto wide_preview = std::get<SchemaMigrationReport>(preview_schema_migration(
+        old_reader, {45, 2}, new_desc, SchemaLayout::presence, {2, 2, 2, 2, 2}));
+    if (!wide_preview.metadata_widths_changed || wide_preview.missing_with_default != 1 ||
+        wide_preview.missing_cells != 1 || wide_preview.target_bytes != wide_bytes->size()) {
         return EXIT_FAILURE;
     }
     const auto wide_reader = std::get<DocumentReader>(DocumentReader::open_memory(*wide_bytes));

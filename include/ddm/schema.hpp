@@ -45,6 +45,32 @@ struct SchemaFieldConstraint {
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes = 64 * 1024 * 1024,
     std::shared_ptr<OperationContext> context = {});
 
+// Full rewrite estimate for a supported, lossless migration. Cell counts
+// describe the target before applying defaults, including added fields.
+struct SchemaMigrationReport {
+    SchemaInfo source;
+    SchemaInfo target;
+    std::uint8_t source_mode;
+    SchemaLayout target_layout;
+    bool metadata_widths_changed;
+    std::uint64_t rows;
+    std::uint64_t source_bytes;
+    std::uint64_t target_bytes;
+    std::size_t retained_fields;
+    std::size_t added_fields;
+    std::size_t missing_cells;
+    std::size_t missing_with_default;
+    std::size_t explicit_nulls;
+};
+
+// Run the same conversion and validation as migrate_schema_records, discard
+// its in-memory output and never publish. Unsupported or lossy changes
+// return the migration error, never a successful estimate.
+[[nodiscard]] DocumentResult<SchemaMigrationReport> preview_schema_migration(
+    const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
+
 struct SchemaCatalogKey {
     SchemaInfo logical;
     std::uint64_t layout_id;

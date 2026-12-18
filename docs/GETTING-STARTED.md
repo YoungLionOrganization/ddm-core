@@ -100,6 +100,19 @@ Index space counts against the reader allocation limit. Opening can now
 reject truncated frames or trailing bytes early. Use `validate_all()` to
 check the payloads. The default zero keeps lazy reads without an index.
 
+## Previewing a schema rewrite
+
+Call `preview_schema_migration` from `ddm/schema.hpp` with the same reader,
+target revision, fields, layout, metadata widths and limits as
+`migrate_schema_records`. The preview performs a full in-memory conversion
+and discards the bytes. It incurs the same work and allocation charges.
+Use the byte counts to plan a full replacement. A successful report lists
+retained and added field counts, missing target cells, how many of those
+have defaults, and explicit nulls. A missing value remains absent in the
+stored record even when it resolves to a default. Removing a field or
+attempting an unsupported conversion returns an error. Neither operation
+publishes a file.
+
 ## CLI exit codes
 
 | Code | Meaning |
