@@ -462,7 +462,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 9.1.4 Support optional AES-256-GCM authenticated sections — baseline evidence: src/profile_writer.cpp; src/document.cpp; src/section_transform.hpp; tests/document.cpp — [Architecture L2144–L2148](ARCHITECTURE.md#L2144-L2148)
   - [ ] 9.1.5 Implement stable object registry, cross-container references and relocation — [Architecture L2150–L2154](ARCHITECTURE.md#L2150-L2154)
   - [x] 9.1.6 Implement automatic directory width growth and section-local mutation — verified evidence: include/ddm/writer.hpp (`plan_container_mutation`, 6-arg `mutate_container`); src/profile_writer.cpp (`emit_directory`, `prepare_container_mutation`); tests/document.cpp (`test_container_growth_and_mixed_profiles`; CMake GCC OFF/ON, Clang OFF, GCC ASan/UBSan 12/12; Makefile g++ -Wconversion -Werror) — [Architecture L2156–L2160](ARCHITECTURE.md#L2156-L2160)
-  - [ ] 9.1.7 Support streaming container construction, section extraction and replacement — [Architecture L2162–L2166](ARCHITECTURE.md#L2162-L2166)
+  - [x] 9.1.7 Support streaming container construction, section extraction and replacement — [Architecture L2162–L2166](ARCHITECTURE.md#L2162-L2166)
   - [x] 9.1.8 Test required mixed-profile Standard/Schema/Packed file across versions — verified evidence: tests/document.cpp (`test_container_growth_and_mixed_profiles` mixed Standard/Schema/Packed ContainerDDM 1.0 & 1.1 across GCC OFF/ON, Clang OFF, GCC ASan/UBSan 12/12; Makefile g++ -Wconversion -Werror) — [Architecture L2168–L2172](ARCHITECTURE.md#L2168-L2172)
 
 
@@ -712,7 +712,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 12.2.2 Exercise staged-write fault preserving prior file and cleaning temporary output — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp — [Architecture L3417–L3421](ARCHITECTURE.md#L3417-L3421)
   - [x] 12.2.3 Specify platform durability and atomic replacement guarantees — [Architecture L3423–L3427](ARCHITECTURE.md#L3423-L3427)
   - [ ] 12.2.4 Implement injected failure at every commit phase — [Architecture L3429–L3433](ARCHITECTURE.md#L3429-L3433)
-    - [ ] 12.2.4.1 Inject disk-full, short read/write, allocation and mapping failure — [Architecture L3435–L3439](ARCHITECTURE.md#L3435-L3439)
+    - [x] 12.2.4.1 Inject disk-full, short read/write, allocation and mapping failure — [Architecture L3435–L3439](ARCHITECTURE.md#L3435-L3439)
     - [x] 12.2.4.2 Inject interrupted flush, rename and directory sync — [Architecture L3441–L3445](ARCHITECTURE.md#L3441-L3445)
     - [x] 12.2.4.3 Inject temporary path collision and existing-target conflict — [Architecture L3447–L3451](ARCHITECTURE.md#L3447-L3451)
   - [ ] 12.2.5 Implement safe temporary file ownership and path handling — [Architecture L3454–L3458](ARCHITECTURE.md#L3454-L3458)

@@ -22,10 +22,10 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 251 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 254 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/dc0e345a4c99e916fc604e8f065febf31aca6dbec03f3d737c1fb7cd6332e0fa) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/abaf0b2a9fc55ef2b3a020a38521117e51712c90467448d52a4705d3de65b5af) · [Release gate](RELEASING.md)
 
 ### Publication and cleanup (12.2.3, 12.2.4)
 
@@ -43,8 +43,10 @@ interrupted and failed file sync, failed rename, failed parent sync and
 cancellation after creation. They verify old or new contents, temporary
 name cleanup, lease release and descriptor closure. The cancellation
 control exposed a leaked descriptor before the fix. Both Linux provider
-configurations passed 13/13 tests. Short reads, allocation and mapping
-faults and broader platform crash testing remain open.
+configurations passed 13/13 tests. At `011b89c` the same suite also exercised short input,
+stream allocation failure after staging, and failed read-only mapping with
+buffered fallback. Both Linux builds passed 13/13 tests. Broader platform
+crash testing remains open.
 
 ### Stored section streaming (9.1.7)
 
@@ -54,7 +56,20 @@ opaque file extent passed under a 4 KiB buffer cap. The encrypted control
 made zero key requests. Both builds passed 12/12 CTest tests. Conformance
 `dc0e345` tested both known children, an opaque child, an absent ID and
 a ciphertext envelope. Both builds passed 251 cases, covering 482 distinct
-assertions. Streaming construction and replacement are still open.
+assertions.
+
+At `dcdeff0` and `97e9d45`, `src/storage.cpp` stages a directory and
+forward-only inputs, validates the whole result and replaces one stored
+section while copying siblings from a stable source. The shared planner
+in `src/width_plan.hpp` selects widths using declared lengths.
+`tests/document.cpp` checks input consumption, staging limits, rejection
+before publication and shrinking and growing an opaque extent across
+metadata boundaries. Each build passed 13/13 tests and its installed
+consumer. Candidate corpus `b238630` passed 254 cases per build with
+487 distinct assertions. CNT-STREAM-REPLACE verifies shifted offsets
+and untouched bytes and CNT-STREAM-REPLACE-SHORT verifies output absence.
+The strengthened audit at `abaf0b2` accepted both reports. Approval of
+candidate evidence remains open.
 
 ### Packed UINT layout choices (8.1.8.1–8.1.8.3)
 
@@ -121,6 +136,10 @@ with interval 32. Open cost rose from 0.005 to 0.608 ms. A visit took
 for that workload, not performance guarantees.
 
 ### Release evidence (14.4.7)
+
+The [CI run for 2b9613b](https://github.com/YoungLionOrganization/ddm-core/actions/runs/50321554492)
+passed all ten jobs including macOS and combined report auditing. The
+newer source and corpus revisions above have separate local evidence.
 
 At `647aa55`, CI and `scripts/release.py` share `scripts/conformance.json`.
 All 14 synthetic history tests in `scripts/test_release.py` passed, including
