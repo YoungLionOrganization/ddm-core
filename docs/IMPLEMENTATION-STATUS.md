@@ -25,7 +25,17 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 251 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/c9d9c69261396af24432b4940ab81c706a2c2987a556afad203abedea27fc435) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/dc0e345a4c99e916fc604e8f065febf31aca6dbec03f3d737c1fb7cd6332e0fa) · [Release gate](RELEASING.md)
+
+### Stored section streaming (9.1.7)
+
+At Core `8643b93`, `DocumentReader::stream_section_bytes` in `src/document.cpp`
+copies stored bytes to an output stream. In `tests/document.cpp` a 131,075-byte
+opaque file extent passed under a 4 KiB buffer cap. The encrypted control
+made zero key requests. Both builds passed 12/12 CTest tests. Conformance
+`dc0e345` tested both known children, an opaque child, an absent ID and
+a ciphertext envelope. Both builds passed 251 cases, covering 482 distinct
+assertions. Streaming construction and replacement are still open.
 
 ### Packed UINT layout choices (8.1.8.1–8.1.8.3)
 
