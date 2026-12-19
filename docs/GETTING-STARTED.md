@@ -284,7 +284,13 @@ the target. Serialize writes and control the target directory.
   supplies mutable private bytes and bounded resize. Its publish method
   validates the edited document before creating a fresh output path.
 - `LazyReader` supports bounded LRU or CLOCK caching, selective prefetch,
-  and cache metrics. `write_blob_stream()` processes one chunk at a time.
+  and cache metrics. Valid missing fields can be cached. Read failures
+  cannot. A cache hit still checks cancellation on both source and cache
+  contexts. `clear_cache()` invalidates all copies, drops retained storage
+  and forgets the last sequential read. It preserves cumulative counters.
+  Reads in progress may finish without restoring invalidated entries.
+  To switch sources or key policies, open a new reader.
+- `write_blob_stream()` processes one chunk at a time.
   If the output must be published atomically, give it a temporary stream
   and publish only after a successful write.
 

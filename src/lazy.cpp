@@ -58,6 +58,7 @@ struct LazyReader::State {
     Index index;
     std::optional<Key> last_indexed_read;
     LazyStats stats{};
+    std::uint64_t generation = 0;
 
     State(DocumentReader source, LazyOptions config)
         : reader(std::move(source)),
@@ -132,11 +133,30 @@ struct LazyReader::State {
     }
 
     template<class T, class Read>
-    DocumentResult<T> load(const Key& key, Read&& read, bool speculative = false) {
+    DocumentResult<T> load(const Key& key, Read&& read) {
+        std::uint64_t observed = 0;
+        return load<T>(key, read, observed, false);
+    }
+
+    void checkpoint() const {
+        detail::context_checkpoint(context);
+        const auto source = reader.operation_context();
+        if (source != context) {
+            detail::context_checkpoint(source);
+        }
+    }
+
+    template<class T, class Read>
+    DocumentResult<T> load(const Key& key, Read&& read, std::uint64_t& observed, bool speculative) {
         return detail::translate_document_result([&]() -> DocumentResult<T> {
-            detail::context_checkpoint(context);
             {
                 const std::lock_guard lock(mutex);
+                checkpoint();
+                if (!speculative) {
+                    observed = generation;
+                } else if (observed != generation) {
+                    return T{};
+                }
                 if (const auto found = index.find(key); found != index.end()) {
                     if (speculative) {
                         return T{};
@@ -153,7 +173,9 @@ struct LazyReader::State {
             if (enabled()) {
                 if (const auto* value = std::get_if<T>(&result)) {
                     const std::lock_guard lock(mutex);
-                    if (remember(key, *value, speculative) == OperationStatus::cancelled) {
+                    checkpoint();
+                    if (observed == generation &&
+                        remember(key, *value, speculative) == OperationStatus::cancelled) {
                         return DocumentError{DocumentErrorCode::cancelled, 0, std::nullopt};
                     }
                 }
@@ -164,7 +186,8 @@ struct LazyReader::State {
 
     template<class Read>
     DocumentResult<Value> load_indexed(const Key& key, std::uint64_t count, Read&& read) {
-        auto result = load<Value>(key, read);
+        std::uint64_t observed = 0;
+        auto result = load<Value>(key, read, observed, false);
         if (!enabled() || !options.sequential_prefetch) {
             return result;
         }
@@ -172,6 +195,9 @@ struct LazyReader::State {
         bool sequential = false;
         {
             const std::lock_guard lock(mutex);
+            if (observed != generation) {
+                return result;
+            }
             sequential = value && *value && last_indexed_read && key.index != 0 &&
                          *last_indexed_read == Key{key.operation, key.index - 1, key.argument};
             last_indexed_read = value && *value ? std::optional{key} : std::nullopt;
@@ -179,7 +205,7 @@ struct LazyReader::State {
         if (sequential && count != 0 && key.index < count - 1) {
             auto next = key;
             ++next.index;
-            static_cast<void>(load<Value>(next, read, true));
+            static_cast<void>(load<Value>(next, read, observed, true));
         }
         return result;
     }
@@ -190,6 +216,15 @@ LazyReader::LazyReader(DocumentReader reader, LazyOptions options)
 
 const DocumentReader& LazyReader::reader() const noexcept {
     return state_->reader;
+}
+
+void LazyReader::clear_cache() const {
+    const std::lock_guard lock(state_->mutex);
+    ++state_->generation;
+    state_->index.clear();
+    state_->entries.clear();
+    state_->last_indexed_read.reset();
+    state_->stats.bytes = 0;
 }
 
 LazyStats LazyReader::stats() const {

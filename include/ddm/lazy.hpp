@@ -42,6 +42,10 @@ public:
     // The reference borrows from this reader and its copies.
     [[nodiscard]] const DocumentReader& reader() const noexcept;
     [[nodiscard]] LazyStats stats() const;
+    // Drop cached values, valid absences and prefetch history for every copy.
+    // Counters are cumulative. Reads already in flight may return their result
+    // but cannot repopulate this cache. The underlying source stays immutable.
+    void clear_cache() const;
 
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;

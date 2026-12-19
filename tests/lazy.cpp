@@ -90,6 +90,40 @@ void test_eviction() {
     check(tiny.stats().hits == 0 && tiny.stats().bytes == 0, "individual entry must fit the budget");
 }
 
+void test_invalidation() {
+    const auto bytes = encode_items(ValueType::boolean);
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const LazyReader sequence(source, {LazyCachePolicy::clock, 4096, true});
+    expect_item(sequence, 0);
+    sequence.clear_cache();
+    expect_item(sequence, 1);
+    check(sequence.stats().entries == 1 && sequence.stats().prefetched == 0,
+          "no speculative read across a cache reset");
+    if (!aes_gcm_available()) {
+        return;
+    }
+    // Clear synchronously during a cache miss, without timing a thread race.
+    const std::array payload{B{7}};
+    const std::array chunks{BlobCodecChunk{payload}};
+    const auto sealed = std::get<Bytes>(encode_authenticated_blob(chunks, {}, 1, {}, 512));
+    std::optional<LazyReader> reader;
+    bool reset = true;
+    ReadLimits limits;
+    limits.blob_key = [&](std::uint64_t) {
+        if (reset) {
+            reader->clear_cache();
+            reset = false;
+        }
+        return Aes256Key{};
+    };
+    reader.emplace(std::get<DocumentReader>(DocumentReader::open_memory(sealed, limits)));
+    check(std::get<Bytes>(reader->blob_range(0, 1)) == Bytes{B{7}} && reader->stats().entries == 0,
+          "in-flight read returns its value without reintroducing the old entry");
+    check(std::get<Bytes>(reader->blob_range(0, 1)) == Bytes{B{7}} &&
+              reader->stats().entries == 1 && reader->stats().misses == 2,
+          "new reads cache normally after invalidation");
+}
+
 void test_prefetch() {
     auto bytes = encode_items(ValueType::boolean);
     auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -131,6 +165,12 @@ void test_fields() {
     }
     check(reader.stats().hits == 2 && reader.stats().misses == 4 && reader.stats().entries == 2,
           "cache valid absence and keep lookup failures out of the cache");
+    const auto alias = reader;
+    alias.clear_cache();
+    check(reader.stats().bytes == 0 && reader.stats().entries == 0 && reader.stats().evictions == 0,
+          "explicit invalidation releases entries across copies without counting evictions");
+    check(!std::get<Value>(reader.field(8)) && alias.stats().misses == 5,
+          "an absent field must be looked up again after invalidation");
 }
 
 void test_record_blob_and_concurrency() {
@@ -185,6 +225,9 @@ void test_operation_context() {
         check(ctx->usage().retained_bytes > 0 &&
                   ctx->usage().peak_retained_bytes >= ctx->usage().retained_bytes,
               "lazy cache accounts retained bytes to shared context");
+        reader.clear_cache();
+        check(ctx->usage().retained_bytes == 0, "clear releases cached bytes before reader destruction");
+        expect_item(reader, 1);
     }
     check(ctx->usage().retained_bytes == 0, "dropping lazy reader releases retained cache lease");
 
@@ -223,7 +266,14 @@ void test_operation_context() {
     check(std::holds_alternative<Value>(field_lazy.field(7)), "warm field cache");
     check(std::get<Bytes>(blob_lazy.blob_range(0, 2)) == Bytes{B{5}, B{6}}, "warm blob cache");
 
+    const LazyReader split(list_lazy.reader(),
+                           {LazyCachePolicy::lru, 4096, false, OperationContext::create()});
+    expect_item(split, 0);
     token.cancel();
+    const auto denied = split.at(0);
+    check(std::holds_alternative<DocumentError>(denied) &&
+              std::get<DocumentError>(denied).code == DocumentErrorCode::cancelled &&
+              split.stats().hits == 0, "cache context cannot hide source cancellation");
     check(std::get<DocumentError>(list_lazy.at(0)).code == DocumentErrorCode::cancelled,
           "cancelled list lookup fails even on cache hit");
     check(std::get<DocumentError>(field_lazy.field(7)).code == DocumentErrorCode::cancelled,
@@ -237,6 +287,7 @@ void test_operation_context() {
 int main() {
     test_eviction();
     test_prefetch();
+    test_invalidation();
     test_fields();
     test_record_blob_and_concurrency();
     test_operation_context();
