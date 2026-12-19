@@ -538,3 +538,22 @@ file. Peak data buffers depend on chunk size and codec, plus directory
 storage proportional to chunk count. For large files, explicitly set
 the file, validation, allocation and operation budgets. This API uses
 existing mode 10 framing. It rejects authenticated mode 13 pending WD-029.
+
+### Optional 10 GiB BlobDDM stress test
+
+Use a 64-bit build and a volume with at least 22 GiB free. The test
+requires a new directory and removes its own files on completion.
+It writes a sparse source where supported and a full output file.
+The ordinary test suite uses a smaller fixture.
+
+```sh
+cmake -S . -B build-stress -DCMAKE_BUILD_TYPE=Release -DDDM_ENABLE_MMAP=OFF
+cmake --build build-stress --target ddm-stress-blob
+build-stress/ddm-stress-blob build-stress/blob-work
+```
+
+The program replaces 4 KiB across a chunk boundary in a 10 GiB raw
+blob with 1 MiB chunks. It raises the file and cumulative validation
+budgets while limiting live allocations tracked by OperationContext to
+16 MiB. It checks both sides of the edit, the beginning and end, the
+original reader, and release of temporary storage and allocation leases.
