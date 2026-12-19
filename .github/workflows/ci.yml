@@ -134,13 +134,16 @@ jobs:
                   raise SystemExit("fixture specification differs from the tested revision")
           PYTHON
           flags=()
-          providers=()
+          config=(-DDDM_ENABLE_MMAP=OFF -DDDM_BUILD_TESTS=ON)
           if [ "$PROVIDERS" = enabled ]; then
-            providers=(-DDDM_WITH_ZSTD=ON -DDDM_WITH_OPENSSL=ON -DDDM_WITH_LZ4=ON -DDDM_WITH_DEFLATE=ON)
+            config=(-DDDM_BUILD_TESTS=OFF -DDDM_WITH_ZSTD=ON -DDDM_WITH_OPENSSL=ON -DDDM_WITH_LZ4=ON -DDDM_WITH_DEFLATE=ON)
             flags+=(--openssl --zstd --lz4 --deflate)
           fi
-          cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release -DDDM_BUILD_TESTS=OFF "${providers[@]}"
+          cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release "${config[@]}"
           cmake --build build-core --parallel 4
+          if [ "$PROVIDERS" = disabled ]; then
+            ctest --test-dir build-core --output-on-failure
+          fi
           cmake --install build-core --prefix "$RUNNER_TEMP/conformance-install"
           cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
