@@ -77,6 +77,22 @@ void raw_round_trip() {
     const auto decoded = ddm::DocumentReader::open_memory(bytes(target.data));
     const auto* reader = std::get_if<ddm::DocumentReader>(&decoded);
     check(reader && reader->blob_size() == 10 && !reader->validate_all(), "read streamed BlobDDM");
+    // Three chunks occupy [19,30), [30,41), [41,50).
+    const auto plan = [&](std::uint64_t offset, std::uint64_t remove, std::uint64_t insert) {
+        return std::get<ddm::BlobSplicePlan>(reader->plan_blob_splice(offset, remove, insert));
+    };
+    check(plan(3, 3, 2) == ddm::BlobSplicePlan{0, 2, 19, 41, 3, 2, 9}, "plan cross-chunk edit");
+    check(plan(4, 4, 0) == ddm::BlobSplicePlan{1, 2, 30, 41, 0, 0, 6}, "erase one whole chunk");
+    check(plan(4, 0, 5) == ddm::BlobSplicePlan{1, 1, 30, 30, 0, 0, 15}, "insert on boundary");
+    check(plan(5, 0, 5) == ddm::BlobSplicePlan{1, 2, 30, 41, 1, 3, 15}, "insert inside chunk");
+    check(plan(10, 0, 1) == ddm::BlobSplicePlan{3, 3, 50, 50, 0, 0, 11}, "append at EOF");
+    check(plan(0, 10, 0) == ddm::BlobSplicePlan{0, 3, 19, 50, 0, 0, 0}, "erase entire blob");
+    check(plan(9, 0, 0) == ddm::BlobSplicePlan{3, 3, 50, 50, 0, 0, 10}, "no-op touches no chunks");
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    check(std::get<ddm::DocumentError>(reader->plan_blob_splice(1, maximum, 0)).code ==
+              DocumentErrorCode::invalid_structure, "reject wrapping removal");
+    check(std::get<ddm::DocumentError>(reader->plan_blob_splice(1, 0, maximum)).code ==
+              DocumentErrorCode::resource_limit, "reject wrapping result");
     const auto middle = reader->blob_range(3, 5);
     const auto* payload = std::get_if<Bytes>(&middle);
     check(payload && std::ranges::equal(*payload, bytes("45678")), "read across streamed chunks");

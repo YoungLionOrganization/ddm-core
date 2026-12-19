@@ -147,6 +147,20 @@ struct TypeDefinition {
     std::string_view name;
 };
 
+// Half-open chunk indices and encoded byte offsets to replace. The byte
+// range includes the affected chunk headers. Keep the indicated logical
+// bytes before and after the edit when rebuilding those chunks.
+struct BlobSplicePlan {
+    std::uint64_t first_chunk;
+    std::uint64_t past_last_chunk;
+    std::uint64_t stored_begin;
+    std::uint64_t stored_end;
+    std::uint64_t keep_prefix;
+    std::uint64_t keep_suffix;
+    std::uint64_t result_bytes;
+    bool operator==(const BlobSplicePlan&) const = default;
+};
+
 struct SectionInfo {
     std::uint64_t id;
     std::uint64_t profile;
@@ -301,6 +315,9 @@ public:
     // Returned parts borrow the supplied field's storage.
     [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
+    // Directory-only mode 10 plan. Does not read or authenticate payloads.
+    [[nodiscard]] DocumentResult<BlobSplicePlan> plan_blob_splice(
+        std::uint64_t offset, std::uint64_t remove_bytes, std::uint64_t insert_bytes) const;
     // The identity is authenticated when a chunk is opened.
     [[nodiscard]] std::optional<BlobIdentity> blob_identity() const noexcept;
     [[nodiscard]] DocumentResult<std::vector<std::byte>>

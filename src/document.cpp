@@ -4815,6 +4815,43 @@ std::optional<std::uint64_t> DocumentReader::blob_size() const noexcept {
     return state_->profile == Profile::blob ? std::optional{state_->logical_size} : std::nullopt;
 }
 
+DocumentResult<BlobSplicePlan> DocumentReader::plan_blob_splice(
+    std::uint64_t offset, std::uint64_t remove_bytes, std::uint64_t insert_bytes) const {
+    auto result = detail::translate_document_result([&]() -> DocumentResult<BlobSplicePlan> {
+        state_->checkpoint(offset);
+        if (state_->profile != Profile::blob || state_->mode != 10) {
+            fail(Code::unsupported_feature, state_->header_size);
+        }
+        state_->check_blob_range(offset, remove_bytes);
+        const auto retained = state_->logical_size - remove_bytes;
+        if (insert_bytes > std::numeric_limits<std::uint64_t>::max() - retained) {
+            fail(Code::resource_limit, offset);
+        }
+        const auto& chunks = state_->chunks;
+        const auto end = offset + remove_bytes;
+        auto first = std::ranges::lower_bound(chunks, offset, {}, &State::BlobChunk::first);
+        const auto last = std::ranges::lower_bound(chunks, end, {}, &State::BlobChunk::first);
+        const auto logical_at = [&](auto it) {
+            return it == chunks.end() ? state_->logical_size : it->first;
+        };
+        const auto stored_at = [&](auto it) {
+            return it == chunks.end() ? state_->size : it->stored_offset - (5 + 2 * state_->length_width);
+        };
+        const bool noop = remove_bytes == 0 && insert_bytes == 0;
+        if (!noop && offset < logical_at(first)) {
+            --first;  // The edit starts inside the previous chunk.
+        }
+        return BlobSplicePlan{
+            static_cast<std::uint64_t>(first - chunks.begin()), static_cast<std::uint64_t>(last - chunks.begin()),
+            stored_at(first), stored_at(last), noop ? 0 : offset - logical_at(first),
+            noop ? 0 : logical_at(last) - end, retained + insert_bytes};
+    }, offset);
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        state_->annotate_error(*error);
+    }
+    return result;
+}
+
 std::optional<BlobIdentity> DocumentReader::blob_identity() const noexcept {
     return state_->profile == Profile::blob && state_->mode == 13
         ? std::optional{state_->blob_id} : std::nullopt;
