@@ -4511,8 +4511,10 @@ DocumentResult<FixedSequenceView> DocumentReader::fixed_sequence_view() const {
             (length != 0 && state_->stride > state_->limits.max_value_bytes)) {
             return DocumentError{Code::resource_limit, state_->body, std::nullopt};
         }
-        if (state_->common_type > 0xff ||
-            (state_->version.minor == 0 && state_->common_type == static_cast<unsigned>(ValueType::floating))) {
+        if (state_->descriptor_error) {
+            return *state_->descriptor_error;
+        }
+        if (state_->common_type > 0xff) {
             return DocumentError{Code::unsupported_feature, state_->body, std::nullopt};
         }
         auto payload = byte_view(state_->body, static_cast<std::size_t>(length));
