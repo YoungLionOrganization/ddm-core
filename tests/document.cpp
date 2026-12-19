@@ -2220,6 +2220,25 @@ void test_standard_nested_and_list_mutations() {
     const auto base_doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
         defs, std::array{ddm::FieldInput{1, root_rec}}, {1, 1, 1, 1, 1}));
 
+    {
+        const auto doc = std::get<std::vector<B>>(ddm::encode_standard_document_v1_1(
+            defs, std::array{ddm::FieldInput{2, str_list}}, {1, 1, 1, 1, 1}));
+        const std::array path{ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "lst"}};
+        const std::array guarded{ddm::NestedMutation{
+            .path = path, .kind = ddm::NestedMutationKind::list_clear,
+            .expected = ddm::TypedValueInput{ddm::ValueType::list, str_list}}};
+        const auto clear = [&](std::uint64_t cap) {
+            return ddm::mutate_standard_nested(doc, guarded, ddm::WidthGrowthPolicy::reencode,
+                                                4096, {.max_canonical_work = cap});
+        };
+        // Type + length + count, then two ten-byte canonical strings.
+        check(std::holds_alternative<std::vector<B>>(clear(37)), "exact composite comparison budget");
+        const auto short_result = clear(36);
+        check(std::holds_alternative<DocumentError>(short_result) &&
+                  std::get<DocumentError>(short_result).code == DocumentErrorCode::resource_limit,
+              "reject composite comparison even when individual leaves fit");
+    }
+
     // 1. Positive comprehensive multi-mutation batch across mixed paths & canonical guards:
     const std::array root_name_path{ddm::NestedPathSegment{ddm::PathSegmentKind::field_name, 0, "root"}};
     const std::array lst_path{

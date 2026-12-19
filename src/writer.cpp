@@ -991,15 +991,6 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
         return canonical_mutable(*node.inner, reader, limits, depth);
     }
 
-    const auto append_u64 = [](std::vector<std::byte>& out, std::uint64_t val) {
-        const auto pos = out.size();
-        out.resize(pos + 8);
-        BinaryWriter w(std::span{out}.subspan(pos, 8));
-        if (w.write_uint_le(8, val) != BinaryError::none) {
-            throw DocumentError{Code::invalid_width, 0, std::nullopt};
-        }
-    };
-
     if (!is_composite_base(node.resolved_type)) {
         std::vector<std::byte> scratch;
         std::span<const std::byte> leaf_bytes(node.scalar_bytes);
@@ -1024,7 +1015,44 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
         return std::get<std::vector<std::byte>>(res);
     }
 
+    // Build the comparison frame in place. Count the header and all
+    // children, including the ones held aside for canonical sorting.
     std::vector<std::byte> body;
+    const auto cap = std::min<std::uint64_t>({limits.max_value_bytes, limits.max_canonical_work,
+                                               body.max_size()});
+    std::size_t planned = 0;
+    const auto account = [&](std::size_t bytes) {
+        if (bytes > cap - planned) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+        if (limits.context) {
+            detail::require_status(limits.context->charge_work(bytes));
+            detail::require_status(limits.context->charge_materialized(bytes));
+        }
+        planned += bytes;
+    };
+    constexpr std::size_t header = 9;
+    account(header + 8);  // type, body length and child count
+    body.resize(header);
+    const auto append_u64 = [&](std::uint64_t val) {
+        const auto pos = body.size();
+        body.resize(pos + 8);
+        BinaryWriter w(std::span{body}.subspan(pos, 8));
+        if (w.write_uint_le(8, val) != BinaryError::none) {
+            throw DocumentError{Code::invalid_width, 0, std::nullopt};
+        }
+    };
+    // Check a lower bound before reserving scratch space for sorted children.
+    const auto check_count = [&](std::size_t count, std::size_t minimum) {
+        if (count > (cap - planned) / minimum) {
+            throw DocumentError{Code::resource_limit, 0, std::nullopt};
+        }
+    };
+    const auto child = [&](const MutableNode& value) {
+        auto encoded = canonical_mutable(value, reader, limits, depth + 1);
+        account(encoded.size());
+        return encoded;
+    };
     switch (node.resolved_type) {
         case ValueType::record: {
             struct Item {
@@ -1032,32 +1060,35 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
                 std::vector<std::byte> bytes;
             };
             std::vector<Item> items;
+            check_count(node.record_fields.size(), 8 + header);
             items.reserve(node.record_fields.size());
             for (const auto& entry : node.record_fields) {
-                items.push_back({entry.id, canonical_mutable(*entry.value, reader, limits, depth + 1)});
+                account(8);
+                items.push_back({entry.id, child(*entry.value)});
             }
             std::ranges::sort(items, {}, &Item::id);
-            append_u64(body, items.size());
+            append_u64(items.size());
             for (const auto& item : items) {
-                append_u64(body, item.id);
+                append_u64(item.id);
                 body.insert(body.end(), item.bytes.begin(), item.bytes.end());
             }
             break;
         }
         case ValueType::list:
         case ValueType::tuple: {
-            append_u64(body, node.items.size());
+            append_u64(node.items.size());
             for (const auto& item : node.items) {
-                auto enc = canonical_mutable(*item, reader, limits, depth + 1);
+                auto enc = child(*item);
                 body.insert(body.end(), enc.begin(), enc.end());
             }
             break;
         }
         case ValueType::set: {
             std::vector<std::vector<std::byte>> encoded;
+            check_count(node.items.size(), header);
             encoded.reserve(node.items.size());
             for (const auto& item : node.items) {
-                encoded.push_back(canonical_mutable(*item, reader, limits, depth + 1));
+                encoded.push_back(child(*item));
             }
             std::ranges::sort(encoded, [](const auto& a, const auto& b) {
                 return std::ranges::lexicographical_compare(a, b);
@@ -1067,7 +1098,7 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
                     throw DocumentError{Code::invalid_structure, 0, std::nullopt};
                 }
             }
-            append_u64(body, encoded.size());
+            append_u64(encoded.size());
             for (const auto& item : encoded) {
                 body.insert(body.end(), item.begin(), item.end());
             }
@@ -1079,11 +1110,12 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
                 std::vector<std::byte> value;
             };
             std::vector<Pair> pairs;
+            check_count(node.map_entries.size(), 2 * header);
             pairs.reserve(node.map_entries.size());
             for (const auto& entry : node.map_entries) {
                 pairs.push_back({
-                    canonical_mutable(*entry.key, reader, limits, depth + 1),
-                    canonical_mutable(*entry.value, reader, limits, depth + 1),
+                    child(*entry.key),
+                    child(*entry.value),
                 });
             }
             std::ranges::sort(pairs, [](const auto& a, const auto& b) {
@@ -1094,7 +1126,7 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
                     throw DocumentError{Code::invalid_structure, 0, std::nullopt};
                 }
             }
-            append_u64(body, pairs.size());
+            append_u64(pairs.size());
             for (const auto& pair : pairs) {
                 body.insert(body.end(), pair.key.begin(), pair.key.end());
                 body.insert(body.end(), pair.value.begin(), pair.value.end());
@@ -1105,8 +1137,8 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
             if (!node.inner) {
                 throw DocumentError{Code::invalid_structure, 0, std::nullopt};
             }
-            append_u64(body, 1);
-            auto enc = canonical_mutable(*node.inner, reader, limits, depth + 1);
+            append_u64(1);
+            auto enc = child(*node.inner);
             body.insert(body.end(), enc.begin(), enc.end());
             break;
         }
@@ -1114,18 +1146,12 @@ std::vector<std::byte> canonical_mutable(const MutableNode& node, const Document
             throw DocumentError{Code::unsupported_feature, 0, std::nullopt};
     }
 
-    if (body.size() > limits.max_value_bytes) {
-        throw DocumentError{Code::resource_limit, 0, std::nullopt};
+    BinaryWriter prefix(std::span{body}.first(header));
+    if (prefix.write_uint_le(1, static_cast<std::uint64_t>(node.resolved_type)) != BinaryError::none ||
+        prefix.write_uint_le(8, body.size() - header) != BinaryError::none) {
+        throw DocumentError{Code::invalid_width, 0, std::nullopt};
     }
-    std::vector<std::byte> out;
-    out.reserve(1 + 8 + body.size());
-    out.push_back(static_cast<std::byte>(node.resolved_type));
-    append_u64(out, body.size());
-    out.insert(out.end(), body.begin(), body.end());
-    if (out.size() > limits.max_value_bytes) {
-        throw DocumentError{Code::resource_limit, 0, std::nullopt};
-    }
-    return out;
+    return body;
 }
 
 std::unique_ptr<MutableNode> parse_mutable_node(
