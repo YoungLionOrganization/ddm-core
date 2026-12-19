@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -55,6 +56,112 @@ std::vector<B> document(std::string_view content) {
     const std::array fields{StandardField{1, "content", ValueType::string,
                                          std::as_bytes(std::span{content})}};
     return std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+}
+
+void exercise_blob_splice(const std::filesystem::path& directory) {
+    const auto source = directory / "source-blob.ddm";
+    const auto target = directory / "new-blob.ddm";
+    const auto data = [](std::string_view text) { return std::as_bytes(std::span{text}); };
+    const auto encode = [&](std::initializer_list<std::string_view> fields) {
+        std::vector<BlobChunkInput> chunks;
+        for (const auto field : fields) {
+            chunks.push_back({data(field)});
+        }
+        return std::get<std::vector<B>>(encode_blob(chunks, 255));
+    };
+    const auto original = encode({"abcd", "efgh", "ij"});
+    write_bytes(source, original);
+    const auto expect = [&](std::uint64_t start, std::uint64_t count, std::string_view insert,
+                            std::initializer_list<std::string_view> expected) {
+        const auto output = encode(expected);
+        check(!splice_blob_file(source, target, start, count, data(insert), 4,
+                                std::max(original.size(), output.size())), "publish a bounded blob edit");
+        check(read_bytes(target) == output && read_bytes(source) == original,
+              "blob splice preserves source and exact unchanged frames");
+        check_error(splice_blob_file(source, target, 0, 0, {}), Code::destination_exists,
+                    "never overwrite an existing blob snapshot");
+        check(read_bytes(target) == output, "collision preserves the prior snapshot");
+        std::filesystem::remove(target);
+    };
+    expect(3, 3, "XY", {"abcX", "Ygh", "ij"});
+    expect(4, 4, "", {"abcd", "ij"});
+    expect(4, 0, "12345", {"abcd", "1234", "5", "efgh", "ij"});
+    expect(5, 0, "Z", {"abcd", "eZfg", "h", "ij"});
+    expect(10, 0, "k", {"abcd", "efgh", "ij", "k"});
+    expect(9, 1, "", {"abcd", "efgh", "i"});
+    expect(9, 0, "", {"abcd", "efgh", "ij"});
+    expect(0, 10, "", {});
+    check_error(splice_blob_file(source, target, 10, 1, {}), Code::invalid_structure, "past EOF");
+    check_error(splice_blob_file(source, target, 0, 0, data("x"), 0), Code::invalid_structure, "zero chunk");
+    check_error(splice_blob_file(source, target, 10, 0, data("x"), 4, original.size() + 7),
+                Code::resource_limit, "one byte short of the new raw frame");
+    check_error(splice_blob_file(source, target, 4, 0, data("Z"), 1, 1024, {.max_fields = 3}),
+                Code::resource_limit, "bound revised chunk count");
+    const auto denied = OperationContext::create({.max_output_bytes = 1});
+    check_error(splice_blob_file(source, target, 0, 1, {}, 4, 1024, {.context = denied}),
+                Code::resource_limit, "deny publication after staging");
+    check(denied->usage().temp_storage_bytes == 0 && denied->usage().peak_temp_storage_bytes != 0,
+          "release staged storage on failure");
+    auto corrupt = original;
+    corrupt.back() ^= B{1};
+    write_bytes(source, corrupt);
+    check_error(splice_blob_file(source, target, 8, 2, {}), Code::integrity_failure,
+                "reject corruption even in a removed chunk");
+    check(!std::filesystem::exists(target) && read_bytes(source) == corrupt, "no publication or source change");
+    {
+        constexpr std::size_t block_size = 64 * 1024;
+        const std::vector<B> block(block_size, B{0x31});
+        const std::vector<BlobChunkInput> chunks(16, BlobChunkInput{block});
+        const auto large = std::get<std::vector<B>>(encode_blob(chunks));
+        write_bytes(source, large);
+        constexpr std::size_t live_limit = 3 * block_size;
+        const auto context = OperationContext::create({.max_live_allocated_bytes = live_limit});
+        const std::vector<B> patch(4096, B{0x32});
+        const auto middle = block_size * 8 - patch.size() / 2;
+        check(!splice_blob_file(source, target, middle, patch.size(), patch, block_size, large.size(),
+                                {.context = context}), "change 4 KiB across chunks under a sub-file live budget");
+        const auto usage = context->usage();
+        check(usage.live_allocated_bytes == 0 && usage.peak_allocated_bytes <= live_limit &&
+                  usage.allocated_bytes >= 2 * 1024 * 1024 && usage.temp_storage_bytes == 0,
+              "track cumulative validation work separately from live chunk storage");
+        {
+            const auto checked = std::get<DocumentReader>(DocumentReader::open_file(target));
+            auto expected = std::vector<B>(block.size() * chunks.size(), B{0x31});
+            std::ranges::copy(patch, expected.begin() + static_cast<std::ptrdiff_t>(middle));
+            check(std::get<std::vector<B>>(checked.blob_range(0, expected.size())) == expected &&
+                      read_bytes(source) == large, "only the requested logical bytes change");
+        }
+        std::filesystem::remove(target);
+    }
+    write_bytes(source, encode({}));
+    check(!splice_blob_file(source, target, 0, 0, data("new")) && read_bytes(target) == encode({"new"}),
+          "append to a zero-chunk blob");
+    std::filesystem::remove(target);
+
+    if (zstd_available()) {
+        const std::array chunks{BlobChunkInput{data("first"), true}, BlobChunkInput{data("last"), true}};
+        const auto compressed = std::get<std::vector<B>>(encode_blob(chunks, 255));
+        write_bytes(source, compressed);
+        check(!splice_blob_file(source, target, 6, 2, data("X")), "edit compressed chunk");
+        const auto output = read_bytes(target);
+        const auto before = std::get<DocumentReader>(DocumentReader::open_memory(compressed));
+        const auto after = std::get<DocumentReader>(DocumentReader::open_memory(output));
+        const auto boundary = std::get<BlobSplicePlan>(before.plan_blob_splice(6, 2, 1)).stored_begin;
+        check(std::ranges::equal(std::span{compressed}.first(static_cast<std::size_t>(boundary)),
+                                 std::span{output}.first(static_cast<std::size_t>(boundary))) &&
+                  std::ranges::equal(std::get<std::vector<B>>(after.blob_range(0, 8)), data("firstlXt")),
+              "keep untouched compressed bytes and decode the edited boundary");
+        std::filesystem::remove(target);
+    }
+    if (aes_gcm_available()) {
+        const std::array chunks{BlobCodecChunk{data("sealed")}};
+        const auto sealed = std::get<std::vector<B>>(encode_authenticated_blob(chunks, {}, 1, {}, 512));
+        write_bytes(source, sealed);
+        check_error(splice_blob_file(source, target, 0, 1, {}), Code::unsupported_feature,
+                    "no implicit authenticated chunk rewrite");
+        check(!std::filesystem::exists(target) && read_bytes(source) == sealed, "sealed snapshot remains intact");
+    }
+    std::filesystem::remove(source);
 }
 
 void exercise_streamed_delta(const std::filesystem::path& directory) {
@@ -524,6 +631,7 @@ int main(int argc, char** argv) {
     check(std::filesystem::create_directory(directory), "create a fresh revision test directory");
     exercise_revisions(directory);
     exercise_blocks(directory);
+    exercise_blob_splice(directory);
     exercise_mapped_edit(directory);
     exercise_schema_catalog(directory);
     exercise_streamed_delta(directory);

@@ -3500,7 +3500,14 @@ struct DocumentReader::State {
                 return read_blob_chunk(chunks[static_cast<std::size_t>(*index)], nullptr, *index);
             }
             for (std::size_t i = 0; i < chunks.size(); ++i) {
+                // The returned value dies at the semicolon. Release only its
+                // live scratch charge, retaining all cumulative counters and
+                // any enclosing container's still-live validation storage.
+                const auto before = budget ? budget->scratch_lease.bytes() : 0;
                 static_cast<void>(read_blob_chunk(chunks[i], budget, i));
+                if (budget) {
+                    detail::require_status(budget->scratch_lease.resize_to(before), chunks[i].stored_offset);
+                }
             }
             return std::nullopt;
         }

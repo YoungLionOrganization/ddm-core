@@ -497,3 +497,38 @@ native return type. Do not cast the byte pointer to a typed array.
 Private edit spans expire when resized, moved or destroyed. Shrinking
 a buffered edit retains its capacity and allocation charge. A replacement
 allocation must fit alongside the previous buffer until the copy succeeds.
+
+## Edit a mode 10 BlobDDM snapshot
+
+Use `DocumentReader::plan_blob_splice(offset, remove_bytes, insert_bytes)`
+to inspect the affected interval without decoding the file. Chunk indices
+and stored file offsets are half-open. The stored interval includes chunk
+headers. Insertions between chunks touch no existing chunk. For an edit
+inside a chunk the plan identifies the logical prefix and suffix to keep.
+The plan checks arithmetic and framing. It does not validate chunk contents.
+
+```cpp
+#include <ddm/revisions.hpp>
+
+std::optional<ddm::DocumentError> replace_bytes(
+    const std::filesystem::path& old_file, const std::filesystem::path& fresh_file,
+    std::span<const std::byte> replacement) {
+    return ddm::splice_blob_file(old_file, fresh_file, 7, 5, replacement);
+}
+```
+
+Use zero removal for insertion, the current logical size as the offset
+for append, and empty replacement for deletion. To truncate, delete from
+the new logical end through the old end. Keep the input file stable.
+An existing destination is never replaced.
+
+The file operation verifies the entire source including removed bytes,
+copies untouched frames verbatim, and emits the changed interval as raw
+chunks. The default chunk cap is 64 KiB. The existing length width and
+reader value limit can lower it. A new chunk count that cannot fit the
+original width is rejected. The writer checks the staged file before
+publication. Budget for two validation passes and a complete temporary
+file. Peak data buffers depend on chunk size and codec, plus directory
+storage proportional to chunk count. For large files, explicitly set
+the file, validation, allocation and operation budgets. This API uses
+existing mode 10 framing. It rejects authenticated mode 13 pending WD-029.

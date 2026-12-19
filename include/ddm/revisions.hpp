@@ -12,6 +12,16 @@ namespace ddm {
     const std::filesystem::path& source, const std::filesystem::path& target,
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Replace a logical range in a stable mode 10 blob and publish a fresh
+// snapshot. Preserve unchanged encoded chunks, metadata and widths. Rebuild
+// affected fragments and insertion as raw chunks of at most chunk_bytes.
+// Mode 13 requires a separate key policy and is rejected.
+[[nodiscard]] std::optional<DocumentError> splice_blob_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t offset, std::uint64_t remove_bytes, std::span<const std::byte> inserted,
+    std::size_t chunk_bytes = 64 * 1024, std::uint64_t max_file_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 // Reframe a StandardDDM field document, then validate and publish at a fresh path.
 [[nodiscard]] std::optional<DocumentError> reencode_standard_file(
     const std::filesystem::path& source, const std::filesystem::path& target, MetadataWidths widths,

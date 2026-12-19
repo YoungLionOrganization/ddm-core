@@ -975,6 +975,185 @@ std::optional<DocumentError> apply_delta_file(
     });
 }
 
+std::optional<DocumentError> splice_blob_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t offset, std::uint64_t remove_bytes, std::span<const std::byte> inserted,
+    std::size_t chunk_bytes, std::uint64_t max_file_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        const auto& context = limits.context;
+        detail::context_checkpoint(context, offset);
+        if (target.filename().empty()) {
+            return io_error();
+        }
+        if (chunk_bytes == 0) {
+            return DocumentError{Code::invalid_structure, offset, std::nullopt};
+        }
+        limits.max_file_bytes = std::min(max_file_bytes, limits.max_file_bytes);
+        const auto opened = DocumentReader::open_file(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        const auto& reader = std::get<DocumentReader>(opened);
+        const auto planned = reader.plan_blob_splice(offset, remove_bytes, inserted.size());
+        if (const auto* error = std::get_if<DocumentError>(&planned)) {
+            return *error;
+        }
+        const auto& plan = std::get<BlobSplicePlan>(planned);
+        const auto info = reader.info();
+        const auto width = info.length_width;
+        const auto largest = std::numeric_limits<std::uint64_t>::max() >> ((8 - width) * 8);
+        const auto chunk_size = static_cast<std::size_t>(
+            std::min<std::uint64_t>({chunk_bytes, largest, limits.max_value_bytes}));
+        const DocumentError resource{Code::resource_limit, offset, std::nullopt};
+        if (chunk_size == 0 || plan.keep_prefix > limits.max_value_bytes ||
+            plan.keep_suffix > limits.max_value_bytes) {
+            return resource;
+        }
+        // The two retained fragments and insertion are disjoint parts of
+        // result_bytes, whose sum was checked by the directory planner.
+        const auto changed = plan.keep_prefix + inserted.size() + plan.keep_suffix;
+        const auto unchanged = info.entry_count - (plan.past_last_chunk - plan.first_chunk);
+        const auto additional = changed / chunk_size + (changed % chunk_size != 0);
+        if (additional > limits.max_fields - unchanged || additional > largest - unchanged) {
+            return resource;
+        }
+        const auto kept = info.file_bytes - (plan.stored_end - plan.stored_begin);
+        const auto overhead = 5 + 2 * width;
+        if (changed > limits.max_file_bytes - kept ||
+            additional > (limits.max_file_bytes - kept - changed) / overhead) {
+            return resource;
+        }
+        const auto total = kept + changed + additional * overhead;
+        if (context) {
+            detail::require_status(context->charge_input(inserted.size()), offset);
+            detail::require_status(context->charge_work(changed), offset);
+        }
+        // Deleted chunks must also be valid. Do not launder a corrupt input
+        // by discarding its damaged region during an edit.
+        if (const auto error = reader.validate_all()) {
+            return error;
+        }
+
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        TemporaryFile staged;
+        if (const auto error = write_temp(parent, {}, staged, context)) {
+            return error;
+        }
+        if (context) {
+            detail::require_status(staged.temp_lease.add(total));
+        }
+        {
+            std::ofstream output(staged.path, std::ios::binary | std::ios::trunc);
+            if (!output) {
+                return io_error();
+            }
+            std::uint64_t position = 0;
+            const auto write = [&](std::span<const std::byte> data) {
+                detail::context_checkpoint(context, position);
+                if (const auto error = detail::write_exact(output, position, data)) {
+                    throw *error;
+                }
+                position += data.size();
+            };
+            const auto copy = [&](std::uint64_t begin, std::uint64_t end) {
+                while (begin < end) {
+                    const auto n = static_cast<std::size_t>(
+                        std::min<std::uint64_t>({end - begin, limits.max_value_bytes, 64 * 1024}));
+                    const auto view = reader.byte_view(begin, n);
+                    if (const auto* error = std::get_if<DocumentError>(&view)) {
+                        throw *error;
+                    }
+                    write(std::get<ByteView>(view).bytes());
+                    begin += n;
+                }
+            };
+            copy(0, info.header_bytes + 1);
+            std::array<std::byte, 21> header{};
+            BinaryWriter count(header);
+            if (count.write_uint_le(width, unchanged + additional) != BinaryError::none) {
+                return resource;
+            }
+            write(std::span{header}.first(width));
+            copy(info.header_bytes + 1 + width, plan.stored_begin);
+
+            const auto capacity = static_cast<std::size_t>(std::min<std::uint64_t>(changed, chunk_size));
+            auto [status, lease] = OperationContext::AllocationLease::acquire(context, capacity);
+            detail::require_status(status);
+            std::vector<std::byte> buffer;
+            buffer.reserve(capacity);
+            const auto flush = [&] {
+                if (buffer.empty()) {
+                    return;
+                }
+                BinaryWriter fields(header);
+                if (fields.write_uint_le(1, 0) != BinaryError::none ||
+                    fields.write_uint_le(width, buffer.size()) != BinaryError::none ||
+                    fields.write_uint_le(width, buffer.size()) != BinaryError::none ||
+                    fields.write_uint_le(4, crc32c(buffer)) != BinaryError::none) {
+                    throw resource;
+                }
+                write(std::span{header}.first(overhead));
+                write(buffer);
+                buffer.clear();
+            };
+            const auto feed = [&](std::span<const std::byte> data) {
+                while (!data.empty()) {
+                    detail::context_checkpoint(context, position);
+                    const auto part = data.first(std::min(data.size(), capacity - buffer.size()));
+                    buffer.insert(buffer.end(), part.begin(), part.end());
+                    data = data.subspan(part.size());
+                    if (buffer.size() == capacity) {
+                        flush();
+                    }
+                }
+            };
+            // Decode only the two boundary chunks. Consume slices directly
+            // instead of allocating a second copy of either logical range.
+            const auto fragment = [&](std::uint64_t index, std::uint64_t length, bool prefix) {
+                const auto part = reader.at(index);
+                if (const auto* error = std::get_if<DocumentError>(&part)) {
+                    throw *error;
+                }
+                const auto& value = std::get<std::optional<FieldValue>>(part);
+                if (!value || length > value->bytes.size()) {
+                    throw DocumentError{Code::invalid_structure, offset, std::nullopt};
+                }
+                const auto data = std::span{value->bytes};
+                const auto n = static_cast<std::size_t>(length);
+                feed(prefix ? data.first(n) : data.last(n));
+            };
+            if (plan.keep_prefix != 0) {
+                fragment(plan.first_chunk, plan.keep_prefix, true);
+            }
+            feed(inserted);
+            if (plan.keep_suffix != 0) {
+                fragment(plan.past_last_chunk - 1, plan.keep_suffix, false);
+            }
+            flush();
+            copy(plan.stored_end, info.file_bytes);
+            output.close();
+            if (!output || position != total || !flush_staged(staged.path)) {
+                return io_error(position);
+            }
+        }
+        {
+            const auto candidate = DocumentReader::open_file(staged.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&candidate)) {
+                return *error;
+            }
+            const auto& staged_reader = std::get<DocumentReader>(candidate);
+            if (staged_reader.blob_size() != plan.result_bytes) {
+                return DocumentError{Code::invalid_structure, offset, std::nullopt};
+            }
+            if (const auto error = staged_reader.validate_all()) {
+                return error;
+            }
+        }
+        return move_staged(staged, target, false, total, context);
+    });
+}
+
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,
                                                    const std::filesystem::path& target,
                                                    std::size_t max_file_bytes,
