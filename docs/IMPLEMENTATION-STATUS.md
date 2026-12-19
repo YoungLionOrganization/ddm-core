@@ -19,13 +19,28 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | DeltaDDM | PARTIALLY_IMPLEMENTED | Generate smaller patches for distant equal-width replacements and compact verified chains. Independent vectors cover application and rejection of invalid digests. Streaming file creation and application hash the inputs and validate output before publication. Streaming creation encodes the interval between the common prefix and suffix. Registered StandardDDM root fields support guarded SET, REMOVE, ADD and SUBTRACT. A persistent semantic patch format and nested collection paths remain open. |
 | LazyDDM | PARTIALLY_IMPLEMENTED | The independent adapter exercises sequential prefetch, cache hits and the retained-byte cap. Section caching, common source abstraction and general streaming iterators remain open. |
 | MappedDDM | PARTIALLY_IMPLEMENTED | Fixed-record field views retain shared or mapped backing. The adapter checks mapped payload lifetime after the reader is destroyed. Private writable snapshots support bounded resize and validation before fresh-path publication. Old readers retain their original snapshot. |
-| BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Partial mutation, encrypted chunk reuse policy and alternate chunking strategies remain open. |
+| BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 316 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 351 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3995825f57f81c70ae3a11a681ff79b41a84008ce460f3424b570376bc6b1ff7) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/2f3f6ec62a464302ba452dcb29582560afe6ac9acec93832d4a45318b6eb5f94) · [Release gate](RELEASING.md)
+
+### Views and blob edits (10.4.3, 10.5.4.2.1–3, 10.5.4.3)
+
+At `96c03b3` and `2008b95`, tests/view.cpp and tests/document.cpp
+distinguish raw storage, typed eligibility and retained authenticated
+plaintext. See “When a view can share storage” in GETTING-STARTED.md.
+
+At `18f0b33` and `8f530da`, tests/blob_stream.cpp and tests/revisions.cpp
+cover indexed range planning, staged replacement, append and truncation.
+A 4 KiB edit across two 64 KiB chunks in a 1 MiB file checks the full
+result and original under a 192 KiB live allocation budget tracked by
+OperationContext. This is not an RSS measurement. The 10 GiB stress
+case and chunk-index edits remain open. Corpus `2f3f6ec` passed
+351 cases on Linux with mapping disabled, mapping enabled and all
+providers enabled (631 distinct assertions across the three runs).
 
 ### Lazy and mapped evidence (10.3.1, 10.4.1–4)
 
