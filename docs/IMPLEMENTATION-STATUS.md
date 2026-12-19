@@ -22,10 +22,34 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 351 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 356 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/2f3f6ec62a464302ba452dcb29582560afe6ac9acec93832d4a45318b6eb5f94) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/86ad4716e45a29acdcb47c106c4e337c61748dd3e62b63949acffda318b0b7a8) · [Release gate](RELEASING.md)
+
+### Chunk operations and resource checks (10.5.4, 6.1.7, 10.4.4)
+
+At `2e49bdf`, tests/revisions.cpp verifies chunk insertion, replacement,
+deletion, out-of-directory access and overflow against unequal lengths.
+Mode 10 supports both byte and chunk coordinates. The mode 13 mutation
+policy stays open under 10.5.5 and WD-029.
+
+The opt-in tests/blob_stress.cpp at `1c8ed53` ran on Linux x86-64
+with Release optimization and mapping disabled. A 4 KiB replacement
+spanning two 1 MiB chunks in a 10 GiB sparse source produced a complete
+second file. Both snapshots underwent full validation. The test compared
+windows at both ends, across the edit and on the old reader. The tracked
+peak was 4,197,848 bytes under a 16 MiB limit. Linux reported 8,448 KiB
+peak RSS. Cumulative allocation charges reached 21,481,131,480 bytes.
+See GETTING-STARTED.md to reproduce the test. CRC32C table checks at
+`faca34f` compare 256 prefixes with the bitwise reference.
+
+At `17a5ad9` and `6af6cf8`, tests/document.cpp and tests/view.cpp check
+the canonical comparison frame boundary and lifetime of buffered copies.
+All 13 CMake tests and 356 cases from `86ad471` passed in each Linux
+configuration (mapping disabled, mapping enabled, all providers enabled).
+The audit counted 637 distinct assertions. Next check mixed-codec edits,
+count-width exhaustion and cancellation during buffered access.
 
 ### Views and blob edits (10.4.3, 10.5.4.2.1–3, 10.5.4.3)
 
@@ -37,8 +61,7 @@ At `18f0b33` and `8f530da`, tests/blob_stream.cpp and tests/revisions.cpp
 cover indexed range planning, staged replacement, append and truncation.
 A 4 KiB edit across two 64 KiB chunks in a 1 MiB file checks the full
 result and original under a 192 KiB live allocation budget tracked by
-OperationContext. This is not an RSS measurement. The 10 GiB stress
-case and chunk-index edits remain open. Corpus `2f3f6ec` passed
+OperationContext. This is not an RSS measurement. Corpus `2f3f6ec` passed
 351 cases on Linux with mapping disabled, mapping enabled and all
 providers enabled (631 distinct assertions across the three runs).
 
@@ -502,3 +525,11 @@ Sources for public contracts and tooling are [binary.hpp](../include/ddm/binary.
 [conformance]: https://github.com/YoungLionOrganization/ddm-conformance/tree/e143653adda5cfc2249e0aeb12a9f90e583d1406e6117a774caabe770b670e46
 [fixtures]: https://github.com/YoungLionOrganization/ddm-conformance/tree/e143653adda5cfc2249e0aeb12a9f90e583d1406e6117a774caabe770b670e46/fixtures
 [ci]: https://github.com/YoungLionOrganization/ddm-core/actions/runs/47182392195
+
+### Release evidence (14.2.7)
+
+The corpus check now requires positive output evidence from a cited
+approved case per profile. All 18 release tests passed locally, including
+negative-only claims and unrelated positive cases. The report remains
+absent. Independent review, the full layout matrix and release approval
+remain outstanding.
