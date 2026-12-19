@@ -106,6 +106,19 @@ void test_invalidation() {
     const std::array payload{B{7}};
     const std::array chunks{BlobCodecChunk{payload}};
     const auto sealed = std::get<Bytes>(encode_authenticated_blob(chunks, {}, 1, {}, 512));
+    bool grant = true;
+    ReadLimits revocable;
+    revocable.blob_key = [&](std::uint64_t) -> std::optional<Aes256Key> {
+        return grant ? std::optional{Aes256Key{}} : std::nullopt;
+    };
+    const LazyReader changing(std::get<DocumentReader>(DocumentReader::open_memory(sealed, revocable)));
+    check(std::get<Bytes>(changing.blob_range(0, 1)) == Bytes{B{7}}, "first authorized read");
+    grant = false;
+    const auto revoked = changing.blob_range(0, 1);
+    check(std::holds_alternative<DocumentError>(revoked) &&
+              std::get<DocumentError>(revoked).code == DocumentErrorCode::key_unavailable &&
+              changing.stats().entries == 0, "repeat range read must respect key withdrawal");
+
     std::optional<LazyReader> reader;
     bool reset = true;
     ReadLimits limits;
@@ -116,12 +129,15 @@ void test_invalidation() {
         }
         return Aes256Key{};
     };
-    reader.emplace(std::get<DocumentReader>(DocumentReader::open_memory(sealed, limits)));
+    reader.emplace(std::get<DocumentReader>(DocumentReader::open_memory(sealed, limits)),
+                   LazyOptions{.cache_authenticated_ranges = true});
     check(std::get<Bytes>(reader->blob_range(0, 1)) == Bytes{B{7}} && reader->stats().entries == 0,
           "in-flight read returns its value without reintroducing the old entry");
     check(std::get<Bytes>(reader->blob_range(0, 1)) == Bytes{B{7}} &&
               reader->stats().entries == 1 && reader->stats().misses == 2,
           "new reads cache normally after invalidation");
+    check(std::get<Bytes>(reader->blob_range(0, 1)) == Bytes{B{7}} && reader->stats().hits == 1,
+          "explicit fixed authorization permits reuse of verified bytes");
 }
 
 void test_prefetch() {

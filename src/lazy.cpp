@@ -28,11 +28,11 @@ using Bytes = std::vector<std::byte>;
 
 struct Entry {
     Key key;
+    OperationContext::RetainedLease retained_lease{};
+    OperationContext::AllocationLease allocation{};
     std::variant<Value, Bytes> data;
     std::size_t bytes;
     bool referenced;
-    OperationContext::RetainedLease retained_lease{};
-    OperationContext::AllocationLease allocation{};
 };
 
 std::size_t payload_size(const Value& value) {
@@ -120,7 +120,7 @@ struct LazyReader::State {
         if (allocated != OperationStatus::ok) {
             return allocated;
         }
-        Entry entry{key, data, estimate, !speculative, std::move(lease), std::move(allocation)};
+        Entry entry{key, std::move(lease), std::move(allocation), data, estimate, !speculative};
         const auto retained = capacity(std::get<T>(entry.data));
         if (retained > options.cache_bytes - stats.bytes - entry_charge) {
             return OperationStatus::resource_limit;
@@ -198,7 +198,10 @@ struct LazyReader::State {
                 }
             }
             auto result = read(key.index);
-            if (enabled()) {
+            // A resolver can change its decision on every request. Without
+            // a fixed authorization contract, keep no mode 13 plaintext.
+            if (enabled() && (key.operation != Operation::blob_range ||
+                              options.cache_authenticated_ranges || !reader.blob_identity())) {
                 if (const auto* value = std::get_if<T>(&result)) {
                     const std::lock_guard lock(mutex);
                     checkpoint();

@@ -289,7 +289,14 @@ the target. Serialize writes and control the target directory.
   contexts. `clear_cache()` invalidates all copies, drops retained storage
   and forgets the last sequential read. It preserves cumulative counters.
   Reads in progress may finish without restoring invalidated entries.
-  To switch sources or key policies, open a new reader.
+  Cache storage uses both retained and live allocation budgets. A cache
+  hit charges the owning result to the reader context, or to the cache
+  context when the reader has none.
+  Mode 13 ranges recheck the key provider by default. Only set
+  `LazyOptions::cache_authenticated_ranges` when authorization and key
+  material are fixed for the entire reader lifetime. This retains verified
+  plaintext and skips the resolver on hits. To switch sources or key
+  policies, open a new reader.
 - `write_blob_stream()` processes one chunk at a time.
   If the output must be published atomically, give it a temporary stream
   and publish only after a successful write.

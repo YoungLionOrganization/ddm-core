@@ -18,6 +18,9 @@ struct LazyOptions {
     // successful list reads or reads of the same field across records.
     bool sequential_prefetch = false;
     std::shared_ptr<OperationContext> context{};
+    // Opt in only when the key and authorization remain fixed throughout
+    // this reader's lifetime. Hits then reuse verified plaintext.
+    bool cache_authenticated_ranges = false;
 };
 
 struct LazyStats {
