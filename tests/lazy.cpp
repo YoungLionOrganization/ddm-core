@@ -212,6 +212,30 @@ void test_record_blob_and_concurrency() {
     check(blob_reader.stats().hits == 200 && blob_reader.stats().entries == 3, "concurrent readers share consistent owning values");
 }
 
+void test_cache_budgets() {
+    const auto bytes = encode_items(ValueType::boolean);
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const auto tight = OperationContext::create({.max_live_allocated_bytes = 1});
+    const LazyReader denied(source, {LazyCachePolicy::clock, 4096, false, tight});
+    expect_item(denied, 0);
+    check(denied.stats().entries == 0 && tight->usage().retained_bytes == 0 &&
+              tight->usage().live_allocated_bytes == 0, "decline an unaffordable cache copy without failing the read");
+
+    const auto cache = OperationContext::create({.max_materialized_bytes = 1});
+    const LazyReader reader(source, {LazyCachePolicy::lru, 4096, false, cache});
+    expect_item(reader, 0);
+    check(cache->usage().live_allocated_bytes == reader.stats().bytes,
+          "cached storage counts toward the live budget");
+    expect_item(reader, 0);
+    const auto exhausted = reader.at(0);
+    check(std::holds_alternative<DocumentError>(exhausted) &&
+              std::get<DocumentError>(exhausted).code == DocumentErrorCode::resource_limit &&
+              reader.stats().hits == 1, "a second owning copy exceeds the warm-read materialization budget");
+    reader.clear_cache();
+    check(cache->usage().live_allocated_bytes == 0 && cache->usage().retained_bytes == 0,
+          "clear releases both charges");
+}
+
 void test_operation_context() {
     const auto list_bytes = encode_items(ValueType::unsigned_integer);
     auto ctx = OperationContext::create();
@@ -290,5 +314,6 @@ int main() {
     test_invalidation();
     test_fields();
     test_record_blob_and_concurrency();
+    test_cache_budgets();
     test_operation_context();
 }

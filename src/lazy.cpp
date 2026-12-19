@@ -32,7 +32,16 @@ struct Entry {
     std::size_t bytes;
     bool referenced;
     OperationContext::RetainedLease retained_lease{};
+    OperationContext::AllocationLease allocation{};
 };
+
+std::size_t payload_size(const Value& value) {
+    return value ? value->bytes.size() : 0;
+}
+
+std::size_t payload_size(const Bytes& bytes) {
+    return bytes.size();
+}
 
 std::size_t capacity(const Value& value) {
     return value ? value->bytes.capacity() : 0;
@@ -91,32 +100,39 @@ struct LazyReader::State {
 
     template<class T>
     OperationStatus remember(const Key& key, const T& data, bool speculative) {
-        if (index.contains(key) || capacity(data) > options.cache_bytes - entry_charge) {
+        const auto size = payload_size(data);
+        if (index.contains(key) || size > options.cache_bytes - entry_charge) {
             return OperationStatus::ok;
         }
-        // Charge the retained copy, whose vector capacity may differ from data.
-        Entry entry{key, data, entry_charge, !speculative, {}};
-        const auto retained = capacity(std::get<T>(entry.data));
-        if (retained > options.cache_bytes - entry_charge) {
-            return OperationStatus::ok;
-        }
-        entry.bytes += retained;
-        while (entry.bytes > options.cache_bytes - stats.bytes) {
+        const auto estimate = entry_charge + size;
+        while (estimate > options.cache_bytes - stats.bytes) {
             evict();
         }
-        if (context) {
-            auto [status, lease] = OperationContext::RetainedLease::acquire(context, entry.bytes);
-            while (status == OperationStatus::resource_limit && !entries.empty()) {
-                evict();
-                std::tie(status, lease) = OperationContext::RetainedLease::acquire(context, entry.bytes);
+        auto [status, lease] = OperationContext::RetainedLease::acquire(context, estimate);
+        while (status == OperationStatus::resource_limit && !entries.empty()) {
+            evict();
+            std::tie(status, lease) = OperationContext::RetainedLease::acquire(context, estimate);
+        }
+        if (status != OperationStatus::ok) {
+            return status;
+        }
+        auto [allocated, allocation] = OperationContext::AllocationLease::acquire(context, estimate);
+        if (allocated != OperationStatus::ok) {
+            return allocated;
+        }
+        Entry entry{key, data, estimate, !speculative, std::move(lease), std::move(allocation)};
+        const auto retained = capacity(std::get<T>(entry.data));
+        if (retained > options.cache_bytes - stats.bytes - entry_charge) {
+            return OperationStatus::resource_limit;
+        }
+        entry.bytes = entry_charge + retained;
+        if (entry.bytes != estimate) {
+            if (const auto resized = entry.retained_lease.resize_to(entry.bytes); resized != OperationStatus::ok) {
+                return resized;
             }
-            if (status == OperationStatus::cancelled) {
-                return OperationStatus::cancelled;
+            if (const auto resized = entry.allocation.resize_to(entry.bytes); resized != OperationStatus::ok) {
+                return resized;
             }
-            if (status != OperationStatus::ok) {
-                return OperationStatus::ok;
-            }
-            entry.retained_lease = std::move(lease);
         }
         entries.push_front(std::move(entry));
         try {
@@ -161,9 +177,21 @@ struct LazyReader::State {
                     if (speculative) {
                         return T{};
                     }
+                    const auto& cached = std::get<T>(found->second->data);
+                    const auto size = payload_size(cached);
+                    auto owner = reader.operation_context();
+                    if (!owner) {
+                        owner = context;
+                    }
+                    auto [status, allocation] = OperationContext::AllocationLease::acquire(owner, size);
+                    detail::require_status(status);
+                    if (owner) {
+                        detail::require_status(owner->charge_materialized(size));
+                    }
+                    T copy = cached;
                     ++stats.hits;
                     touch(found->second);
-                    return std::get<T>(found->second->data);
+                    return copy;
                 }
                 if (!speculative) {
                     ++stats.misses;
@@ -174,6 +202,7 @@ struct LazyReader::State {
                 if (const auto* value = std::get_if<T>(&result)) {
                     const std::lock_guard lock(mutex);
                     checkpoint();
+                    // Cache admission is optional. A budget refusal leaves the read valid.
                     if (observed == generation &&
                         remember(key, *value, speculative) == OperationStatus::cancelled) {
                         return DocumentError{DocumentErrorCode::cancelled, 0, std::nullopt};
