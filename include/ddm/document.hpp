@@ -315,6 +315,8 @@ public:
     // Returned parts borrow the supplied field's storage.
     [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
+    // Logical boundary in the indexed directory. entry_count names EOF.
+    [[nodiscard]] std::optional<std::uint64_t> blob_chunk_offset(std::uint64_t index) const noexcept;
     // Directory-only mode 10 plan. Does not read or authenticate payloads.
     [[nodiscard]] DocumentResult<BlobSplicePlan> plan_blob_splice(
         std::uint64_t offset, std::uint64_t remove_bytes, std::uint64_t insert_bytes) const;

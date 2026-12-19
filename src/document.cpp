@@ -4822,6 +4822,14 @@ std::optional<std::uint64_t> DocumentReader::blob_size() const noexcept {
     return state_->profile == Profile::blob ? std::optional{state_->logical_size} : std::nullopt;
 }
 
+std::optional<std::uint64_t> DocumentReader::blob_chunk_offset(std::uint64_t index) const noexcept {
+    if (state_->profile != Profile::blob || index > state_->chunks.size()) {
+        return std::nullopt;
+    }
+    return index == state_->chunks.size() ? state_->logical_size
+                                          : state_->chunks[static_cast<std::size_t>(index)].first;
+}
+
 DocumentResult<BlobSplicePlan> DocumentReader::plan_blob_splice(
     std::uint64_t offset, std::uint64_t remove_bytes, std::uint64_t insert_bytes) const {
     auto result = detail::translate_document_result([&]() -> DocumentResult<BlobSplicePlan> {

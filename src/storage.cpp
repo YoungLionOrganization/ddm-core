@@ -975,10 +975,13 @@ std::optional<DocumentError> apply_delta_file(
     });
 }
 
-std::optional<DocumentError> splice_blob_file(
+namespace {
+enum class BlobUnit { bytes, chunks };
+
+std::optional<DocumentError> splice_blob(BlobUnit unit,
     const std::filesystem::path& source, const std::filesystem::path& target,
-    std::uint64_t offset, std::uint64_t remove_bytes, std::span<const std::byte> inserted,
-    std::size_t chunk_bytes, std::uint64_t max_file_bytes, ReadLimits limits) {
+    std::uint64_t offset, std::uint64_t count, std::span<const std::byte> inserted,
+    std::size_t chunk_bytes, std::uint64_t max_file_bytes, ReadLimits& limits) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
@@ -995,7 +998,20 @@ std::optional<DocumentError> splice_blob_file(
             return *error;
         }
         const auto& reader = std::get<DocumentReader>(opened);
-        const auto planned = reader.plan_blob_splice(offset, remove_bytes, inserted.size());
+        if (unit == BlobUnit::chunks) {
+            if (count > std::numeric_limits<std::uint64_t>::max() - offset) {
+                return DocumentError{Code::invalid_structure, offset, std::nullopt};
+            }
+            const auto first = reader.blob_chunk_offset(offset);
+            const auto end = reader.blob_chunk_offset(offset + count);
+            if (!first || !end) {
+                return DocumentError{reader.blob_size() ? Code::invalid_structure : Code::unsupported_feature,
+                                     offset, std::nullopt};
+            }
+            offset = *first;
+            count = *end - *first;
+        }
+        const auto planned = reader.plan_blob_splice(offset, count, inserted.size());
         if (const auto* error = std::get_if<DocumentError>(&planned)) {
             return *error;
         }
@@ -1152,6 +1168,24 @@ std::optional<DocumentError> splice_blob_file(
         }
         return move_staged(staged, target, false, total, context);
     });
+}
+
+}  // namespace
+
+std::optional<DocumentError> splice_blob_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t offset, std::uint64_t remove_bytes, std::span<const std::byte> inserted,
+    std::size_t chunk_bytes, std::uint64_t max_file_bytes, ReadLimits limits) {
+    return splice_blob(BlobUnit::bytes, source, target, offset, remove_bytes, inserted,
+                       chunk_bytes, max_file_bytes, limits);
+}
+
+std::optional<DocumentError> splice_blob_chunks_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t first_chunk, std::uint64_t remove_chunks, std::span<const std::byte> inserted,
+    std::size_t chunk_bytes, std::uint64_t max_file_bytes, ReadLimits limits) {
+    return splice_blob(BlobUnit::chunks, source, target, first_chunk, remove_chunks, inserted,
+                       chunk_bytes, max_file_bytes, limits);
 }
 
 std::optional<DocumentError> upgrade_document_file(const std::filesystem::path& source,

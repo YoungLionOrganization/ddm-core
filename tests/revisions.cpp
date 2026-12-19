@@ -91,6 +91,27 @@ void exercise_blob_splice(const std::filesystem::path& directory) {
     expect(9, 1, "", {"abcd", "efgh", "i"});
     expect(9, 0, "", {"abcd", "efgh", "ij"});
     expect(0, 10, "", {});
+    const auto uneven = encode({"a", "bcde", "fg"});
+    write_bytes(source, uneven);
+    const auto edit_chunks = [&](std::uint64_t first, std::uint64_t count, std::string_view insert,
+                                 std::initializer_list<std::string_view> expected) {
+        check(!splice_blob_chunks_file(source, target, first, count, data(insert), 3) &&
+                  read_bytes(target) == encode(expected) && read_bytes(source) == uneven,
+              "chunk coordinates respect variable logical lengths");
+        std::filesystem::remove(target);
+    };
+    edit_chunks(3, 0, "h", {"a", "bcde", "fg", "h"});
+    edit_chunks(1, 1, "1234", {"a", "123", "4", "fg"});
+    edit_chunks(1, 2, "", {"a"});
+    edit_chunks(0, 3, "", {});
+    check_error(splice_blob_chunks_file(source, target, 1, UINT64_MAX, {}), Code::invalid_structure,
+                "reject wrapping chunk interval");
+    check_error(splice_blob_chunks_file(source, target, 4, 0, {}), Code::invalid_structure,
+                "reject insertion beyond last boundary");
+    check_error(splice_blob_chunks_file(source, target, 3, 1, {}), Code::invalid_structure,
+                "reject deletion past last chunk");
+    check(!std::filesystem::exists(target) && read_bytes(source) == uneven, "invalid edits publish nothing");
+    write_bytes(source, original);
     check_error(splice_blob_file(source, target, 10, 1, {}), Code::invalid_structure, "past EOF");
     check_error(splice_blob_file(source, target, 0, 0, data("x"), 0), Code::invalid_structure, "zero chunk");
     check_error(splice_blob_file(source, target, 10, 0, data("x"), 4, original.size() + 7),

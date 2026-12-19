@@ -522,6 +522,12 @@ for append, and empty replacement for deletion. To truncate, delete from
 the new logical end through the old end. Keep the input file stable.
 An existing destination is never replaced.
 
+For whole chunks, use `splice_blob_chunks_file(old_file, fresh_file,
+first_chunk, remove_chunks, replacement)`. The indexes refer to the
+original directory. Append at `reader.info().entry_count` with zero
+removals. Use `reader.blob_chunk_offset(index)` for logical offsets,
+including the end boundary. Out-of-range indexes return no offset.
+
 The file operation verifies the entire source including removed bytes,
 copies untouched frames verbatim, and emits the changed interval as raw
 chunks. The default chunk cap is 64 KiB. The existing length width and

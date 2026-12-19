@@ -22,6 +22,14 @@ namespace ddm {
     std::size_t chunk_bytes = 64 * 1024, std::uint64_t max_file_bytes = 64 * 1024 * 1024,
     ReadLimits limits = {});
 
+// Same publication contract, with zero-based chunk coordinates. Use
+// first_chunk == entry_count and remove_chunks == 0 to append.
+[[nodiscard]] std::optional<DocumentError> splice_blob_chunks_file(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t first_chunk, std::uint64_t remove_chunks, std::span<const std::byte> inserted,
+    std::size_t chunk_bytes = 64 * 1024, std::uint64_t max_file_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 // Reframe a StandardDDM field document, then validate and publish at a fresh path.
 [[nodiscard]] std::optional<DocumentError> reencode_standard_file(
     const std::filesystem::path& source, const std::filesystem::path& target, MetadataWidths widths,
