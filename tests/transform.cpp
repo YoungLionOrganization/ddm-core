@@ -50,6 +50,22 @@ int main() {
     if (ddm::crc32c(input) != 0xe3069283u) {
         return EXIT_FAILURE;
     }
+    // Compare every prefix against the bit-at-a-time Castagnoli recurrence.
+    std::array<std::byte, 256> sequence{};
+    std::uint32_t reference = 0xffffffffu;
+    if (ddm::crc32c({}) != 0) {
+        return EXIT_FAILURE;
+    }
+    for (std::size_t i = 0; i < sequence.size(); ++i) {
+        sequence[i] = static_cast<std::byte>(i);
+        reference ^= static_cast<std::uint32_t>(i);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            reference = (reference >> 1) ^ ((reference & 1u) ? 0x82f63b78u : 0u);
+        }
+        if (ddm::crc32c(std::span{sequence}.first(i + 1)) != ~reference) {
+            return EXIT_FAILURE;
+        }
+    }
     if (ddm::zstd_available()) {
         auto frame = std::get<std::vector<std::byte>>(ddm::compress_zstd(input, 1024));
         if (std::get<std::vector<std::byte>>(ddm::decompress_zstd(frame, input.size(), 1024)) != expected ||

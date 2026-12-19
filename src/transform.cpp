@@ -22,12 +22,20 @@
 namespace ddm {
 
 std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept {
+    static constexpr auto table = [] {
+        std::array<std::uint32_t, 256> entries{};
+        for (std::uint32_t i = 0; i < entries.size(); ++i) {
+            auto remainder = i;
+            for (unsigned bit = 0; bit < 8; ++bit) {
+                remainder = (remainder >> 1) ^ ((remainder & 1u) ? 0x82f63b78u : 0u);
+            }
+            entries[i] = remainder;
+        }
+        return entries;
+    }();
     std::uint32_t result = 0xffffffffu;
     for (const auto value : bytes) {
-        result ^= std::to_integer<std::uint32_t>(value);
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            result = (result >> 1) ^ ((result & 1u) ? 0x82f63b78u : 0u);
-        }
+        result = (result >> 8) ^ table[(result ^ std::to_integer<unsigned>(value)) & 0xffu];
     }
     return ~result;
 }
