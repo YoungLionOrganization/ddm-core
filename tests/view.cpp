@@ -114,6 +114,33 @@ void mapped_and_buffered_file(const std::filesystem::path& path) {
     const auto bounded = std::get<DocumentReader>(DocumentReader::open_file(path, limits));
     check(std::get<DocumentError>(bounded.byte_view(0, 2)).code == DocumentErrorCode::resource_limit,
           "bound fallback copies by the configured byte budget");
+
+    constexpr std::uint64_t cap = 65536;
+    const auto context = OperationContext::create({.max_live_allocated_bytes = cap});
+    const auto file = std::get<DocumentReader>(DocumentReader::open_file(path, {.context = context}));
+    const auto baseline = context->usage();
+    auto [status, pressure] = OperationContext::AllocationLease::acquire(
+        context, cap - baseline.live_allocated_bytes - 2);
+    check(status == OperationStatus::ok, "leave room for a two-byte buffered view");
+    {
+        const auto slice = [&] {
+            const auto view = std::get<ByteView>(file.byte_view(0, 2));
+            return view.subview(0, 1).value();
+        }();
+        check(slice.bytes().front() == container.front() &&
+                  context->usage().live_allocated_bytes == cap &&
+                  context->usage().retained_bytes == baseline.retained_bytes + 2,
+              "a one-byte slice pins the entire two-byte copy exactly once");
+        const auto extra = file.byte_view(2, 1);
+        check(std::holds_alternative<DocumentError>(extra) &&
+                  std::get<DocumentError>(extra).code == DocumentErrorCode::resource_limit &&
+                  context->usage().retained_bytes == baseline.retained_bytes + 2,
+              "failed buffered allocation leaves no retained charge");
+    }
+    check(context->usage().live_allocated_bytes == cap - 2 &&
+              context->usage().retained_bytes == baseline.retained_bytes &&
+              std::holds_alternative<ByteView>(file.byte_view(2, 2)),
+          "the final slice releases both budgets for reuse");
 }
 
 FixedSequenceView fixed(ValueType type, std::span<const std::byte> bytes) {

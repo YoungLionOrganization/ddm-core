@@ -482,6 +482,10 @@ the file. Publish replacements at a controlled path instead of changing
 mapped bytes. For in-memory input, use immutable shared ownership when
 a view must point into the original buffer.
 
+A retained copy counts against both live allocation and retained-byte
+limits until the last view or slice is destroyed. A small slice keeps
+the full original copy alive. Sharing a slice adds no second charge.
+
 | Requested bytes | Backing and validation |
 | --- | --- |
 | `byte_view` or stored `section_bytes` | A bounded range shares mapped or immutable shared storage. Ordinary file I/O and borrowed memory use a bounded copy for retained views. A raw range proves bounds only. |

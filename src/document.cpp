@@ -4425,18 +4425,21 @@ DocumentResult<ByteView> DocumentReader::byte_view(std::uint64_t offset, std::si
             fail(Code::resource_limit, offset);
         }
         struct RetainedByteBuffer {
-            OperationContext::RetainedLease lease;
+            OperationContext::RetainedLease retained;
+            OperationContext::AllocationLease allocation;
             std::vector<Byte> bytes;
         };
-        OperationContext::RetainedLease lease;
-        if (state_->limits.context) {
-            detail::require_status(state_->limits.context->charge_materialized(length), offset);
-            auto [status, acquired] = OperationContext::RetainedLease::acquire(state_->limits.context, length);
-            detail::require_status(status, offset);
-            lease = std::move(acquired);
+        const auto& context = state_->limits.context;
+        auto [retained_status, retained] = OperationContext::RetainedLease::acquire(context, length);
+        detail::require_status(retained_status, offset);
+        auto [allocation_status, allocation] = OperationContext::AllocationLease::acquire(context, length);
+        detail::require_status(allocation_status, offset);
+        if (context) {
+            detail::require_status(context->charge_materialized(length), offset);
         }
         const auto holder = std::make_shared<RetainedByteBuffer>();
-        holder->lease = std::move(lease);
+        holder->retained = std::move(retained);
+        holder->allocation = std::move(allocation);
         holder->bytes.resize(length);
         state_->read(offset, holder->bytes);
         return ByteView(holder, holder->bytes);
