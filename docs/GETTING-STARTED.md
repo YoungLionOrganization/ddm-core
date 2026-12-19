@@ -473,3 +473,27 @@ the historical 1.0 reader and writer at `9f97a94` in a temporary directory.
 It checks exact writer bytes, reads a UINT before and after changing
 widths with the current CLI, then verifies that the legacy reader refuses
 the 1.1 upgrade. The test uses only local Git objects.
+
+## When a view can share storage
+
+Keep a file stable until the final reader **and** retained view have been
+destroyed. A mapped range can become unsafe if another process truncates
+the file. Publish replacements at a controlled path instead of changing
+mapped bytes. For in-memory input, use immutable shared ownership when
+a view must point into the original buffer.
+
+| Requested bytes | Backing and validation |
+| --- | --- |
+| `byte_view` or stored `section_bytes` | A bounded range shares mapped or immutable shared storage. Ordinary file I/O and borrowed memory use a bounded copy for retained views. A raw range proves bounds only. |
+| Standard field or fixed-schema field | The field view validates the selected value and resolves a dynamic type prefix. It retains a slice of the backing when possible. Variable schema records use the value API. |
+| Standard or Packed mode 2 | `fixed_sequence_view` checks fixed framing and descriptor support. Use `validate_all` before relying on all payloads. Other list encodings require logical access through the reader. |
+| Plain child section | A child can share the parent range. The section extent bounds every child access. |
+| Encrypted child section | Stored bytes include the encrypted envelope. Logical access verifies and decrypts into separate storage. Child views retain that plaintext buffer and cannot point directly into ciphertext. |
+| Blob logical ranges | Use `blob_range` or `stream_blob_range`. Stored chunks may need checksum verification, authentication and decompression. There is no contiguous raw view of arbitrary logical ranges. |
+
+Even directly shared bytes may be unaligned. Use the little-endian view
+accessors and check their optional results. Wide integers can exceed a
+native return type. Do not cast the byte pointer to a typed array.
+Private edit spans expire when resized, moved or destroyed. Shrinking
+a buffered edit retains its capacity and allocation charge. A replacement
+allocation must fit alongside the previous buffer until the copy succeeds.

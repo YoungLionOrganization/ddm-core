@@ -1122,6 +1122,31 @@ void test_encrypted_container() {
     const auto output = std::get<std::vector<B>>(ddm::encode_container(sections, 1024, limits));
     const auto relocated = std::get<DocumentReader>(DocumentReader::open_memory(output, limits));
     check_document(std::get<std::optional<DocumentReader>>(relocated.section(7)).value());
+
+    // The raw envelope can use the parent's storage. The typed field must
+    // point into authenticated plaintext that outlives both readers.
+    const auto context = ddm::OperationContext::create();
+    limits.context = context;
+    {
+        const auto retained = [&] {
+            const auto owner = std::make_shared<const std::vector<B>>(output);
+            const auto parent = std::get<DocumentReader>(DocumentReader::open_shared_memory(owner, limits));
+            const auto raw_view = std::get<std::optional<ddm::ByteView>>(parent.section_bytes(7)).value();
+            check(raw_view.bytes().data() == owner->data() + parent.sections()[1].offset &&
+                      std::ranges::equal(raw_view.bytes(), encrypted),
+                  "stored encrypted range directly retains the envelope");
+            const auto decoded = std::get<std::optional<DocumentReader>>(parent.section(7)).value();
+            const auto logical = std::get<ddm::ByteView>(decoded.byte_view(0, fixture.size()));
+            const auto field = std::get<std::optional<ddm::FieldValueView>>(decoded.field_view(2)).value();
+            check(!decoded.is_mapped() && std::ranges::equal(logical.bytes(), fixture) &&
+                      field.payload.bytes().data() == logical.bytes().data() + 53,
+                  "logical view shares the authenticated buffer, separate from the stored envelope");
+            return field.payload;
+        }();
+        check(retained.read_uint_le(0, 1) == 20 && context->usage().retained_bytes >= fixture.size(),
+              "retained plaintext remains readable after both readers close");
+    }
+    check(context->usage().retained_bytes == 0, "final field view releases the decrypted backing");
 }
 
 void test_canonical_values() {
