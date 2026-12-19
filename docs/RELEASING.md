@@ -58,6 +58,12 @@ corpus exactly, `result` set to `pass`, and a nonempty `cases` array of
 distinct case IDs. Each ID can support only one entry. CI uses the
 case's profile override when present and the vector's approval status.
 Missing, candidate, failed and untested evidence cannot support a claim.
+Each profile needs at least one cited approved case with a successful
+operation whose output the corpus checks. This may be nonempty expected
+stdout, exact file bytes (including an unchanged file), a named output
+fixture or an authenticated stream check. Rejection cases can supplement
+this evidence. A success elsewhere in the corpus cannot support an
+uncited claim. The combined CI audit verifies actual provider results.
 Record every claimed layout and check the descriptions against the
 reviewed operations. CI cannot infer omitted claims from free text.
 

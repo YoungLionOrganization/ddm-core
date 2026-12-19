@@ -106,12 +106,26 @@ def layout_claims(report):
     return claims
 
 
+def observable_success(assertion):
+    # Provider coverage and the actual observations are audited separately.
+    status = assertion.get("exit")
+    command = assertion.get("command")
+    stream = assertion.get("authenticated_stream")
+    if (type(status) is not int or status != 0 or not isinstance(command, list)
+            or not command or not nonempty(command[0])):
+        return False
+    return (nonempty(assertion.get("stdout")) or nonempty(assertion.get("output_from"))
+            or isinstance(assertion.get("output_mutations"), list)
+            or (isinstance(stream, dict) and {"identity", "chunk_sizes", "plaintext"} <= stream.keys()))
+
+
 def verify_corpus(path, claims, spec):
     # CI verifies the checkout revision and audits every assertion separately.
     corpus = parse_object(read_file(path, None), "corpus")
     if corpus.get("spec_revision") != spec:
         raise SystemExit("corpus specification differs from reviewed revision")
     approved = {}
+    positive = set()
     seen = set()
     vectors = corpus.get("vectors")
     if not isinstance(vectors, list):
@@ -123,12 +137,21 @@ def verify_corpus(path, claims, spec):
             if not isinstance(case, dict) or not nonempty(case.get("id")) or case["id"] in seen:
                 raise SystemExit("invalid or repeated corpus case")
             seen.add(case["id"])
-            if vector.get("review") == "approved":
+            if vector.get("review") == "approved" and case["id"] in claims:
+                assertions = case.get("assertions")
+                if (not isinstance(assertions, list) or not assertions
+                        or not all(isinstance(item, dict) for item in assertions)):
+                    raise SystemExit(f"missing assertions for {case['id']}")
+                if any(observable_success(item) for item in assertions):
+                    positive.add(case["id"])
                 approved[case["id"]] = (case.get("profile", vector.get("profile")),
                                         vector.get("version"), vector.get("layout"))
     for case, key in claims.items():
         if approved.get(case) != key:
             raise SystemExit(f"no matching approved corpus case {case} for {key}")
+    missing = set(RELEASE_PROFILES) - {claims[case][0] for case in positive}
+    if missing:
+        raise SystemExit(f"no positive output evidence for {sorted(missing)}")
 
 
 def verify_report(metadata, sha, corpus=None):

@@ -45,7 +45,9 @@ class ReleaseGate(unittest.TestCase):
         self.save_manifest()
         self.corpus = {"spec_revision": "a" * 40, "vectors": [
             {"profile": profile, "version": "1.0", "layout": "test", "review": "approved",
-             "cases": [{"id": f"CASE-{i}"}]} for i, profile in enumerate(PROFILES)]}
+             "cases": [{"id": f"CASE-{i}", "assertions": [
+                 {"command": ["validate", "$input"], "exit": 0, "stdout": "ok"}]}]}
+            for i, profile in enumerate(PROFILES)]}
         self.report = {"version": "1.2.3", "core_commit": self.commit(),
                        "spec_commit": "a" * 40, "conformance_commit": "b" * 64,
                        "layout_results": [
@@ -174,6 +176,32 @@ class ReleaseGate(unittest.TestCase):
         self.corpus["vectors"].pop()
         self.corpus["spec_revision"] = "f" * 40
         self.cli("gate", reject=True, corpus=True)
+
+    def test_profile_needs_observable_success(self):
+        self.record()
+        case = self.corpus["vectors"][-1]["cases"][0]
+        command = ["validate", "$input"]
+        for assertions in ([], [{"command": command, "exit": 1, "error_code": "invalid_structure"}],
+                           [{"command": command, "exit": 0}],
+                           [{"command": command, "exit": 0, "authenticated_stream": True}],
+                           [{"command": command, "exit": False, "stdout": "ok"}]):
+            case["assertions"] = assertions
+            self.cli("gate", reject=True, corpus=True)
+        case["assertions"] = [{"command": ["write", "$output"], "exit": 0, "output_mutations": []}]
+        self.cli("gate", corpus=True)
+
+    def test_unclaimed_success_cannot_back_negative_case(self):
+        vector = self.corpus["vectors"][0]
+        vector["cases"].append({"id": "REJECT", "assertions": [
+            {"command": ["validate", "$input"], "exit": 1, "error_code": "invalid_structure"}]})
+        row = self.report["layout_results"][0]
+        original = row["cases"][0]
+        row["cases"] = ["REJECT"]
+        self.record()
+        self.cli("readiness", reject=True, corpus=True)
+        row["cases"].append(original)
+        self.record()
+        self.cli("gate", corpus=True)
 
     def test_invalid_fields(self):
         for key, invalid in (("reviewer", "  "), ("compiler", 5), ("architecture", None),
