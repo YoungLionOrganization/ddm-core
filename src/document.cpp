@@ -425,6 +425,8 @@ struct DocumentReader::State {
         std::uint64_t offset;
         std::uint64_t length;
     };
+    // A zero offset denotes a registered field absent from the body.
+    std::vector<Extent> field_extents;
     struct BlobChunk {
         std::uint64_t first;
         std::uint64_t stored_offset;
@@ -3671,8 +3673,23 @@ struct DocumentReader::State {
     }
 
     template<class Load>
-    auto scan(std::optional<std::uint64_t> target, Load load, ValidationBudget* budget = nullptr) const
+    auto scan(std::optional<std::uint64_t> target, Load load, ValidationBudget* budget = nullptr,
+              std::vector<Extent>* building = nullptr) const
         -> std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> {
+        if (target && !field_extents.empty()) {
+            const auto entry = field_index.find(*target);
+            if (entry == field_index.end() || field_extents[entry->second].offset == 0) {
+                return std::nullopt;
+            }
+            const auto extent = field_extents[entry->second];
+            try {
+                return load(definitions[entry->second].type_id, extent.offset, extent.length);
+            } catch (DocumentError& error) {
+                error.field_id = *target;
+                error.path.field_id = *target;
+                throw;
+            }
+        }
         OperationContext::AllocationLease seen_lease;
         if (!budget && limits.context) {
             auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
@@ -3687,19 +3704,28 @@ struct DocumentReader::State {
             const auto id = read_uint(offset, id_width);
             try {
                 const auto type = field_index.find(id);
-                if (type != field_index.end()) {
+                if (type == field_index.end()) {
+                    fail(Code::invalid_structure, entry);
+                }
+                if (building) {
+                    if ((*building)[type->second].offset != 0) {
+                        fail(Code::invalid_structure, entry);
+                    }
+                } else {
                     if (budget) {
                         budget->index_entry(entry);
                     } else if (limits.context) {
                         detail::require_status(seen_lease.add(128), entry);
                     }
-                }
-                if (type == field_index.end() || !seen.insert(id).second) {
-                    fail(Code::invalid_structure, entry);
+                    if (!seen.insert(id).second) {
+                        fail(Code::invalid_structure, entry);
+                    }
                 }
                 const auto length = read_uint(offset, length_width);
                 check_range(offset, length);
-                if (!target || *target == id) {
+                if (building) {
+                    (*building)[type->second] = {offset, length};
+                } else if (!target || *target == id) {
                     auto value = load(definitions[type->second].type_id, offset, length);
                     if (target) {
                         return value;
@@ -3920,6 +3946,16 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             const auto type_offset = state->body;
             state->common_type = state->read_uint(state->body, state->type_width);
             state->observe_descriptor(state->common_type, type_offset);
+        }
+        if (state->limits.index_fields && state->root == RootKind::fields) {
+            const auto slots = state->definitions.size();
+            if (slots > state->field_extents.max_size()) {
+                fail(Code::resource_limit, state->body);
+            }
+            budget.allocate(slots * sizeof(State::Extent), state->body);
+            state->field_extents.resize(slots);
+            static_cast<void>(state->scan(std::nullopt, [](auto, auto, auto) { return true; },
+                                          &budget, &state->field_extents));
         }
         state->index_list_frames(budget);
         if (state->mode == 2) {

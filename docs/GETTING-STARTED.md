@@ -100,6 +100,15 @@ Index space counts against the reader allocation limit. Opening can now
 reject truncated frames or trailing bytes early. Use `validate_all()` to
 check the payloads. The default zero keeps lazy reads without an index.
 
+For repeated `field(id)` or `field_view(id)` lookups on Standard field
+roots, set `ReadLimits::index_fields = true` before opening. The reader
+checks all IDs, lengths and the exact body boundary once, retaining two
+64-bit values per registry slot. It rejects duplicate or unknown stored
+IDs, truncation, trailing data and insufficient index space at open.
+Missing fields return an empty optional. Lookup validates only the
+selected payload. Full validation still checks the original framing and
+all payloads. Leave the option off for lazy framing and no extent table.
+
 ## Checking two fields in a record
 
 `validate_schema_relation(reader, row, {6, SchemaRelation::less_equal, 4})`

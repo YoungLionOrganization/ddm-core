@@ -879,6 +879,66 @@ void test_validation_budgets() {
               DocumentErrorCode::resource_limit, "bound the file extent when opening");
 }
 
+void test_field_index() {
+    using namespace ddm;
+    const ReadLimits indexed{.index_fields = true};
+    const auto direct = std::get<DocumentReader>(DocumentReader::open_memory(fixture));
+    const auto fast = std::get<DocumentReader>(DocumentReader::open_memory(fixture, indexed));
+    for (auto id : {3u, 1u, 2u, 3u}) {
+        const auto expected = std::get<std::optional<FieldValue>>(direct.field(id)).value();
+        const auto actual = std::get<std::optional<FieldValue>>(fast.field(id)).value();
+        const auto view = std::get<std::optional<FieldValueView>>(fast.field_view(id)).value();
+        check(actual.type == expected.type && actual.bytes == expected.bytes &&
+                  std::ranges::equal(view.payload.bytes(), expected.bytes), "indexed field and view agree with scan");
+    }
+    check(!std::get<std::optional<FieldValue>>(fast.field(99)) && !fast.validate_all(),
+          "unknown field remains absent");
+    auto missing = fixture;
+    missing[42] = B{2};
+    const auto trimmed = std::span{missing}.first(54);
+    const auto subset = std::get<DocumentReader>(DocumentReader::open_memory(trimmed, indexed));
+    check(!std::get<std::optional<FieldValueView>>(subset.field_view(3)),
+          "registered but omitted field has no indexed extent");
+
+    auto damaged = fixture;
+    damaged.back() = B{0xff};
+    const auto late = std::get<DocumentReader>(DocumentReader::open_memory(damaged, indexed));
+    const auto bad = std::get<DocumentError>(late.field_view(3));
+    check(std::get<std::optional<FieldValue>>(late.field(1)).has_value() &&
+              bad.field_id == 3 && bad.path.field_id == 3 && late.validate_all().has_value(),
+          "indexed framing does not validate untouched payloads or lose field diagnostics");
+    for (auto id : {1u, 9u}) {
+        auto wrong = fixture;
+        wrong[54] = static_cast<B>(id);
+        const auto problem = std::get<DocumentError>(DocumentReader::open_memory(wrong, indexed));
+        check(problem.code == DocumentErrorCode::invalid_structure && problem.offset == 54 &&
+                  problem.field_id == id, "index construction rejects duplicate or unregistered IDs");
+    }
+    check(std::get<DocumentError>(DocumentReader::open_memory(std::span{fixture}.first(60), indexed)).code ==
+              DocumentErrorCode::truncated_input, "reject truncated field before indexed access");
+    auto extra = std::vector<B>(fixture.begin(), fixture.end());
+    extra.push_back(B{0});
+    check(std::get<DocumentError>(DocumentReader::open_memory(extra, indexed)).code ==
+              DocumentErrorCode::invalid_structure, "reject trailing bytes at index construction");
+
+    const auto context = OperationContext::create();
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(
+            fixture, {.context = context, .index_fields = true}));
+        const auto opened = context->usage();
+        check(!std::get<std::optional<FieldValue>>(reader.field(99)) &&
+                  context->usage().allocated_bytes == opened.allocated_bytes,
+              "indexed misses avoid allocating a duplicate-detection set");
+        ReadLimits short_limit{.max_reader_allocation_bytes = opened.allocated_bytes - 1, .index_fields = true};
+        check(std::get<DocumentError>(DocumentReader::open_memory(fixture, short_limit)).code ==
+                  DocumentErrorCode::resource_limit, "index allocation cannot fall back silently");
+        short_limit.index_fields = false;
+        check(std::holds_alternative<DocumentReader>(DocumentReader::open_memory(fixture, short_limit)),
+              "ordinary lazy scan does not pay the index allocation");
+    }
+    check(context->usage().live_allocated_bytes == 0, "index lease released with reader");
+}
+
 void test_list_checkpoints() {
     using namespace ddm;
     constexpr MetadataWidths widths{3, 3, 3, 3, 3};
@@ -3804,6 +3864,7 @@ int main(int argc, char** argv) {
     test_container_scoped_writer();
     test_hybrid_schema();
     test_authenticated_blob();
+    test_field_index();
     test_list_checkpoints();
     test_list_visit();
     test_standard_mixed_writer();

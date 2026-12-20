@@ -98,6 +98,9 @@ struct ReadLimits {
     // Nonzero scans list modes 0 and 1 at open and indexes every Nth frame.
     // Zero keeps lazy frame discovery and allocates no checkpoints.
     std::uint64_t list_checkpoint_interval = 0;
+    // Verify field framing at open and retain extents by registry slot.
+    // Payload validation remains selective until validate_all().
+    bool index_fields = false;
 };
 
 enum class RootKind { fields, list, sections, mixed };
