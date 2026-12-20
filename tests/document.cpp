@@ -702,6 +702,47 @@ void test_streamed_container(const std::filesystem::path& path) {
     std::filesystem::remove(target);
 }
 
+void test_bytes_field_stream(const std::filesystem::path& path) {
+    using namespace ddm;
+    const std::vector<B> first(131075, B{0x61});
+    const std::array last{B{0}, B{0xff}, B{0x42}};
+    const std::array fields{StandardField{1, "large", ValueType::bytes, first},
+                            StandardField{2, "empty", ValueType::bytes, {}},
+                            StandardField{3, "last", ValueType::bytes, last}};
+    const auto bytes = std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+    {
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        check(static_cast<bool>(file), "write streaming field fixture");
+    }
+    for (bool index : {false, true}) {
+        const auto context = OperationContext::create({.max_output_bytes = first.size() + last.size(),
+                                                       .max_live_allocated_bytes = 16384});
+        const ReadLimits limits{.max_value_bytes = 4096, .context = context, .index_fields = index};
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_file(path, limits));
+        const auto baseline = context->usage().live_allocated_bytes;
+        std::ostringstream sink;
+        check(!std::get<bool>(reader.stream_bytes_field(4, sink)) &&
+                  std::get<bool>(reader.stream_bytes_field(2, sink)) && sink.str().empty(),
+              "distinguish absent and empty payloads");
+        check(std::get<bool>(reader.stream_bytes_field(3, sink)) &&
+                  std::get<bool>(reader.stream_bytes_field(1, sink)), "stream in arbitrary order");
+        const auto stored = sink.str();
+        const auto view = std::as_bytes(std::span{stored});
+        check(std::ranges::equal(view.first(last.size()), last) &&
+                  std::ranges::equal(view.subspan(last.size()), first) &&
+                  context->usage().live_allocated_bytes == baseline, "exact bytes and released scratch");
+        std::ostringstream denied;
+        check(std::get<DocumentError>(reader.stream_bytes_field(3, denied)).code ==
+                  DocumentErrorCode::resource_limit && denied.str().empty(), "preflight field output budget");
+    }
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(fixture, {.index_fields = true}));
+    std::ostringstream sink;
+    const auto error = std::get<DocumentError>(reader.stream_bytes_field(1, sink));
+    check(error.code == DocumentErrorCode::unsupported_feature && error.field_id == 1 && sink.str().empty(),
+          "streaming raw bytes must not bypass string validation");
+}
+
 void test_section_stream(const std::filesystem::path& path) {
     using namespace ddm;
     std::vector<B> opaque(131075);
@@ -3900,6 +3941,7 @@ int main(int argc, char** argv) {
     test_standard_nested_and_list_mutations();
     test_container_growth_and_mixed_profiles();
     test_streamed_container(path);
+    test_bytes_field_stream(path);
     test_section_stream(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));
     {

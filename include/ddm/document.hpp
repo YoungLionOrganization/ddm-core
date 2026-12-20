@@ -280,6 +280,9 @@ public:
     [[nodiscard]] DocumentResult<std::vector<FieldValue>>
     list_values(std::size_t max_materialized_bytes = 64 * 1024 * 1024) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
+    // Stream a directly declared BYTES field in a Standard field root.
+    // False means absent. On error discard any written prefix.
+    [[nodiscard]] DocumentResult<bool> stream_bytes_field(std::uint64_t id, std::ostream& output) const;
     // Bounded encoded document bytes. Mapped, shared and decoded storage is
     // retained directly. Borrowed memory and file I/O use a bounded copy.
     [[nodiscard]] DocumentResult<ByteView> byte_view(std::uint64_t offset, std::size_t length) const;
