@@ -583,3 +583,43 @@ blob with 1 MiB chunks. It raises the file and cumulative validation
 budgets while limiting live allocations tracked by OperationContext to
 16 MiB. It checks both sides of the edit, the beginning and end, the
 original reader, and release of temporary storage and allocation leases.
+
+## Streaming StandardDDM BYTES fields
+
+For a 1.1 field root containing only BYTES, provide the ordered registry,
+input streams and exact lengths before writing. Both ends can be
+forward-only binary streams. This example consumes two consecutive
+extents of the same stream.
+
+```cpp
+#include "ddm/writer.hpp"
+#include <array>
+
+std::optional<ddm::DocumentError> write_fields(std::istream& source,
+                                                std::ostream& destination) {
+    const std::array fields{
+        ddm::StreamedBytesField{1, "prefix", source, 10},
+        ddm::StreamedBytesField{2, "payload", source, 131075},
+    };
+    return ddm::write_standard_bytes_fields(fields, destination);
+}
+```
+
+The writer checks the registry and total encoded size before emission.
+It reads exactly the declared number of bytes per field. Zero consumes
+nothing. Trailing bytes remain available to the caller. No backpatch or
+trailer is needed. Besides metadata, scratch space is at most 64 KiB.
+The default file size limit is 64 MiB. Supply a larger third argument
+when required. A successful return completes the document. The caller
+must check flushing or closing the stream before publishing a file.
+Discard the entire output on error, including a short source or a failed
+write. A source read error identifies the field and intended output offset.
+
+For existing documents call `reader.stream_bytes_field(2, destination)`.
+It returns true for present values including empty bytes, false for
+absence, or a diagnostic. It skips earlier payloads and can use the
+optional field index. It only accepts a directly declared BYTES field
+in a Standard field root. The copy buffer is bounded by 64 KiB,
+`max_value_bytes` and `max_reader_allocation_bytes`. Use an operation
+context to cap the total output independently. A successful selected
+read does not validate the rest of the document.

@@ -7,6 +7,7 @@
 #include "list_registry.hpp"
 #include "header.hpp"
 #include "width_plan.hpp"
+#include "stream_io.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,7 +28,8 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     std::span<const FeatureEnvelope> features,
     unsigned minor, std::size_t max_output_bytes, std::optional<MetadataWidths> requested = std::nullopt,
     FieldValidation validation = FieldValidation::standalone,
-    const std::shared_ptr<OperationContext>& context = {}) {
+    const std::shared_ptr<OperationContext>& context = {},
+    OperationContext::AllocationLease* prefix_lease = nullptr) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(context);
         std::uint64_t max_id = 0;
@@ -165,7 +167,9 @@ DocumentResult<std::vector<std::byte>> encode_fields(
             return *error;
         }
         detail::context_checkpoint(context);
-        if (context) {
+        if (prefix_lease) {
+            *prefix_lease = std::move(alloc_lease);
+        } else if (context) {
             detail::require_status(context->charge_output(output.size()));
         }
         return output;
@@ -194,6 +198,87 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
     std::shared_ptr<OperationContext> context) {
     return encode_fields(fields, fields, features, 1, max_output_bytes, widths,
                          FieldValidation::standalone, context);
+}
+
+std::optional<DocumentError> write_standard_bytes_fields(
+    std::span<const StreamedBytesField> fields, std::ostream& output,
+    std::uint64_t max_output_bytes, std::shared_ptr<OperationContext> context) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        detail::context_checkpoint(context);
+        std::uint64_t max_id = 0;
+        std::uint64_t max_length = fields.size();
+        std::uint64_t largest = 0;
+        for (const auto& field : fields) {
+            detail::context_checkpoint(context);
+            max_id = std::max(max_id, field.id);
+            largest = std::max(largest, field.length);
+            max_length = std::max<std::uint64_t>({max_length, field.length, field.name.size()});
+        }
+        const auto id = min_uint_width(max_id);
+        const auto length = min_uint_width(max_length);
+        const MetadataWidths widths{id, 1, length, id, length};
+        // Reuse the validated registry encoder. Only its empty body count
+        // changes, since every stored value has the unrestricted BYTES type.
+        OperationContext::AllocationLease prefix_lease;
+        auto planned = encode_fields(fields, std::span<const FieldInput>{}, {}, 1,
+                                     static_cast<std::size_t>(std::min<std::uint64_t>(max_output_bytes, 65535 + 8)),
+                                     widths, FieldValidation::standalone, context, &prefix_lease);
+        if (const auto* error = std::get_if<DocumentError>(&planned)) {
+            return *error;
+        }
+        auto& prefix = std::get<std::vector<std::byte>>(planned);
+        BinaryWriter count(std::span{prefix}.last(length));
+        if (count.write_uint_le(length, fields.size()) != BinaryError::none) {
+            return DocumentError{Code::invalid_width, prefix.size() - length, std::nullopt};
+        }
+        std::uint64_t total = prefix.size();
+        std::uint64_t input = 0;
+        for (const auto& field : fields) {
+            if (id + length > max_output_bytes - total || field.length > max_output_bytes - total - id - length) {
+                return DocumentError{Code::resource_limit, total, field.id};
+            }
+            total += id + length + field.length;
+            input += field.length;
+        }
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(largest, 64 * 1024));
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context, chunk);
+        detail::require_status(status);
+        if (context) {
+            detail::require_status(context->charge_input(input));
+            detail::require_status(context->charge_work(input));
+            detail::require_status(context->charge_output(total));
+        }
+        std::vector<std::byte> scratch(chunk);
+        detail::StreamWriteCursor writer(output);
+        if (auto error = writer.write_bytes(prefix)) {
+            return error;
+        }
+        for (const auto& field : fields) {
+            detail::context_checkpoint(context, writer.position(), field.id);
+            if (auto error = writer.write_uint_le(id, field.id)) {
+                return error;
+            }
+            if (auto error = writer.write_uint_le(length, field.length)) {
+                return error;
+            }
+            for (std::uint64_t copied = 0; copied < field.length;) {
+                detail::context_checkpoint(context, writer.position(), field.id);
+                const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(field.length - copied, chunk));
+                auto bytes = std::span{scratch}.first(n);
+                if (auto error = detail::read_exact(field.input, writer.position(), bytes)) {
+                    error->field_id = field.id;
+                    error->path.field_id = field.id;
+                    return error;
+                }
+                if (auto error = writer.write_bytes(bytes)) {
+                    return error;
+                }
+                copied += n;
+            }
+        }
+        return std::nullopt;
+    });
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(

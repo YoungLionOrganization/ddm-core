@@ -702,6 +702,64 @@ void test_streamed_container(const std::filesystem::path& path) {
     std::filesystem::remove(target);
 }
 
+void test_streamed_bytes_writer() {
+    using namespace ddm;
+    struct Forward : std::streambuf {
+        explicit Forward(std::string& bytes) {
+            setg(bytes.data(), bytes.data(), bytes.data() + bytes.size());
+        }
+    };
+    struct Sink : std::streambuf {
+        std::string result;
+        std::streamsize xsputn(const char* data, std::streamsize n) override {
+            result.append(data, static_cast<std::size_t>(n));
+            return n;
+        }
+    };
+    std::string data(131075, 'x');
+    data.append("ab!");
+    Forward buffer(data);
+    std::istream source(&buffer);
+    const std::array fields{StreamedBytesField{500, "prefix", source, 131075},
+                            StreamedBytesField{2, "empty", source, 0},
+                            StreamedBytesField{1, "end", source, 2}};
+    const auto bytes = std::as_bytes(std::span{data});
+    const std::array known{StandardField{500, "prefix", ValueType::bytes, bytes.first(131075)},
+                           StandardField{2, "empty", ValueType::bytes, {}},
+                           StandardField{1, "end", ValueType::bytes, bytes.subspan(131075, 2)}};
+    const auto expected = std::get<std::vector<B>>(encode_standard_fields_v1_1(known));
+    Sink sink;
+    std::ostream output(&sink);
+    auto duplicate = fields;
+    duplicate[1].id = 500;
+    const auto conflict = write_standard_bytes_fields(duplicate, output);
+    check(conflict && conflict->code == DocumentErrorCode::invalid_structure &&
+              source.peek() == 'x' && sink.result.empty(), "reject duplicate IDs before stream I/O");
+    const auto short_budget = write_standard_bytes_fields(fields, output, expected.size() - 1);
+    check(short_budget && short_budget->code == DocumentErrorCode::resource_limit &&
+              source.peek() == 'x' && sink.result.empty(), "preflight exact streamed size");
+    const std::array huge{StreamedBytesField{1, "huge", source, UINT64_MAX}};
+    const auto overflow = write_standard_bytes_fields(huge, output, UINT64_MAX);
+    check(overflow && overflow->code == DocumentErrorCode::resource_limit && sink.result.empty(),
+          "impossible streamed lengths do not wrap");
+    const auto context = OperationContext::create({.max_input_bytes = data.size() - 1,
+                                                    .max_output_bytes = expected.size(),
+                                                    .max_live_allocated_bytes = 68 * 1024});
+    check(!write_standard_bytes_fields(fields, output, expected.size(), context) && source.get() == '!' &&
+              std::ranges::equal(std::as_bytes(std::span{sink.result}), expected),
+          "forward-only fields match buffered 1.1 output without reading the next byte");
+    check(context->usage().live_allocated_bytes == 0 && context->usage().output_bytes == expected.size(),
+          "release prefix and block with exact output accounting");
+    std::istringstream short_input("a");
+    const std::array truncated{StreamedBytesField{1, "missing", short_input, 2}};
+    const auto failure = write_standard_bytes_fields(truncated, output);
+    check(failure && failure->code == DocumentErrorCode::truncated_input && failure->field_id == 1,
+          "short final chunk reports field identity");
+    std::ostream broken(nullptr);
+    const auto denied = write_standard_bytes_fields({}, broken);
+    check(denied && denied->code == DocumentErrorCode::io_error, "failed prefix write");
+}
+
 void test_bytes_field_stream(const std::filesystem::path& path) {
     using namespace ddm;
     const std::vector<B> first(131075, B{0x61});
@@ -3941,6 +3999,7 @@ int main(int argc, char** argv) {
     test_standard_nested_and_list_mutations();
     test_container_growth_and_mixed_profiles();
     test_streamed_container(path);
+    test_streamed_bytes_writer();
     test_bytes_field_stream(path);
     test_section_stream(path);
     check_document(std::get<DocumentReader>(DocumentReader::open_memory(fixture)));

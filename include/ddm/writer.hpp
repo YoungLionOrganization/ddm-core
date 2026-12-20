@@ -48,6 +48,22 @@ struct MetadataWidths {
     TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions,
     std::size_t max_payload_bytes = 64 * 1024 - 1);
 
+struct StreamedBytesField {
+    std::uint64_t id;
+    std::string_view name;
+    std::istream& input;
+    std::uint64_t length;
+    static constexpr ValueType type = ValueType::bytes;
+};
+
+// Write a StandardDDM 1.1 BYTES-only field root. Read exactly length bytes
+// per field in order from current input positions. Streams need not seek.
+// On any error discard the output, which may contain a partial document.
+[[nodiscard]] std::optional<DocumentError> write_standard_bytes_fields(
+    std::span<const StreamedBytesField> fields, std::ostream& output,
+    std::uint64_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
+
 struct FieldDefinition {
     std::uint64_t id;
     std::string_view name;
