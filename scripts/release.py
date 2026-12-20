@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -210,7 +211,9 @@ def stage(metadata, sha, output, *, candidate=False):
     output.mkdir(parents=True, exist_ok=True)
     archives = [output / f"{prefix}.{extension}" for extension in ("tar.gz", "zip")]
     for archive in archives:
-        subprocess.run(["git", "archive", f"--prefix={prefix}/", "-o", str(archive), sha], check=True)
+        # Git writes local DOS timestamps to ZIP and honors tar.umask for TAR.
+        subprocess.run(["git", "-c", "tar.umask=0002", "archive", "-6", f"--prefix={prefix}/",
+                        "-o", str(archive), sha], check=True, env={**os.environ, "TZ": "UTC0"})
     sums = [f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n" for archive in archives]
     (output / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
 

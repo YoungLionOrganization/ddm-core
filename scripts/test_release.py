@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -88,6 +89,28 @@ class ReleaseGate(unittest.TestCase):
         self.assertFalse((self.root / "dist").exists())
         self.cli("candidate")
         self.assertTrue((self.root / "dist/release/SHA256SUMS").exists())
+
+    def test_reproducible_candidate(self):
+        def package(zone, mask):
+            self.git("config", "tar.umask", mask)
+            output = self.root / ("dist-" + mask)
+            subprocess.run([sys.executable, str(SCRIPT), "candidate", "--output", str(output)],
+                           cwd=self.root, env={**os.environ, "TZ": zone}, check=True, capture_output=True)
+            sums = (output / "SHA256SUMS").read_text().splitlines()
+            files = {}
+            for line in sums:
+                digest, name = line.split("  ")
+                data = (output / name).read_bytes()
+                self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+                files[name] = digest
+            self.assertEqual(len(files), 2)
+            self.assertTrue(any(name.endswith(".zip") for name in files))
+            self.assertTrue(any(name.endswith(".tar.gz") for name in files))
+            return files
+
+        first = package("UTC0", "0000")
+        (self.root / "source").write_bytes(b"uncommitted")
+        self.assertEqual(first, package("HST10", "0077"))
 
     def test_approved_and_stale(self):
         self.record()

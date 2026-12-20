@@ -75,3 +75,21 @@ It cannot authenticate the reviewer or establish the accuracy of a claim.
 
 Run `python3 scripts/test_release.py` to exercise the gate in temporary Git
 repositories. The synthetic reports never enter the release tree.
+
+## Reproducing source packages
+
+Stage twice from the same commit with the same Git and compression
+versions and compare the two SHA256SUMS files. Archive commands use UTC
+for ZIP timestamps, a fixed TAR permission mask of 0002 and compression
+level 6. These settings apply to the packaging subprocess only. The
+release tests compare both formats across time zones and repository TAR
+mask settings, with an uncommitted source edit between runs. Cross-version
+compression equivalence has not been established.
+
+```sh
+TZ=UTC0 python3 scripts/release.py candidate --output dist/repro-a
+TZ=HST10 python3 scripts/release.py candidate --output dist/repro-b
+(cd dist/repro-a && sha256sum --check SHA256SUMS)
+(cd dist/repro-b && sha256sum --check SHA256SUMS)
+cmp dist/repro-a/SHA256SUMS dist/repro-b/SHA256SUMS
+```
