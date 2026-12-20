@@ -22,10 +22,28 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 371 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 383 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/a551b25c3b7fb59c8be1cb53d4c210887b43185105222504a615776e34579cb6) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/05a9724ef511933e19754d85b40934f6a887dbd1a46761bf0007869fcebdadf3) · [Release gate](RELEASING.md)
+
+### Standard byte streams and packaging (6.1.8, 7.1.7.3, 14.4.5)
+
+At `f358048` and `8886fec`, tests/document.cpp checks direct BYTES
+streaming, exact 1.1 output, forward-only inputs and outputs, short reads,
+and resource ceilings. All 13 CMake tests and the 376-case corpus
+(`8c1eb24`) passed on Linux with mapping on, mapping off and all providers
+enabled. The combined audit covered 666 assertions. At `aefb5f6`, a
+known-size forward input also consumes and checks frames after selection.
+The default Linux configuration passed all 383 cases at `05a9724`,
+including two adjacent records with relocated overflow data. The remaining
+stream work includes nested cursors and non-BYTES payloads. The capacity
+cases check in-memory output, leaving publication verification open.
+
+At `ae72bcb`, all 19 release tests passed. Source candidate archives of
+`8886fec` yielded matching ZIP and TAR.GZ digests under UTC0 and HST10
+on one Linux toolchain after normalizing Git archive settings. See
+RELEASING.md. Cross-platform reproducibility and approval remain open.
 
 ### Indexed fields and LazyDDM (6.1.9, 10.3.3, 10.3.5)
 
