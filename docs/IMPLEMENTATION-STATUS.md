@@ -22,10 +22,29 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 356 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 371 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/86ad4716e45a29acdcb47c106c4e337c61748dd3e62b63949acffda318b0b7a8) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/a551b25c3b7fb59c8be1cb53d4c210887b43185105222504a615776e34579cb6) · [Release gate](RELEASING.md)
+
+### Indexed fields and LazyDDM (6.1.9, 10.3.3, 10.3.5)
+
+At `2845af1`, tests/document.cpp checks optional field extents against
+the scan path, with strict framing, missing IDs and selective payload
+validation. Index allocations count against the opening budget.
+
+At `9ac8914`, `8a45852` and `8cce012`, tests/lazy.cpp exercises invalidation
+during a read, valid absence versus errors, separate source cancellation,
+budgeted cache insertion and repeated authenticated access. Hits copy
+owning values. Mode 13 cache retention requires explicit fixed authorization.
+A cleared cache drops sequential history and retained entries across copies.
+
+All 13 CMake tests and all 371 cases at `a551b25` passed with mapping off,
+mapping on and optional providers enabled on Linux. The combined audit
+covered 659 assertions. The new cases also exercise mixed Zstd and raw
+edits and one-byte count overflow. Next add bounded StandardDDM field
+streams and measure prefetch costs across backing types. Section caching
+and broader independent review remain open.
 
 ### Chunk operations and resource checks (10.5.4, 6.1.7, 10.4.4)
 

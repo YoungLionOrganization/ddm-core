@@ -404,7 +404,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 6.1.8.1 Define begin document/registry/field and finish lifecycle — [Architecture L1869–L1873](ARCHITECTURE.md#L1869-L1873)
     - [ ] 6.1.8.2 Implement chunked field payload write and bounded read — [Architecture L1875–L1879](ARCHITECTURE.md#L1875-L1879)
     - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1881–L1885](ARCHITECTURE.md#L1881-L1885)
-  - [ ] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1888–L1892](ARCHITECTURE.md#L1888-L1892)
+  - [x] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1888–L1892](ARCHITECTURE.md#L1888-L1892)
 
 - [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts — [Architecture L1894–L1896](ARCHITECTURE.md#L1894-L1896)
   - [x] 6.2.1 Read heterogeneous mode 0, homogeneous inline 1 and fixed 2 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1898–L1902](ARCHITECTURE.md#L1898-L1902)
@@ -523,7 +523,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.3.4.1 Implement field/sequence/record iterators — [Architecture L2474–L2478](ARCHITECTURE.md#L2474-L2478)
     - [ ] 10.3.4.2 Implement map/section/chunk iterators — [Architecture L2480–L2484](ARCHITECTURE.md#L2480-L2484)
     - [ ] 10.3.4.3 Implement optional checkpoints for variable-width random access — [Architecture L2486–L2490](ARCHITECTURE.md#L2486-L2490)
-  - [ ] 10.3.5 Implement cancellation, negative cache and invalidation policy — [Architecture L2493–L2497](ARCHITECTURE.md#L2493-L2497)
+  - [x] 10.3.5 Implement cancellation, negative cache and invalidation policy — [Architecture L2493–L2497](ARCHITECTURE.md#L2493-L2497)
   - [ ] 10.3.6 Measure cold/warm cache, eviction, memory and prefetch benefit — [Architecture L2499–L2503](ARCHITECTURE.md#L2499-L2503)
 
 - [ ] 10.4 MappedDDM (0x0F) — retained views and writable snapshots — [Architecture L2505–L2507](ARCHITECTURE.md#L2505-L2507)
