@@ -702,6 +702,60 @@ void test_streamed_container(const std::filesystem::path& path) {
     std::filesystem::remove(target);
 }
 
+void test_forward_bytes_reader() {
+    using namespace ddm;
+    struct Forward : std::streambuf {
+        explicit Forward(std::string& source) {
+            setg(source.data(), source.data(), source.data() + source.size());
+        }
+    };
+    const std::vector<B> big(131075, B{7});
+    const std::array selected{B{0}, B{0x41}, B{0xff}};
+    const std::array fields{StandardField{1, "large", ValueType::bytes, big},
+                            StandardField{2, "pick", ValueType::bytes, selected},
+                            StandardField{3, "tail", ValueType::bytes, big}};
+    const auto encoded = std::get<std::vector<B>>(encode_standard_fields_v1_1(fields));
+    std::string original(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+    original.push_back('!');
+    for (const auto id : {2u, 4u}) {
+        Forward buffer(original);
+        std::istream source(&buffer);
+        std::ostringstream output;
+        const auto context = OperationContext::create({.max_input_bytes = encoded.size(),
+            .max_output_bytes = selected.size(), .max_live_allocated_bytes = 16384});
+        const auto found = DocumentReader::read_streamed_bytes_field(
+            source, encoded.size(), id, output, {.max_value_bytes = 4096, .context = context, .index_fields = true});
+        const auto actual = output.str();
+        check(std::get<bool>(found) == (id == 2) && source.get() == '!' &&
+                  (id == 2 ? std::ranges::equal(std::as_bytes(std::span{actual}), selected) : actual.empty()),
+              "nonseekable reader skips both large extents and leaves next document untouched");
+        check(context->usage().live_allocated_bytes == 0 && context->usage().input_bytes == encoded.size() &&
+                  context->usage().output_bytes == actual.size(), "charge only selected output");
+    }
+    auto truncated = original.substr(0, encoded.size() - 1);
+    Forward short_buffer(truncated);
+    std::istream short_stream(&short_buffer);
+    std::ostringstream prefix;
+    const auto failure = std::get<DocumentError>(DocumentReader::read_streamed_bytes_field(
+        short_stream, encoded.size(), 2, prefix));
+    check(failure.code == DocumentErrorCode::truncated_input && failure.field_id == 3 &&
+              prefix.str().size() == selected.size(), "late skipped truncation invalidates streamed output");
+    auto duplicate = original;
+    duplicate[encoded.size() - big.size() - 4] = 2;
+    Forward dup_buffer(duplicate);
+    std::istream dup_stream(&dup_buffer);
+    std::ostringstream ignored;
+    check(std::get<DocumentError>(DocumentReader::read_streamed_bytes_field(
+              dup_stream, encoded.size(), 2, ignored)).code == DocumentErrorCode::invalid_structure,
+          "duplicate after selected field must fail");
+    Forward full(original);
+    std::istream bounded(&full);
+    const auto denied = DocumentReader::read_streamed_bytes_field(
+        bounded, encoded.size(), 2, ignored, {.max_file_bytes = encoded.size() - 1});
+    check(std::get<DocumentError>(denied).code == DocumentErrorCode::resource_limit &&
+              bounded.peek() == 'D', "known extent checked before reading the bootstrap");
+}
+
 void test_streamed_bytes_writer() {
     using namespace ddm;
     struct Forward : std::streambuf {
@@ -3999,6 +4053,7 @@ int main(int argc, char** argv) {
     test_standard_nested_and_list_mutations();
     test_container_growth_and_mixed_profiles();
     test_streamed_container(path);
+    test_forward_bytes_reader();
     test_streamed_bytes_writer();
     test_bytes_field_stream(path);
     test_section_stream(path);

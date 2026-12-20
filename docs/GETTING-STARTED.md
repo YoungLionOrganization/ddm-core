@@ -623,3 +623,14 @@ in a Standard field root. The copy buffer is bounded by 64 KiB,
 `max_value_bytes` and `max_reader_allocation_bytes`. Use an operation
 context to cap the total output independently. A successful selected
 read does not validate the rest of the document.
+
+For a forward-only source of known encoded length, call
+`DocumentReader::read_streamed_bytes_field(input, file_bytes, id, output, limits)`.
+The length covers exactly one document starting at the current position.
+The reader checks every field frame in one pass and discards unselected
+payloads through a bounded buffer. There is no index to revisit, so
+`index_fields` has no effect on this operation. Success consumes exactly
+one document and leaves a following document untouched. The result
+distinguishes absence from a present empty field. A late duplicate ID
+or a truncated skipped field invalidates earlier output. Discard that
+output and do not assume the input is at the next boundary after failure.

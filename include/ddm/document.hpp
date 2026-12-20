@@ -283,6 +283,12 @@ public:
     // Stream a directly declared BYTES field in a Standard field root.
     // False means absent. On error discard any written prefix.
     [[nodiscard]] DocumentResult<bool> stream_bytes_field(std::uint64_t id, std::ostream& output) const;
+    // Consume a single known-size field root from a forward-only stream.
+    // Check all framing, skip unselected values, and leave the next byte
+    // unread on success. Discard output on any error, including late errors.
+    [[nodiscard]] static DocumentResult<bool> read_streamed_bytes_field(
+        std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+        std::ostream& output, ReadLimits limits = {});
     // Bounded encoded document bytes. Mapped, shared and decoded storage is
     // retained directly. Borrowed memory and file I/O use a bounded copy.
     [[nodiscard]] DocumentResult<ByteView> byte_view(std::uint64_t offset, std::size_t length) const;

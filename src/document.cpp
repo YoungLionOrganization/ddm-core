@@ -403,6 +403,8 @@ struct DocumentReader::State {
     std::shared_ptr<const void> mapping;
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
+    // Borrowed only inside read_streamed_bytes_field. Never escapes as a reader.
+    detail::StreamReadCursor* forward = nullptr;
     std::uint64_t size = 0;
     std::uint64_t header_size = 0;
     std::size_t id_width = 0;
@@ -516,6 +518,15 @@ struct DocumentReader::State {
         if (out.empty()) {
             return;
         }
+        if (forward) {
+            if (offset != forward->position()) {
+                fail(Code::invalid_structure, offset);
+            }
+            if (const auto error = forward->read_bytes(out)) {
+                throw *error;
+            }
+            return;
+        }
         if (parent && authenticated_bytes.empty()) {
             try {
                 parent->read(parent_offset + offset, out);
@@ -535,7 +546,7 @@ struct DocumentReader::State {
         }
     }
 
-    void stream_extent(Extent entry, std::ostream& output) const {
+    void stream_extent(Extent entry, std::ostream* output) const {
         if (entry.length == 0) {
             return;
         }
@@ -549,7 +560,9 @@ struct DocumentReader::State {
             auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, chunk);
             detail::require_status(status, entry.offset);
             lease = std::move(acquired);
-            detail::require_status(limits.context->charge_output(entry.length), entry.offset);
+            if (output) {
+                detail::require_status(limits.context->charge_output(entry.length), entry.offset);
+            }
         }
         std::vector<Byte> buffer(chunk);
         for (std::uint64_t copied = 0; copied < entry.length;) {
@@ -558,8 +571,10 @@ struct DocumentReader::State {
             const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(chunk, entry.length - copied));
             auto bytes = std::span{buffer}.first(amount);
             read(offset, bytes);
-            if (const auto error = detail::write_exact(output, offset, bytes)) {
-                throw *error;
+            if (output) {
+                if (const auto error = detail::write_exact(*output, offset, bytes)) {
+                    throw *error;
+                }
             }
             copied += amount;
         }
@@ -3726,6 +3741,7 @@ struct DocumentReader::State {
             detail::require_status(status, body);
             seen_lease = std::move(acquired);
         }
+        std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> selected;
         std::unordered_set<std::uint64_t> seen;
         auto offset = body;
         for (std::uint64_t i = 0; i < field_count; ++i) {
@@ -3758,8 +3774,13 @@ struct DocumentReader::State {
                 } else if (!target || *target == id) {
                     auto value = load(definitions[type->second].type_id, offset, length);
                     if (target) {
-                        return value;
+                        if (!forward) {
+                            return value;
+                        }
+                        selected = std::move(value);
                     }
+                } else if (forward) {
+                    stream_extent({offset, length}, nullptr);
                 }
                 offset += length;
             } catch (DocumentError& error) {
@@ -3771,7 +3792,7 @@ struct DocumentReader::State {
         if (offset != size) {
             fail(Code::invalid_structure, offset);
         }
-        return std::nullopt;
+        return selected;
     }
 
     std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
@@ -3815,6 +3836,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         state->ref_width = boot.widths.reference;
         state->offset_width = boot.widths.offset;
         state->root = boot.root;
+        if (state->forward && (boot.root != RootKind::fields || boot.profile != Profile::standard)) {
+            fail(Code::invalid_structure, 13);
+        }
         state->header_parsed = true;
         const auto header = boot.header_bytes;
         if (header > state->limits.max_header_bytes) {
@@ -4192,7 +4216,7 @@ DocumentResult<bool> DocumentReader::stream_section_bytes(std::uint64_t id, std:
             return false;
         }
         const auto& entry = state->sections[found->second];
-        state->stream_extent({entry.offset, entry.length}, output);
+        state->stream_extent({entry.offset, entry.length}, &output);
         return true;
     });
     if (auto* error = std::get_if<DocumentError>(&result)) {
@@ -4451,6 +4475,24 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
     return result;
 }
 
+DocumentResult<bool> DocumentReader::read_streamed_bytes_field(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<bool> {
+        detail::context_checkpoint(limits.context);
+        // A single pass cannot revisit an index. Scan every frame instead.
+        limits.index_fields = false;
+        detail::StreamReadCursor cursor(input);
+        auto state = std::make_shared<State>(std::move(limits));
+        state->forward = &cursor;
+        state->size = file_bytes;
+        auto opened = open(std::move(state));
+        if (auto* error = std::get_if<DocumentError>(&opened)) {
+            return std::move(*error);
+        }
+        return std::get<DocumentReader>(opened).stream_bytes_field(id, output);
+    });
+}
+
 DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::ostream& output) const {
     const auto state = state_;
     auto result = detail::translate_document_result([&]() -> DocumentResult<bool> {
@@ -4462,7 +4504,7 @@ DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::o
             if (type != static_cast<std::uint64_t>(ValueType::bytes)) {
                 fail(Code::unsupported_feature, offset);
             }
-            state->stream_extent({offset, length}, output);
+            state->stream_extent({offset, length}, &output);
             return true;
         });
         return selected.has_value();
