@@ -92,6 +92,17 @@ An early stop leaves the remaining items unchecked. Inspect the returned
 optional error even after receiving items, since a later item can fail.
 The traversal shares validation limits across items.
 
+Use `visit_fields(callback)` for Standard fields in stored order, including
+the field child of a mixed root. The callback receives the field ID and
+a temporary `const ddm::FieldValue&`. A duplicate ID fails before the
+duplicate callback. Use `visit_records(callback)` for a schema sequence.
+It validates one row at a time and supplies a zero-based ordinal and a
+borrowed `std::span<const ddm::RecordFieldExtent>` in descriptor order.
+Check `storage` before using an extent. An empty payload, an explicit
+null and a missing field have distinct states. Copy any retained extents
+before returning. Both methods stop on false and return an optional
+error. A callback can observe a valid prefix before a later failure.
+
 For repeated `at(i)` calls on Standard modes 0–1 or Packed mode 1, or
 `record_field`, `record_extents` and `record_boundary` lookups on variable-length
 SchemaDDM rows, set `ReadLimits::list_checkpoint_interval` before opening. A positive interval

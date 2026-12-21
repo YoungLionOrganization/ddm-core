@@ -270,6 +270,10 @@ public:
     [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] RootKind root_kind() const noexcept;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
+    // Visit stored fields in wire order. Values live through the callback.
+    // Return false to leave the remaining frames unchecked.
+    using FieldVisitor = std::function<bool(std::uint64_t, const FieldValue&)>;
+    [[nodiscard]] std::optional<DocumentError> visit_fields(const FieldVisitor& visitor) const;
     // One pass over modes 0–4. The callback receives a temporary owning value.
     // Returning false stops before the next frame, leaving its bytes unchecked.
     using ListVisitor = std::function<bool(std::uint64_t, const FieldValue&)>;
@@ -305,6 +309,10 @@ public:
     // Maximum record length prefixes inspected per row lookup.
     // Fixed-stride and non-record roots need none.
     [[nodiscard]] std::uint64_t record_scan_bound() const noexcept;
+    // One pass over validated rows. The extent span is in descriptor order
+    // and lives only through the callback. Return false to stop early.
+    using RecordVisitor = std::function<bool(std::uint64_t, std::span<const RecordFieldExtent>)>;
+    [[nodiscard]] std::optional<DocumentError> visit_records(const RecordVisitor& visitor) const;
     // Validate one record and locate its stored fields in descriptor order.
     [[nodiscard]] DocumentResult<std::vector<RecordFieldExtent>> record_extents(std::uint64_t index) const;
     // Resolve a field in a fixed-stride schema record. The returned payload

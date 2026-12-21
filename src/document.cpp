@@ -20,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2965,7 +2966,8 @@ struct DocumentReader::State {
                                            std::optional<std::uint64_t> id,
                                            bool resolve_defaults = false,
                                            ValidationBudget* budget = nullptr,
-                                           std::span<RecordFieldExtent> extents = {}) const {
+                                           std::span<RecordFieldExtent> extents = {},
+                                           const RecordVisitor* visitor = nullptr) const {
         if (index && *index >= field_count) {
             return std::nullopt;
         }
@@ -2980,7 +2982,14 @@ struct DocumentReader::State {
                 detail::require_status(limits.context->charge_work(*index - ordinal), offset);
             }
         }
+        const auto retained = visitor ? budget->scratch_lease.bytes() : 0;
         for (; ordinal < field_count; ++ordinal) {
+            if (visitor) {
+                // The previous row and its temporary bitmaps are gone.
+                detail::require_status(budget->scratch_lease.resize_to(retained), offset);
+                budget->visit(offset);
+                std::ranges::fill(extents, RecordFieldExtent{});
+            }
             checkpoint(offset);
             const auto length = variable_record ? read_uint(offset, length_width) : stride;
             check_range(offset, length);
@@ -2993,6 +3002,9 @@ struct DocumentReader::State {
                 if (mode == 8) {
                     auto selected = read_offset_record(offset, end, id, budget, extents);
                     offset = end;
+                    if (visitor && !(*visitor)(ordinal, extents)) {
+                        return std::nullopt;
+                    }
                     if (index) {
                         return selected;
                     }
@@ -3034,6 +3046,9 @@ struct DocumentReader::State {
                 if (uses_capacity()) {
                     auto value = read_capacity_record(offset, end, id, resolve_defaults, presence, validity, budget, extents);
                     offset = end;
+                    if (visitor && !(*visitor)(ordinal, extents)) {
+                        return std::nullopt;
+                    }
                     if (index) {
                         return value;
                     }
@@ -3104,6 +3119,9 @@ struct DocumentReader::State {
                 }
                 if (offset != end) {
                     fail(Code::invalid_structure, offset);
+                }
+                if (visitor && !(*visitor)(ordinal, extents)) {
+                    return std::nullopt;
                 }
                 if (index) {
                     return selected;
@@ -3735,7 +3753,7 @@ struct DocumentReader::State {
     template<class Load>
     auto scan(std::optional<std::uint64_t> target, Load load, ValidationBudget* budget = nullptr,
               std::vector<Extent>* building = nullptr) const
-        -> std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> {
+        -> std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> {
         if (target && !field_extents.empty()) {
             const auto entry = field_index.find(*target);
             if (entry == field_index.end() || field_extents[entry->second].offset == 0) {
@@ -3743,7 +3761,7 @@ struct DocumentReader::State {
             }
             const auto extent = field_extents[entry->second];
             try {
-                return load(definitions[entry->second].type_id, extent.offset, extent.length);
+                return load(*target, definitions[entry->second].type_id, extent.offset, extent.length);
             } catch (DocumentError& error) {
                 error.field_id = *target;
                 error.path.field_id = *target;
@@ -3756,7 +3774,7 @@ struct DocumentReader::State {
             detail::require_status(status, body);
             seen_lease = std::move(acquired);
         }
-        std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> selected;
+        std::optional<decltype(load(std::uint64_t{}, std::uint64_t{}, std::uint64_t{}, std::uint64_t{}))> selected;
         std::unordered_set<std::uint64_t> seen;
         auto offset = body;
         for (std::uint64_t i = 0; i < field_count; ++i) {
@@ -3787,7 +3805,13 @@ struct DocumentReader::State {
                 if (building) {
                     (*building)[type->second] = {offset, length};
                 } else if (!target || *target == id) {
-                    auto value = load(definitions[type->second].type_id, offset, length);
+                    auto value = load(id, definitions[type->second].type_id, offset, length);
+                    // Boolean callbacks may end a full scan after this field.
+                    if constexpr (std::is_same_v<decltype(value), bool>) {
+                        if (!target && !value) {
+                            return false;
+                        }
+                    }
                     if (target) {
                         if (!forward) {
                             return value;
@@ -3811,7 +3835,7 @@ struct DocumentReader::State {
     }
 
     std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
-        return scan(target, [&](auto type, auto offset, auto length) { return read_value(type, offset, length); });
+        return scan(target, [&](auto, auto type, auto offset, auto length) { return read_value(type, offset, length); });
     }
 };
 
@@ -4023,7 +4047,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             }
             budget.allocate(slots * sizeof(State::Extent), state->body);
             state->field_extents.resize(slots);
-            static_cast<void>(state->scan(std::nullopt, [](auto, auto, auto) { return true; },
+            static_cast<void>(state->scan(std::nullopt, [](auto, auto, auto, auto) { return true; },
                                           &budget, &state->field_extents));
         }
         if (state->mode == 2) {
@@ -4515,7 +4539,7 @@ DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::o
         if (state->root != RootKind::fields || state->profile != Profile::standard) {
             fail(Code::invalid_structure, 13);
         }
-        const auto selected = state->scan(id, [&](auto type, auto offset, auto length) {
+        const auto selected = state->scan(id, [&](auto, auto type, auto offset, auto length) {
             if (type != static_cast<std::uint64_t>(ValueType::bytes)) {
                 fail(Code::unsupported_feature, offset);
             }
@@ -4605,7 +4629,7 @@ DocumentResult<std::optional<FieldValueView>> DocumentReader::field_view(std::ui
         if (state_->root != RootKind::fields) {
             fail(Code::invalid_structure, 13);
         }
-        return state_->scan(id, [&](std::uint64_t type, std::uint64_t offset, std::uint64_t length) {
+        return state_->scan(id, [&](auto, std::uint64_t type, std::uint64_t offset, std::uint64_t length) {
             return load_value_view(id, type, offset, length);
         });
     });
@@ -4710,6 +4734,34 @@ DocumentResult<std::uint64_t> DocumentReader::record_boundary(std::uint64_t inde
     });
 }
 
+std::optional<DocumentError> DocumentReader::visit_records(const RecordVisitor& visitor) const {
+    const auto state = state_;
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        state->checkpoint();
+        if (!visitor) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (!state->record_mode()) {
+            fail(Code::unsupported_feature, state->header_size);
+        }
+        const auto& limits = state->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                               limits.max_reader_allocation_bytes, limits.context);
+        const auto count = state->schema.size();
+        if (count > limits.max_reader_allocation_bytes / sizeof(RecordFieldExtent)) {
+            fail(Code::resource_limit, state->body);
+        }
+        budget.allocate(count * sizeof(RecordFieldExtent), state->body);
+        std::vector<RecordFieldExtent> extents(count);
+        state->scan_records(std::nullopt, std::nullopt, false, &budget, extents, &visitor);
+        return std::nullopt;
+    });
+    if (error) {
+        state->annotate_error(*error);
+    }
+    return error;
+}
+
 DocumentResult<std::vector<RecordFieldExtent>> DocumentReader::record_extents(std::uint64_t index) const {
     using Result = DocumentResult<std::vector<RecordFieldExtent>>;
     auto result = detail::translate_document_result([&]() -> Result {
@@ -4764,6 +4816,46 @@ DocumentResult<std::optional<FieldValueView>> DocumentReader::fixed_record_field
         state_->annotate_error(*error, index);
     }
     return result;
+}
+
+std::optional<DocumentError> DocumentReader::visit_fields(const FieldVisitor& visitor) const {
+    const auto state = state_;
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!visitor) {
+            fail(Code::invalid_structure, 0);
+        }
+        state->checkpoint();
+        if (state->root == RootKind::mixed) {
+            auto child = section(0);
+            if (auto* problem = std::get_if<DocumentError>(&child)) {
+                return *problem;
+            }
+            auto result = std::get<std::optional<DocumentReader>>(child).value().visit_fields(visitor);
+            if (result) {
+                result->offset += state->sections[0].offset;
+                result->path.section_chain.insert(result->path.section_chain.begin(), 0);
+            }
+            return result;
+        }
+        if (state->root != RootKind::fields) {
+            fail(Code::unsupported_feature, 13);
+        }
+        const auto& limits = state->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                               limits.max_reader_allocation_bytes, limits.context);
+        static_cast<void>(state->scan(std::nullopt, [&](auto id, auto type, auto offset, auto length) {
+            // Keep the duplicate-ID set charged until the scan completes.
+            const auto held = budget.scratch_lease.bytes();
+            const bool more = visitor(id, state->read_value(type, offset, length, &budget));
+            detail::require_status(budget.scratch_lease.resize_to(held), offset);
+            return more;
+        }, &budget));
+        return std::nullopt;
+    });
+    if (error) {
+        state->annotate_error(*error);
+    }
+    return error;
 }
 
 std::optional<DocumentError> DocumentReader::visit_list(const ListVisitor& visitor) const {
@@ -5304,7 +5396,7 @@ std::optional<DocumentError> DocumentReader::validate(ValidationBudget& budget) 
         } else if (state_->root == RootKind::list) {
             static_cast<void>(state_->scan_list(std::nullopt, &budget));
         } else {
-            static_cast<void>(state_->scan(std::nullopt, [&](auto type, auto offset, auto length) {
+            static_cast<void>(state_->scan(std::nullopt, [&](auto, auto type, auto offset, auto length) {
                 return state_->read_value(type, offset, length, &budget);
             }, &budget));
         }

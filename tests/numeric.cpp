@@ -166,6 +166,26 @@ bool check_schema_splice() {
         };
         const auto varying = encode({x, y, x, y, y, x});
         const auto plain = std::get<DocumentReader>(DocumentReader::open_memory(varying));
+        std::uint64_t visited = 0;
+        bool match = true;
+        if (plain.visit_records([&](auto index, auto extents) {
+                const auto expected = std::get<std::vector<RecordFieldExtent>>(plain.record_extents(index));
+                match = match && index == visited++ && extents.size() == 1 && expected.size() == 1 &&
+                        extents[0].offset == expected[0].offset && extents[0].length == expected[0].length &&
+                        extents[0].storage == RecordStorage::payload;
+                return match;
+            }) || !match || visited != 6) {
+            return false;
+        }
+        auto corrupt = varying;
+        const auto last = std::get<std::vector<RecordFieldExtent>>(plain.record_extents(5));
+        corrupt.at(static_cast<std::size_t>(last.at(0).offset)) = B{0xff};
+        const auto late = std::get<DocumentReader>(DocumentReader::open_memory(corrupt));
+        const auto failure = late.visit_records([](auto, auto) { return true; });
+        if (!failure || failure->code != DocumentErrorCode::invalid_utf8 || failure->path.logical_index != 5 ||
+            late.visit_records([](auto index, auto) { return index < 4; })) {
+            return false;
+        }
         for (std::uint64_t interval : {1u, 2u, 4u, 9u}) {
             const auto indexed = std::get<DocumentReader>(DocumentReader::open_memory(
                 varying, {.list_checkpoint_interval = interval}));
@@ -359,6 +379,19 @@ int main() {
     const auto explicit_null = std::get<std::vector<RecordFieldExtent>>(records.record_extents(1));
     if (first_extents[0].storage != RecordStorage::missing || first_extents[1].storage != RecordStorage::payload ||
         first_extents[1].length != 0 || explicit_null[1].storage != RecordStorage::null_value) {
+        return EXIT_FAILURE;
+    }
+    std::size_t delivered = 0;
+    if (records.visit_records([&](auto index, auto extents) {
+            if (extents.size() != 2 ||
+                extents[0].storage != (index == 0 ? RecordStorage::missing : RecordStorage::payload) ||
+                extents[1].storage != (index == 0 ? RecordStorage::payload : RecordStorage::null_value) ||
+                extents[1].length != 0 || (index == 1 && extents[1].offset != 0)) {
+                return false;
+            }
+            ++delivered;
+            return true;
+        }) || delivered != 2) {
         return EXIT_FAILURE;
     }
     constexpr std::array allowed{ValueType::unsigned_integer};

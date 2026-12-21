@@ -1032,6 +1032,40 @@ void test_validation_budgets() {
               DocumentErrorCode::resource_limit, "bound the file extent when opening");
 }
 
+void test_field_visits() {
+    using namespace ddm;
+    const auto reference = std::get<DocumentReader>(DocumentReader::open_memory(fixture));
+    for (bool indexed : {false, true}) {
+        auto context = OperationContext::create();
+        const auto source = std::get<DocumentReader>(DocumentReader::open_memory(
+            fixture, {.context = context, .index_fields = indexed}));
+        const auto baseline = context->usage().live_allocated_bytes;
+        std::size_t count = 0;
+        check(!source.visit_fields([&](auto id, const auto& value) {
+            const auto expected = std::get<std::optional<FieldValue>>(reference.field(id)).value();
+            check(id == ++count && value.type == expected.type && value.bytes == expected.bytes,
+                  "field visitor delivers stored values in wire order");
+            return true;
+        }) && count == 3 && context->usage().live_allocated_bytes == baseline, "release field scan scratch");
+        const auto cancelled = source.visit_fields([&](auto, const auto&) {
+            context->cancel();
+            return true;
+        });
+        check(cancelled && cancelled->code == DocumentErrorCode::cancelled, "cancel between field callbacks");
+    }
+    auto damaged = fixture;
+    damaged.back() = B{0xff};
+    const auto late = std::get<DocumentReader>(DocumentReader::open_memory(damaged));
+    check(!late.visit_fields([](auto id, const auto&) { return id < 2; }), "stop before damaged field");
+    const auto problem = late.visit_fields([](auto, const auto&) { return true; });
+    check(problem && problem->field_id == 3 && problem->code == DocumentErrorCode::invalid_utf8,
+          "field visitor identifies malformed tail");
+    const auto bounded = std::get<DocumentReader>(DocumentReader::open_memory(fixture, {.max_validation_bytes = 3}));
+    check(bounded.visit_fields([](auto, const auto&) { return true; })->code == DocumentErrorCode::resource_limit,
+          "visitor carries byte budget across fields");
+    check(reference.visit_fields({})->code == DocumentErrorCode::invalid_structure, "reject empty visitor");
+}
+
 void test_field_index() {
     using namespace ddm;
     const ReadLimits indexed{.index_fields = true};
@@ -1237,6 +1271,11 @@ void test_standard_mixed_writer() {
         check(i == 0 && value.bytes == std::vector{B{42}}, "mixed child element");
         return true;
     }) && visited == 1, "visit mixed list child once");
+    std::size_t fields_seen = 0;
+    check(!reader.visit_fields([&](auto id, const auto&) {
+        check(id == ++fields_seen, "mixed field child order");
+        return true;
+    }) && fields_seen == 3, "visit mixed field child once");
     const auto field = std::get<std::optional<ddm::FieldValue>>(reader.field(2));
     const auto element = std::get<std::optional<ddm::FieldValue>>(reader.at(0));
     check(field && field->bytes == std::vector{B{20}} &&
@@ -4017,6 +4056,7 @@ int main(int argc, char** argv) {
     test_container_scoped_writer();
     test_hybrid_schema();
     test_authenticated_blob();
+    test_field_visits();
     test_field_index();
     test_list_checkpoints();
     test_list_visit();
