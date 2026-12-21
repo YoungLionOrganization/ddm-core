@@ -27,6 +27,33 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/05a9724ef511933e19754d85b40934f6a887dbd1a46761bf0007869fcebdadf3) · [Release gate](RELEASING.md)
 
+### Indexed schema records
+
+Core `63dab53` implements optional sparse row boundaries in
+`src/document.cpp` and accounts for the scan bound during migration in
+`src/schema.cpp` (10.3.4.3). Linux `tests/numeric.cpp` compared intervals
+1, 2, 4 and 9 with sequential boundaries and fields in modes 5–9 and 12.
+With 256 rows and interval 4, boundary 255 skipped only three preceding
+length headers. Migration fit the 48 KiB cap and matched the re-encoded
+document. Without the index the same cap rejected the scan estimate.
+
+At `08c7d27`, `tests/revisions.cpp` verified published overflow relocation
+and compaction in modes 9 and 12 (7.1.7.3). Reopening the snapshot preserved
+the neighboring row and unrelated column. Invalid publication left the
+previous document unchanged. This completes the edits for an unchanged
+schema (7.1.7). Width growth and block-local migration remain open.
+
+### Lazy cache measurements
+
+At `4b4a297`, `ddm-bench 3 lazy` scanned 1,024 UINT values per pass on
+Linux x86-64, GCC 14.2, providers off. Both buffered and mapped runs had
+1,024 cold misses, 1,024 warm hits and 1,022 speculative insertions with
+two demand misses when prefetch was enabled. The 4 KiB run evicted 1,006
+entries and retained 3,942 charged bytes. The 1 MiB cache retained 224,256
+bytes. Timings under concurrent builds do not establish a speedup.
+The optional CTest benchmark and `tests/lazy.cpp` passed, including
+concurrent readers and malformed speculative values (10.3.6).
+
 ### Standard byte streams and packaging (6.1.8, 7.1.7.3, 14.4.5)
 
 At `f358048` and `8886fec`, tests/document.cpp checks direct BYTES
