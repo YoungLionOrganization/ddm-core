@@ -119,6 +119,30 @@ void test_invalidation() {
               std::get<DocumentError>(revoked).code == DocumentErrorCode::key_unavailable &&
               changing.stats().entries == 0, "repeat range read must respect key withdrawal");
 
+    grant = true;
+    const auto authorized = std::get<Value>(changing.at(0));
+    check(authorized && authorized->bytes == Bytes{B{7}}, "first authorized chunk");
+    grant = false;
+    const auto denied = changing.at(0);
+    check(std::holds_alternative<DocumentError>(denied) &&
+              std::get<DocumentError>(denied).code == DocumentErrorCode::key_unavailable &&
+              changing.stats().entries == 0, "repeat chunk read must respect key withdrawal");
+
+    // Sequential speculation must not resolve additional keys when the
+    // resulting plaintext cannot be retained.
+    const std::array series{chunks.front(), chunks.front(), chunks.front()};
+    const auto multiple = std::get<Bytes>(encode_authenticated_blob(series, {}, 1, {}, 512));
+    unsigned calls = 0;
+    revocable.blob_key = [&](std::uint64_t) {
+        ++calls;
+        return std::optional{Aes256Key{}};
+    };
+    const LazyReader sequential(std::get<DocumentReader>(DocumentReader::open_memory(multiple, revocable)),
+                                {.sequential_prefetch = true});
+    check(std::get<Value>(sequential.at(0)) && std::get<Value>(sequential.at(1)) &&
+              calls == 2 && sequential.stats().entries == 0 && sequential.stats().prefetched == 0,
+          "revocable chunks do not resolve speculative keys");
+
     std::optional<LazyReader> reader;
     bool reset = true;
     ReadLimits limits;
@@ -138,6 +162,34 @@ void test_invalidation() {
           "new reads cache normally after invalidation");
     check(std::get<Bytes>(reader->blob_range(0, 1)) == Bytes{B{7}} && reader->stats().hits == 1,
           "explicit fixed authorization permits reuse of verified bytes");
+}
+
+void test_chunk_admission() {
+    const Bytes data(1024, B{5});
+    for (const bool compressed : {false, true}) {
+        if (compressed && !zstd_available()) {
+            continue;
+        }
+        const std::array chunks{BlobChunkInput{data, compressed}};
+        const auto input = std::get<Bytes>(encode_blob(chunks));
+        const LazyReader reader(std::get<DocumentReader>(DocumentReader::open_memory(input)));
+        for (int i = 0; i < 2; ++i) {
+            const auto result = std::get<Value>(reader.at(0));
+            check(result && result->bytes == data, "return verified uncompressed bytes");
+        }
+        check(reader.stats().hits == 1 && reader.stats().bytes >= data.size(),
+              "account for decoded chunk size on admission");
+        auto damaged = input;
+        damaged.back() ^= B{1};
+        const LazyReader broken(std::get<DocumentReader>(DocumentReader::open_memory(damaged)));
+        for (int i = 0; i < 2; ++i) {
+            const auto failure = std::get<DocumentError>(broken.at(0));
+            check(failure.code == DocumentErrorCode::integrity_failure && failure.path.logical_index == 0,
+                  "recheck invalid chunk");
+        }
+        check(broken.stats().misses == 2 && broken.stats().entries == 0,
+              "failed integrity check never enters the cache");
+    }
 }
 
 void test_prefetch() {
@@ -326,6 +378,7 @@ void test_operation_context() {
 
 int main() {
     test_eviction();
+    test_chunk_admission();
     test_prefetch();
     test_invalidation();
     test_fields();

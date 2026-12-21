@@ -75,7 +75,10 @@ struct LazyReader::State {
           context(options.context ? options.context : reader.operation_context()) {}
 
     bool enabled() const {
-        return options.policy != LazyCachePolicy::none && options.cache_bytes >= entry_charge;
+        // Both item access and ranges can return authenticated plaintext.
+        // A revocable resolver must run for every read, including retries.
+        return options.policy != LazyCachePolicy::none && options.cache_bytes >= entry_charge &&
+               (options.cache_authenticated_ranges || !reader.blob_identity());
     }
 
     void touch(Entries::iterator entry) {
@@ -198,10 +201,7 @@ struct LazyReader::State {
                 }
             }
             auto result = read(key.index);
-            // A resolver can change its decision on every request. Without
-            // a fixed authorization contract, keep no mode 13 plaintext.
-            if (enabled() && (key.operation != Operation::blob_range ||
-                              options.cache_authenticated_ranges || !reader.blob_identity())) {
+            if (enabled()) {
                 if (const auto* value = std::get_if<T>(&result)) {
                     const std::lock_guard lock(mutex);
                     checkpoint();
