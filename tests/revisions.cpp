@@ -328,6 +328,52 @@ void exercise_blocks(const std::filesystem::path& directory) {
     check(!std::filesystem::exists(absent), "do not publish a malformed document");
 }
 
+void exercise_overflow_relocation(const std::filesystem::path& directory) {
+    const auto source = directory / "original-records.ddm";
+    const auto target = directory / "relocated-records.ddm";
+    const auto value = [](std::string_view text) {
+        return RecordValueInput{ValueType::string, std::as_bytes(std::span{text})};
+    };
+    const auto read_string = [](const DocumentReader& reader, std::uint64_t row, std::uint64_t id) {
+        const auto field = std::get<std::optional<FieldValue>>(reader.record_field(row, id)).value();
+        return std::string(reinterpret_cast<const char*>(field.bytes.data()), field.bytes.size());
+    };
+    const std::array fields{SchemaFieldInput{1, ValueType::string, 2, false, false, {}, true},
+                            SchemaFieldInput{2, ValueType::string, 2, false, false, {}, true}};
+    using Row = std::array<std::optional<RecordValueInput>, 2>;
+    const Row first{value("ABC"), value("DEFG")};
+    const Row last{value("xyz"), value("1234")};
+    const std::array records{RecordInput{first}, RecordInput{last}};
+    for (auto layout : {SchemaLayout::capacity, SchemaLayout::hybrid_capacity}) {
+        const auto bytes = std::get<std::vector<B>>(encode_schema_records(
+            {1, 1}, fields, records, layout, {1, 1, 1, 1, 1}));
+        check(!publish_document(source, bytes), "publish original capacity records");
+        const auto old = std::get<DocumentReader>(DocumentReader::open_file(source));
+        const auto boundary = std::get<std::uint64_t>(old.record_boundary(1));
+        for (std::string_view next : {"XY", "LONG!"}) {
+            const auto edited = std::get<std::vector<B>>(replace_schema_field(bytes, 0, 1, value(next)));
+            check(!publish_document(target, edited), "publish relocated row");
+            const auto reopened = std::get<DocumentReader>(DocumentReader::open_file(
+                target, {.list_checkpoint_interval = 1}));
+            const auto moved = std::get<std::uint64_t>(reopened.record_boundary(1));
+            check(moved == (next.size() == 2 ? boundary - 3 : boundary + 2) &&
+                      read_string(reopened, 0, 1) == next && read_string(reopened, 0, 2) == "DEFG" &&
+                      read_string(reopened, 1, 1) == "xyz" && read_string(reopened, 1, 2) == "1234" &&
+                      !reopened.validate_all(), "resolve relocated values and untouched neighbor after publication");
+            check(std::ranges::equal(std::span{bytes}.subspan(static_cast<std::size_t>(boundary)),
+                                     std::span{edited}.subspan(static_cast<std::size_t>(moved))) &&
+                      read_string(old, 0, 1) == "ABC" && read_bytes(source) == bytes,
+                  "preserve original reader and exact neighbor frame");
+        }
+        const auto previous = read_bytes(target);
+        auto broken = previous;
+        broken.pop_back();
+        const auto problem = publish_document(target, broken);
+        check(problem && read_bytes(target) == previous && !old.validate_all(),
+              "reject incomplete relocation while retaining both snapshots");
+    }
+}
+
 void exercise_schema_catalog(const std::filesystem::path& directory) {
     const auto catalog = directory / "schemas";
     check(std::filesystem::create_directory(catalog), "create a schema catalog directory");
@@ -655,6 +701,7 @@ int main(int argc, char** argv) {
     exercise_blob_splice(directory);
     exercise_mapped_edit(directory);
     exercise_schema_catalog(directory);
+    exercise_overflow_relocation(directory);
     exercise_streamed_delta(directory);
     exercise_operation_context(directory);
     std::filesystem::remove_all(directory);
