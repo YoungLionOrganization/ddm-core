@@ -2952,6 +2952,15 @@ struct DocumentReader::State {
         return selected;
     }
 
+    std::pair<std::uint64_t, std::uint64_t> frame_start(std::uint64_t index) const {
+        const auto interval = limits.list_checkpoint_interval;
+        if (interval == 0 || index < interval) {
+            return {0, body};
+        }
+        const auto slot = index / interval;
+        return {slot * interval, list_checkpoints[static_cast<std::size_t>(slot - 1)]};
+    }
+
     std::optional<FieldValue> scan_records(std::optional<std::uint64_t> index,
                                            std::optional<std::uint64_t> id,
                                            bool resolve_defaults = false,
@@ -2965,6 +2974,11 @@ struct DocumentReader::State {
         if (index && !variable_record) {
             ordinal = *index;
             offset += ordinal * stride;
+        } else if (index) {
+            std::tie(ordinal, offset) = frame_start(*index);
+            if (limits.context) {
+                detail::require_status(limits.context->charge_work(*index - ordinal), offset);
+            }
         }
         for (; ordinal < field_count; ++ordinal) {
             checkpoint(offset);
@@ -3586,11 +3600,7 @@ struct DocumentReader::State {
         auto offset = body;
         std::uint64_t first = 0;
         if (index && !list_checkpoints.empty()) {
-            const auto slot = *index / limits.list_checkpoint_interval;
-            if (slot != 0) {
-                first = slot * limits.list_checkpoint_interval;
-                offset = list_checkpoints[static_cast<std::size_t>(slot - 1)];
-            }
+            std::tie(first, offset) = frame_start(*index);
         }
         for (auto i = first; i < field_count; ++i) {
             const auto frame = offset;
@@ -3619,7 +3629,7 @@ struct DocumentReader::State {
 
     void index_list_frames(ValidationBudget& budget) {
         const auto interval = limits.list_checkpoint_interval;
-        if (interval == 0 || root != RootKind::list || mode > 1) {
+        if (interval == 0 || root != RootKind::list || (mode > 1 && !variable_record)) {
             return;
         }
         // The first frame is always at body. Only store later boundaries.
@@ -3629,6 +3639,11 @@ struct DocumentReader::State {
         }
         budget.allocate(count * sizeof(std::uint64_t), body);
         list_checkpoints.reserve(static_cast<std::size_t>(count));
+        // Variable records have the same outer length framing as mode 1.
+        // The callback needs the boundary only, never a field descriptor.
+        if (variable_record && limits.context) {
+            detail::require_status(limits.context->charge_work(field_count), body);
+        }
         visit_sized_list(std::nullopt, [&](auto ordinal, auto frame, auto, auto, auto) {
             if (ordinal != 0 && ordinal % interval == 0) {
                 list_checkpoints.push_back(frame);
@@ -4011,7 +4026,6 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
             static_cast<void>(state->scan(std::nullopt, [](auto, auto, auto) { return true; },
                                           &budget, &state->field_extents));
         }
-        state->index_list_frames(budget);
         if (state->mode == 2) {
             const auto stride_offset = state->body;
             state->stride = state->read_uint(state->body, state->length_width);
@@ -4044,6 +4058,7 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         if (state->record_mode()) {
             state->read_schema(budget);
         }
+        state->index_list_frames(budget);
         return DocumentReader(std::move(state));
     });
     if (auto* error = std::get_if<DocumentError>(&result); error && state) {
@@ -4658,6 +4673,14 @@ DocumentReader::record_field(std::uint64_t index, std::uint64_t id) const {
     return result;
 }
 
+std::uint64_t DocumentReader::record_scan_bound() const noexcept {
+    if (!state_->variable_record) {
+        return 0;
+    }
+    const auto interval = state_->limits.list_checkpoint_interval;
+    return interval ? std::min(interval, state_->field_count) : state_->field_count;
+}
+
 DocumentResult<std::uint64_t> DocumentReader::record_boundary(std::uint64_t index) const {
     return detail::translate_document_result([&]() -> DocumentResult<std::uint64_t> {
         state_->checkpoint();
@@ -4671,8 +4694,11 @@ DocumentResult<std::uint64_t> DocumentReader::record_boundary(std::uint64_t inde
             // check_fixed_extent validated count * stride at open.
             return state_->body + index * state_->stride;
         }
-        auto offset = state_->body;
-        for (std::uint64_t i = 0; i < index; ++i) {
+        if (index == state_->field_count && state_->limits.list_checkpoint_interval) {
+            return state_->size;  // The opening scan checked the exact end.
+        }
+        auto [first, offset] = state_->frame_start(index);
+        for (auto i = first; i < index; ++i) {
             if (state_->limits.context) {
                 detail::require_status(state_->limits.context->charge_work(1), offset);
             }
@@ -4702,9 +4728,6 @@ DocumentResult<std::vector<RecordFieldExtent>> DocumentReader::record_extents(st
             fail(Code::resource_limit, state_->body);
         }
         budget.allocate(count * sizeof(RecordFieldExtent), state_->body);
-        if (state_->variable_record && limits.context) {
-            detail::require_status(limits.context->charge_work(index), state_->body);
-        }
         std::vector<RecordFieldExtent> extents(count);
         state_->scan_records(index, std::nullopt, false, &budget, extents);
         return extents;

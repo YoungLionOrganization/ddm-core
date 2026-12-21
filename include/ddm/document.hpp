@@ -95,7 +95,8 @@ struct ReadLimits {
     std::uint64_t max_reader_allocation_bytes = 1024ULL * 1024 * 1024;
     // Optional unified operation budget and cancellation context.
     std::shared_ptr<OperationContext> context{};
-    // Nonzero scans list modes 0 and 1 at open and indexes every Nth frame.
+    // Nonzero indexes every Nth frame in list modes 0 and 1 and variable
+    // record layouts at open, without decoding their payloads.
     // Zero keeps lazy frame discovery and allocates no checkpoints.
     std::uint64_t list_checkpoint_interval = 0;
     // Verify field framing at open and retain extents by registry slot.
@@ -301,6 +302,9 @@ public:
     // Absolute byte offset of a record frame. entry_count selects the end
     // boundary. This scans lengths only. Use validate_all() to check payloads.
     [[nodiscard]] DocumentResult<std::uint64_t> record_boundary(std::uint64_t index) const;
+    // Maximum record length prefixes inspected per row lookup.
+    // Fixed-stride and non-record roots need none.
+    [[nodiscard]] std::uint64_t record_scan_bound() const noexcept;
     // Validate one record and locate its stored fields in descriptor order.
     [[nodiscard]] DocumentResult<std::vector<RecordFieldExtent>> record_extents(std::uint64_t index) const;
     // Resolve a field in a fixed-stride schema record. The returned payload

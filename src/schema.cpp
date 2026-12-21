@@ -414,13 +414,12 @@ DocumentResult<std::vector<std::byte>> run_migration(
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         }
         auto remaining = max_bytes - row_alloc - cells_alloc;
-        const bool variable = current->mode != 5 ||
-            std::ranges::any_of(current->fields, [](const auto& field) { return field.width == 0; });
-        // Variable-record lookups traverse preceding frames. Bound that work
-        // independently of the bytes ultimately retained by the migration.
+        // The opening scan bounds variable-record lookups when indexed.
+        // The bound never exceeds the row count narrowed above.
+        const auto bound = static_cast<std::size_t>(source.record_scan_bound());
         std::size_t scan_work = 0;
-        if (variable && rows != 0 &&
-            (checked_mul(rows, rows, scan_work) != BinaryError::none ||
+        if (bound != 0 &&
+            (checked_mul(rows, bound, scan_work) != BinaryError::none ||
              checked_mul(scan_work, fields.size(), scan_work) != BinaryError::none ||
              scan_work > max_bytes)) {
             return DocumentError{Code::resource_limit, 0, std::nullopt};

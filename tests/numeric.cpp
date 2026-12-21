@@ -3,6 +3,7 @@
 #include "ddm/schema.hpp"
 #include "ddm/semantic_delta.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -118,6 +119,32 @@ bool check_floats() {
            DocumentErrorCode::unsupported_feature;
 }
 
+bool check_indexed_migration() {
+    using namespace ddm;
+    constexpr std::array payload{std::byte{65}};
+    const std::array cell{std::optional{RecordValueInput{ValueType::string, payload}}};
+    const std::array fields{SchemaFieldInput{1, ValueType::string, 0}};
+    const std::vector<RecordInput> rows(256, RecordInput{cell});
+    constexpr MetadataWidths widths{1, 1, 2, 1, 2};
+    constexpr auto layout = SchemaLayout::inline_fields;
+    const auto encoded = std::get<std::vector<std::byte>>(encode_schema_records({4, 1}, fields, rows, layout, widths));
+    const auto plain = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    const auto context = OperationContext::create();
+    const auto fast = std::get<DocumentReader>(DocumentReader::open_memory(
+        encoded, {.context = context, .list_checkpoint_interval = 4}));
+    const auto before = context->usage().work;
+    const auto end = std::get<std::uint64_t>(fast.record_boundary(255));
+    if (context->usage().work - before != 3 || end != std::get<std::uint64_t>(plain.record_boundary(255))) {
+        return false;
+    }
+    constexpr auto budget = 48 * 1024;
+    const auto fallback = migrate_schema_records(plain, {4, 2}, fields, layout, widths, budget);
+    const auto migrated = migrate_schema_records(fast, {4, 2}, fields, layout, widths, budget);
+    const auto expected = encode_schema_records({4, 2}, fields, rows, layout, widths);
+    return std::get<DocumentError>(fallback).code == DocumentErrorCode::resource_limit &&
+           std::get<std::vector<std::byte>>(migrated) == std::get<std::vector<std::byte>>(expected);
+}
+
 bool check_schema_splice() {
     using namespace ddm;
     using B = std::byte;
@@ -137,6 +164,38 @@ bool check_schema_splice() {
             return std::get<Bytes>(encode_schema_records({4, 1}, fields, {rows.begin(), rows.size()},
                                                          layout, {1, 1, 2, 1, 2}));
         };
+        const auto varying = encode({x, y, x, y, y, x});
+        const auto plain = std::get<DocumentReader>(DocumentReader::open_memory(varying));
+        for (std::uint64_t interval : {1u, 2u, 4u, 9u}) {
+            const auto indexed = std::get<DocumentReader>(DocumentReader::open_memory(
+                varying, {.list_checkpoint_interval = interval}));
+            if (plain.record_scan_bound() != 6 || indexed.record_scan_bound() != std::min<std::uint64_t>(interval, 6) ||
+                indexed.validate_all()) {
+                return false;
+            }
+            for (auto i : {6u, 2u, 0u, 5u, 1u, 3u, 4u}) {
+                const auto start = std::get<std::uint64_t>(plain.record_boundary(i));
+                if (std::get<std::uint64_t>(indexed.record_boundary(i)) != start) {
+                    return false;
+                }
+                if (i == 6) {
+                    continue;
+                }
+                const auto left = std::get<std::vector<RecordFieldExtent>>(plain.record_extents(i));
+                const auto right = std::get<std::vector<RecordFieldExtent>>(indexed.record_extents(i));
+                if (left.size() != 1 || right.size() != 1 || left.front().offset != right.front().offset ||
+                    left.front().length != right.front().length ||
+                    std::get<std::optional<FieldValue>>(plain.record_field(i, 1))->bytes !=
+                    std::get<std::optional<FieldValue>>(indexed.record_field(i, 1))->bytes) {
+                    return false;
+                }
+            }
+        }
+        const auto broken = DocumentReader::open_memory(
+            std::span{varying}.first(varying.size() - 1), {.list_checkpoint_interval = 4});
+        if (std::get<DocumentError>(broken).code != DocumentErrorCode::truncated_input) {
+            return false;
+        }
         const auto source = encode({x, x});
         const auto patch = encode({y});
         const auto snapshot = std::get<DocumentReader>(DocumentReader::open_memory(source));
@@ -258,7 +317,8 @@ bool check_schema_field_replacement() {
 }  // namespace
 
 int main() {
-    if (!check_relations() || !check_floats() || !check_schema_splice() || !check_schema_field_replacement()) {
+    if (!check_relations() || !check_floats() || !check_schema_splice() ||
+        !check_indexed_migration() || !check_schema_field_replacement()) {
         return EXIT_FAILURE;
     }
     using namespace ddm;

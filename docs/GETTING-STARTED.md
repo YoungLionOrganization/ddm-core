@@ -92,10 +92,13 @@ An early stop leaves the remaining items unchecked. Inspect the returned
 optional error even after receiving items, since a later item can fail.
 The traversal shares validation limits across items.
 
-For repeated `at(i)` calls on Standard modes 0–1 or Packed mode 1, set
-`ReadLimits::list_checkpoint_interval` before opening. A positive interval
+For repeated `at(i)` calls on Standard modes 0–1 or Packed mode 1, or
+`record_field`, `record_extents` and `record_boundary` lookups on variable-length
+SchemaDDM rows, set `ReadLimits::list_checkpoint_interval` before opening. A positive interval
 N scans frame boundaries once at open and stores one 64-bit offset every
 N items after the first. Each lookup then reads at most N frame headers.
+`record_scan_bound()` reports the worst-case number of row headers per
+lookup. Migration uses that bound when estimating scan work.
 Index space counts against the reader allocation limit. Opening can now
 reject truncated frames or trailing bytes early. Use `validate_all()` to
 check the payloads. The default zero keeps lazy reads without an index.
