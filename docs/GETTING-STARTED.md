@@ -103,6 +103,22 @@ null and a missing field have distinct states. Copy any retained extents
 before returning. Both methods stop on false and return an optional
 error. A callback can observe a valid prefix before a later failure.
 
+Use these visitors to stop after a prefix. Returning false ends the scan
+successfully. Later entries remain unchecked.
+
+- `visit_map(value, callback)` passes a zero-based ordinal and borrowed
+  key/value spans. Keep the input storage alive. Scalar checks match
+  `map_entry_view`. Nested values, uniqueness and canonical ordering
+  require separate validation.
+- `visit_sections(callback)` opens children in directory order and passes
+  the directory entry and a pointer to the child reader. Unknown optional
+  sections have a null pointer. Copy a reader to retain it, respecting
+  the original backing storage lifetime. Opening a child does not check
+  all its payloads.
+- `visit_blob_chunks(callback)` passes a chunk ordinal and a plaintext
+  span valid for the duration of the call. The reader verifies each
+  chunk before delivery. Inspect the final error before publishing output.
+
 For repeated `at(i)` calls on Standard modes 0–1 or Packed mode 1, or
 `record_field`, `record_extents` and `record_boundary` lookups on variable-length
 SchemaDDM rows, set `ReadLimits::list_checkpoint_interval` before opening. A positive interval

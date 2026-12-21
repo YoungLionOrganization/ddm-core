@@ -469,6 +469,16 @@ void test_blob_ranges() {
     bytes.back() = 0;
     const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(input));
     check(std::get<std::vector<B>>(damaged.blob_range(0, 9)).size() == 9, "read unaffected chunk");
+    std::size_t chunks_seen = 0;
+    const auto failed_visit = damaged.visit_blob_chunks([&](auto index, auto data) {
+        check(index == 0 && data.size() == 9 && data.front() == B{0x31}, "chunk visitor delivers plaintext");
+        ++chunks_seen;
+        return true;
+    });
+    check(failed_visit && failed_visit->code == DocumentErrorCode::integrity_failure &&
+              failed_visit->path.logical_index == 1 && chunks_seen == 1,
+          "broken chunk never reaches callback");
+    check(!damaged.visit_blob_chunks([](auto, auto) { return false; }), "skip unread corrupt chunk");
     const auto error = damaged.validate_all();
     check(error && error->code == DocumentErrorCode::integrity_failure, "detect corrupted blob chunk");
     std::ostringstream prefix;
@@ -917,6 +927,29 @@ void test_profile_writers() {
     const auto directory = reader.sections();
     check(directory.size() == 3 && directory[2].id == 501 && directory[2].profile == 0xff &&
           !directory[2].required && !directory[2].encrypted, "list opaque directory metadata");
+    const auto context = ddm::OperationContext::create();
+    const auto owner = std::get<DocumentReader>(DocumentReader::open_memory(container, {.context = context}));
+    const auto baseline = context->usage().live_allocated_bytes;
+    std::optional<DocumentReader> retained;
+    std::size_t seen = 0;
+    check(!owner.visit_sections([&](const auto& item, const DocumentReader* child) {
+        check(item.id == directory[seen++].id && (child != nullptr) == (item.id != 501),
+              "visit directory in order with optional unknown child");
+        if (item.id == 1) {
+            retained = *child;
+        }
+        return true;
+    }) && seen == 3 && retained && !retained->validate_all() &&
+        context->usage().live_allocated_bytes > baseline, "copied child retains its metadata lease");
+    retained.reset();
+    check(context->usage().live_allocated_bytes == baseline, "release retained section charge");
+    auto broken = container;
+    broken[static_cast<std::size_t>(directory[1].offset)] = B{0};
+    const auto late = std::get<DocumentReader>(DocumentReader::open_memory(broken));
+    check(!late.visit_sections([](auto, auto) { return false; }), "stop before bad section");
+    const auto problem = late.visit_sections([](auto, auto) { return true; });
+    check(problem && problem->path.section_chain == std::vector<std::uint64_t>{500},
+          "report section ID for bad child");
     const auto opaque = std::get<std::optional<ddm::ByteView>>(reader.section_bytes(501));
     check(opaque && std::ranges::equal(opaque->bytes(), first), "preserve opaque stored bytes");
     check(!std::get<std::optional<ddm::ByteView>>(reader.section_bytes(502)), "absent stored extent");
@@ -2119,6 +2152,17 @@ void test_lazy_composite_and_streaming_canonical() {
     check(me0 && within_root(me0->key.bytes) && within_root(me0->value.bytes) &&
               std::ranges::equal(me0->key.bytes, b_bytes),
           "map_entry_view borrows key and composite value spans zero-copy");
+    std::size_t pairs = 0;
+    check(!reader.visit_map(*mv, [&](auto i, const auto& pair) {
+        const auto direct = std::get<std::optional<ddm::BorrowedMapEntry>>(reader.map_entry_view(*mv, i));
+        check(i == pairs++ && direct && pair.key.bytes.data() == direct->key.bytes.data() &&
+                  pair.value.bytes.data() == direct->value.bytes.data(), "map visitor borrows both payloads");
+        return true;
+    }) && pairs == 2, "visit every map pair");
+    const ddm::BorrowedFieldValue short_map{mv->type, mv->bytes.first(mv->bytes.size() - 1)};
+    check(!reader.visit_map(short_map, [](auto, const auto&) { return false; }) &&
+          reader.visit_map(short_map, [](auto, const auto&) { return true; }).has_value(),
+          "early stop leaves truncated map tail unread");
     const auto elem1 = std::get<std::optional<ddm::BorrowedFieldValue>>(reader.nested_at_view(me0->value, 1));
     check(elem1 && within_root(elem1->bytes) && std::ranges::equal(elem1->bytes, y_bytes),
           "nested_at_view borrows list element span zero-copy");

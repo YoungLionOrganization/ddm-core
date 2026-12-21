@@ -1304,7 +1304,8 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
-    std::optional<BorrowedMapEntry> map_entry_borrowed(BorrowedFieldValue value, std::uint64_t index) const {
+    std::optional<BorrowedMapEntry> map_entry_borrowed(BorrowedFieldValue value, std::uint64_t index,
+                                                        const MapVisitor* visitor = nullptr) const {
         checkpoint(0);
         const auto actual = unwrap_borrowed(value.type, value.bytes, 0);
         check_value_size(static_cast<std::uint64_t>(actual.type), actual.offset, actual.bytes.size());
@@ -1315,10 +1316,13 @@ struct DocumentReader::State {
         const auto count = read_cursor_uint(cursor, length_width);
         auto work = limits.max_canonical_work;
         for (std::uint64_t i = 0; i < count; ++i) {
+            if (visitor && i >= limits.max_fields) {
+                fail(Code::resource_limit, cursor.absolute_position());
+            }
             spend_work(work, 1, cursor.absolute_position());
             const auto key = next_composite_child(ValueType::map, cursor, i * 2);
             const auto val = next_composite_child(ValueType::map, cursor, i * 2 + 1);
-            if (i == index) {
+            if (visitor || i == index) {
                 if (!map_set_key_type(key.type)) {
                     fail(Code::unsupported_feature, key.offset);
                 }
@@ -1329,7 +1333,13 @@ struct DocumentReader::State {
                 } else {
                     check_value_size(static_cast<std::uint64_t>(val.type), val.offset, val.bytes.size());
                 }
-                return BorrowedMapEntry{{key.type, key.bytes}, {val.type, val.bytes}};
+                const BorrowedMapEntry entry{{key.type, key.bytes}, {val.type, val.bytes}};
+                if (!visitor) {
+                    return entry;
+                }
+                if (!(*visitor)(i, entry)) {
+                    return std::nullopt;
+                }
             }
         }
         if (!cursor.at_end()) {
@@ -3579,11 +3589,17 @@ struct DocumentReader::State {
                 return read_blob_chunk(chunks[static_cast<std::size_t>(*index)], nullptr, *index);
             }
             for (std::size_t i = 0; i < chunks.size(); ++i) {
-                // The returned value dies at the semicolon. Release only its
+                // The returned value dies after the call. Release only its
                 // live scratch charge, retaining all cumulative counters and
                 // any enclosing container's still-live validation storage.
                 const auto before = budget ? budget->scratch_lease.bytes() : 0;
-                static_cast<void>(read_blob_chunk(chunks[i], budget, i));
+                if (visitor) {
+                    if (!(*visitor)(i, read_blob_chunk(chunks[i], budget, i))) {
+                        return std::nullopt;
+                    }
+                } else {
+                    static_cast<void>(read_blob_chunk(chunks[i], budget, i));
+                }
                 if (budget) {
                     detail::require_status(budget->scratch_lease.resize_to(before), chunks[i].stored_offset);
                 }
@@ -4309,6 +4325,39 @@ std::vector<std::uint64_t> DocumentReader::field_ids(std::string_view name) cons
     return ids;
 }
 
+std::optional<DocumentError> DocumentReader::visit_sections(const SectionVisitor& visitor) const {
+    const auto owner = *this;
+    const auto& state = owner.state_;
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        state->checkpoint();
+        if (!visitor) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (state->root != RootKind::sections && state->root != RootKind::mixed) {
+            fail(Code::unsupported_feature, 13);
+        }
+        const auto& limits = state->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                               limits.max_reader_allocation_bytes, limits.context);
+        for (const auto& item : state->sections) {
+            budget.visit(item.offset);
+            auto result = owner.open_section(item.id, &budget);
+            if (auto* problem = std::get_if<DocumentError>(&result)) {
+                return *problem;
+            }
+            const auto& child = std::get<std::optional<DocumentReader>>(result);
+            if (!visitor(item, child ? &*child : nullptr)) {
+                break;
+            }
+        }
+        return std::nullopt;
+    });
+    if (error) {
+        state->annotate_error(*error);
+    }
+    return error;
+}
+
 DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint64_t id) const {
     return open_section(id, nullptr);
 }
@@ -4358,11 +4407,12 @@ DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
         child->parent_offset = item->offset;
         child->depth = state_->depth + 1;
         child->size = item->length;
-        std::optional<ValidationBudget> opening_budget;
-        if (!budget) {
-            opening_budget.emplace(ValidationBudget::opening(state_->limits, &child->metadata_lease));
-        }
-        auto& operation = budget ? *budget : *opening_budget;
+        // Child metadata can outlive a callback. Keep its live charge on
+        // the child while sharing the traversal's cumulative counters.
+        auto operation = budget
+            ? ValidationBudget::create(budget->bytes, budget->nodes, budget->allocations,
+                                       budget->context, &child->metadata_lease)
+            : ValidationBudget::opening(state_->limits, &child->metadata_lease);
         if (item->encrypted) {
             const auto decrypted = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
                 const auto ciphertext = item->length - detail::encrypted_section_overhead;
@@ -4389,6 +4439,11 @@ DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
             }
         }
         auto opened = open(std::move(child), &operation);
+        if (budget) {
+            budget->bytes = operation.bytes;
+            budget->nodes = operation.nodes;
+            budget->allocations = operation.allocations;
+        }
         if (auto* error = std::get_if<DocumentError>(&opened)) {
             error->offset = item->encrypted ? item->offset : item->offset + error->offset;
             error->path.section_chain.insert(error->path.section_chain.begin(), item->id);
@@ -5108,6 +5163,30 @@ DocumentReader::blob_range(std::uint64_t offset, std::size_t length) const {
     return result;
 }
 
+std::optional<DocumentError> DocumentReader::visit_blob_chunks(const ChunkVisitor& visitor) const {
+    const auto state = state_;
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!visitor) {
+            fail(Code::invalid_structure, 0);
+        }
+        if (state->profile != Profile::blob) {
+            fail(Code::unsupported_feature, 6);
+        }
+        const auto& limits = state->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                               limits.max_reader_allocation_bytes, limits.context);
+        const ListVisitor deliver = [&](auto index, const FieldValue& value) {
+            return visitor(index, value.bytes);
+        };
+        state->scan_list(std::nullopt, &budget, &deliver);
+        return std::nullopt;
+    });
+    if (error) {
+        state->annotate_error(*error);
+    }
+    return error;
+}
+
 std::optional<DocumentError> DocumentReader::stream_blob_range(
     std::uint64_t offset, std::uint64_t length, std::ostream& output) const {
     auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
@@ -5236,6 +5315,21 @@ DocumentReader::map_entry_view(BorrowedFieldValue value, std::uint64_t index) co
         state_->annotate_error(*error);
     }
     return result;
+}
+
+std::optional<DocumentError> DocumentReader::visit_map(BorrowedFieldValue value, const MapVisitor& visitor) const {
+    const auto state = state_;
+    auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!visitor) {
+            fail(Code::invalid_structure, 0);
+        }
+        state->map_entry_borrowed(value, 0, &visitor);
+        return std::nullopt;
+    });
+    if (error) {
+        state->annotate_error(*error);
+    }
+    return error;
 }
 
 std::optional<DocumentError> DocumentReader::visit_composite_iterative(

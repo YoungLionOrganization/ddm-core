@@ -249,6 +249,10 @@ public:
 
     // Directory order. The span borrows storage from this reader and its copies.
     [[nodiscard]] std::span<const SectionInfo> sections() const noexcept;
+    // Directory order, one open child at a time. Unknown optional sections
+    // have a null child. Copy the reader to retain it beyond the call.
+    using SectionVisitor = std::function<bool(const SectionInfo&, const DocumentReader*)>;
+    [[nodiscard]] std::optional<DocumentError> visit_sections(const SectionVisitor& visitor) const;
     // Return the stored extent without parsing or authenticating it. This includes
     // opaque optional sections and ciphertext. Use section() to open logical data.
     [[nodiscard]] DocumentResult<std::optional<ByteView>> section_bytes(std::uint64_t id) const;
@@ -339,6 +343,9 @@ public:
     // Returned parts borrow the supplied field's storage.
     [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
+    // Verified plaintext in chunk order. The span expires on return.
+    using ChunkVisitor = std::function<bool(std::uint64_t, std::span<const std::byte>)>;
+    [[nodiscard]] std::optional<DocumentError> visit_blob_chunks(const ChunkVisitor& visitor) const;
     // Logical boundary in the indexed directory. entry_count names EOF.
     [[nodiscard]] std::optional<std::uint64_t> blob_chunk_offset(std::uint64_t index) const noexcept;
     // Directory-only mode 10 plan. Does not read or authenticate payloads.
@@ -359,6 +366,10 @@ public:
     nested_field_view(BorrowedFieldValue value, std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<BorrowedMapEntry>>
     map_entry_view(BorrowedFieldValue value, std::uint64_t index) const;
+    // Linear scan with map_entry_view semantics. Entries borrow the input
+    // bytes. Composite values remain deferred. False stops before the next pair.
+    using MapVisitor = std::function<bool(std::uint64_t, const BorrowedMapEntry&)>;
+    [[nodiscard]] std::optional<DocumentError> visit_map(BorrowedFieldValue value, const MapVisitor& visitor) const;
 
     // Iterative pre-order composite traversal with explicit bounded stack
     // and lazy element decoding. Returning false stops traversal early.
