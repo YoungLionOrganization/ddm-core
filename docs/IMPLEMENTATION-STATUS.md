@@ -22,10 +22,26 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
-| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 386 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
+| Conformance | PARTIALLY_IMPLEMENTED | The pinned corpus contains 390 executable scenarios in each provider configuration. Independent fixtures verify scalar custom identity across local IDs, nested width changes, and schema catalog reading and exact writing in addition to earlier cases. The broader profile requirements above remain open. |
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
-[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/0d01cd893260001188eca4bb9752db569a216a7b1466e1505663ca1e40196b40) · [Release gate](RELEASING.md)
+[Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/a86b418cb94ab1ad910dc236c7c64bf8594fbccce6f6fe811b084d13f018ad46) · [Release gate](RELEASING.md)
+
+### Sequential field and row scans
+
+At `ab018b5`, `visit_fields` and `visit_records` in `src/document.cpp`
+join `visit_list` for one-pass traversal (10.3.4.1).
+`tests/document.cpp` and `tests/numeric.cpp` cover wire order, mixed
+fields, cancellation, budgets, borrowed extents in six row layouts,
+omitted versus empty versus null values and errors after a valid prefix.
+The first version of the null-state test incorrectly expected a missing
+first column on both rows. Row 1 contains a UINT and an explicit null.
+
+Linux CTest passed 14/14 with the benchmark enabled and 13/13 on each
+of the providers-on and mapping-off builds. All three installations
+passed 390 cases at `a86b418` including STD-VISIT-DUPLICATE and
+SCH-VISIT-LATE. The combined audit reconciled 691 assertions.
+Map, directory and chunk callbacks are next.
 
 ### Indexed schema records
 

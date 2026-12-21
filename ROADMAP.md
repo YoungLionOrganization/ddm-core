@@ -520,7 +520,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.3.3.3 Cache registry/schema metadata, section descriptors and resolved values — [Architecture L2455–L2459](ARCHITECTURE.md#L2455-L2459)
     - [ ] 10.3.3.4 Cache decompressed chunks safely — [Architecture L2461–L2465](ARCHITECTURE.md#L2461-L2465)
   - [ ] 10.3.4 Implement general streaming iterators and random access checkpoints — [Architecture L2468–L2472](ARCHITECTURE.md#L2468-L2472)
-    - [ ] 10.3.4.1 Implement field/sequence/record iterators — [Architecture L2474–L2478](ARCHITECTURE.md#L2474-L2478)
+    - [x] 10.3.4.1 Implement field/sequence/record iterators — [tests](docs/IMPLEMENTATION-STATUS.md#sequential-field-and-row-scans) — [Architecture L2474–L2478](ARCHITECTURE.md#L2474-L2478)
     - [ ] 10.3.4.2 Implement map/section/chunk iterators — [Architecture L2480–L2484](ARCHITECTURE.md#L2480-L2484)
     - [x] 10.3.4.3 Implement optional checkpoints for variable-width random access — [local evidence](docs/IMPLEMENTATION-STATUS.md#indexed-schema-records) — [Architecture L2486–L2490](ARCHITECTURE.md#L2486-L2490)
   - [x] 10.3.5 Implement cancellation, negative cache and invalidation policy — [Architecture L2493–L2497](ARCHITECTURE.md#L2493-L2497)
