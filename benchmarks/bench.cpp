@@ -2,6 +2,7 @@
 
 #include "ddm/binary.hpp"
 #include "ddm/document.hpp"
+#include "ddm/lazy.hpp"
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
@@ -311,6 +312,70 @@ void benchmark_lists(const Benchmark& benchmark) {
         }));
         return sum;
     });
+}
+
+void benchmark_lazy(const Benchmark& benchmark, const ScratchDirectory& scratch) {
+    constexpr std::size_t count = 1024;
+    constexpr std::size_t payload = count * 3;
+    constexpr std::size_t large = mebibyte;
+    std::vector<std::uint64_t> values;
+    std::mt19937 generator(0x44444d);
+    for (std::size_t i = 0; i < count; ++i) {
+        values.push_back(0x10000 + (generator() & 0x7ffff));
+    }
+    const auto path = scratch.file("lazy.ddm");
+    const auto packed = require(ddm::encode_packed_uint(values));
+    require_success(ddm::publish_document(path, packed.bytes));
+    const auto scan = [&](const auto& source) {
+        std::uint64_t sum = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto value = uint_value(present(require(source.at(i))));
+            check(value == values[i], "wrong cached UINT");
+            sum += value;
+        }
+        return sum;
+    };
+    std::cout << "# cache,dataset,operation,hits,misses,evictions,prefetched,entries,retained_bytes,budget\n";
+    const auto compare = [&](std::string_view dataset, const DocumentReader& source) {
+        benchmark.time(dataset, "direct", count, payload, [&](unsigned) { return scan(source); });
+        const auto measure = [&](std::string_view operation, std::size_t budget, bool prefetch, bool warm) {
+            const ddm::LazyOptions options{.cache_bytes = budget, .sequential_prefetch = prefetch};
+            const ddm::LazyReader resident(source, options);
+            if (warm) {
+                scan(resident);
+            }
+            ddm::LazyStats stats{};
+            benchmark.time(dataset, operation, count, payload, [&](unsigned) {
+                const auto reader = warm ? resident : ddm::LazyReader(source, options);
+                const auto before = reader.stats();
+                const auto result = scan(reader);
+                stats = reader.stats();
+                stats.hits -= before.hits;
+                stats.misses -= before.misses;
+                stats.evictions -= before.evictions;
+                stats.prefetched -= before.prefetched;
+                check(stats.hits + stats.misses == count && stats.bytes <= budget, "invalid lazy accounting");
+                check(!warm || stats.hits == count, "warm reads missed the cache");
+                check(!prefetch || (stats.prefetched && stats.hits), "unused prefetch");
+                check(budget == large || stats.evictions, "small working set did not evict");
+                return result;
+            });
+            std::cout << "cache," << dataset << ',' << operation << ',' << stats.hits << ',' << stats.misses
+                      << ',' << stats.evictions << ',' << stats.prefetched << ',' << stats.entries << ','
+                      << stats.bytes << ',' << budget << '\n';
+        };
+        measure("cold", large, false, false);
+        measure("warm", large, false, true);
+        measure("cold_prefetch", large, true, false);
+        measure("evict", 4096, false, false);
+    };
+    compare("lazy_file", require(DocumentReader::open_file(path)));
+    const auto mapped = require(DocumentReader::open_mapped(path));
+    if (mapped.is_mapped()) {
+        compare("lazy_mapped", mapped);
+    } else {
+        report_skip("lazy_mapped", "mapped_access", "mapping_fell_back_to_file_io");
+    }
 }
 
 void benchmark_uint(const Benchmark& benchmark, const ScratchDirectory& scratch) {
@@ -759,8 +824,8 @@ int main(int argc, char** argv) {
     try {
         unsigned iterations = 3;
         const auto suite = argc > 2 ? std::string_view(argv[2]) : "all";
-        constexpr std::array suites{"all", "uint", "layouts", "lists", "records", "strings", "blob", "snapshots"};
-        constexpr std::string_view usage = "usage: ddm-bench [iterations 1-100] [all|uint|layouts|lists|records|strings|blob|snapshots]";
+        constexpr std::array suites{"all", "uint", "layouts", "lazy", "lists", "records", "strings", "blob", "snapshots"};
+        constexpr std::string_view usage = "usage: ddm-bench [iterations 1-100] [all|uint|layouts|lazy|lists|records|strings|blob|snapshots]";
         if (argc > 1 && std::string_view(argv[1]) == "--help") {
             std::cout << usage << '\n';
             return 0;
@@ -781,6 +846,9 @@ int main(int argc, char** argv) {
                      "# skip,dataset,operation,reason\n";
         const Benchmark benchmark(iterations);
         const ScratchDirectory scratch;
+        if (suite == "all" || suite == "lazy") {
+            benchmark_lazy(benchmark, scratch);
+        }
         if (suite == "all" || suite == "uint") {
             benchmark_uint(benchmark, scratch);
         }

@@ -17,7 +17,7 @@ c++ -std=c++20 -O2 -Iinclude benchmarks/bench.cpp src/*.cpp -o /tmp/ddm-bench
 /tmp/ddm-bench 3 all
 ```
 
-Acceptable suites are `all`, `uint`, `layouts`, `lists`, `records`, `strings`, `blob`, and
+Acceptable suites are `all`, `uint`, `layouts`, `lazy`, `lists`, `records`, `strings`, `blob`, and
 `snapshots`. The default is three measured samples per operation and one
 discarded warmup. The runner accepts 1 to 100 samples. It puts file-backed
 fixtures in a unique directory under the system temporary directory and removes
@@ -37,6 +37,7 @@ output. With CMake, a build with `--verbose` gives the compile and link commands
 | Suite | Deterministic data | Measured operations |
 | --- | --- | --- |
 | `layouts` | 1,024 UINTs in runs of 16 or with a 61-bit outlier every 97 values. | Compare four forced Packed layouts for encoding, sequential reads, 128 random probes and a one-item rewrite. |
+| `lazy` | 1,024 fixed-seed three-byte UINT values. | Run the same sequential scan directly, cold, warm, with prefetch and with eviction over buffered and mapped files. |
 | `lists` | 2,048 Standard mode 1 strings cycling through lengths 0–3. | Open with and without 32-item checkpoints, read every ordinal in a fixed permutation and visit the list once. |
 | `uint` | 1,000,000 UINT values with three-byte logical representations. A fixed-seed generator also selects 4,096 indices. | PackedDDM layout selection and encoding, sequential materialization from memory and a true mapping, random lookup from memory, file I/O and a true mapping. |
 | `records` | 512 records with a three-byte UINT, a signed 16-byte INT and a three-byte string. A nullable version replaces half the strings with NULL. A second fixture wraps two levels of nested records in 64 ContainerDDM sections. | Same fixed records encoded, validated and decoded under StandardDDM, SchemaDDM and PackedDDM. SchemaDDM presence layout, ContainerDDM encode and validate, and nested lookup with and without a container. |
@@ -115,3 +116,20 @@ then reopens it and checks the changed item. Encoding verifies the
 output against a warm-up encoding. These measurements include the checks
 and do not model in-place updates. Compare results on the intended host
 and build before choosing a layout.
+
+
+## Lazy cache measurements
+
+Run `ddm-bench 5 lazy` to compare direct reads with an LRU cache.
+Cold samples construct a fresh cache. Warm samples start with every
+entry resident. The cold prefetch sample enables one-item lookahead.
+The eviction sample reduces the cache budget from 1 MiB to 4 KiB.
+These labels describe the DDM cache only. The OS page cache is shared
+across scans. A mapping fallback produces a skip record.
+
+Each `time` row includes validation of the decoded values. The associated
+`cache` row reports the last scan's requested hits and misses, evictions,
+speculative insertions, final entry count, retained charge and configured
+budget. Retained charge includes metadata and differs from process RSS.
+Compare elapsed times on the same machine. A speculative insertion can
+save a demand miss while still adding work to the measured scan.

@@ -113,6 +113,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/DDMCoreConfig.cmake"
 
 if(DDM_BUILD_TESTS)
     enable_testing()
+    if(TARGET ddm-bench)
+        add_test(NAME lazy-benchmark COMMAND ddm-bench 1 lazy)
+    endif()
     add_executable(ddm-test-binary tests/binary.cpp)
     target_link_libraries(ddm-test-binary PRIVATE ddm-core)
     add_test(NAME binary COMMAND ddm-test-binary)
