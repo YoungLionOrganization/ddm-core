@@ -55,6 +55,15 @@ public:
     [[nodiscard]] DocumentResult<DocumentReader>
     resolve_reference(const DocumentReader& origin, const FieldValue& value) const;
 
+    // Select by registry ID in records, zero-based ordinal elsewhere.
+    // Map slots alternate key and value. Only the final subtree is validated.
+    [[nodiscard]] DocumentResult<std::optional<FieldValueView>>
+    field_path_view(std::uint64_t id, std::span<const std::uint64_t> path) const;
+    // Fixed-stride schema or packed records.
+    [[nodiscard]] DocumentResult<std::optional<FieldValueView>>
+    record_field_view(std::uint64_t index, std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<ByteView> blob_view(std::uint64_t offset, std::size_t length) const;
+
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>

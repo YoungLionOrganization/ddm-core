@@ -3,6 +3,7 @@
 #include "ddm/lazy.hpp"
 #include "ddm/writer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -244,6 +245,30 @@ void test_lazy_sections() {
           "reject directory extent past source");
 }
 
+void test_lazy_views() {
+    constexpr std::array path{std::uint64_t{0}};
+    constexpr std::array missing{std::uint64_t{2}};
+    auto view = [&] {
+        const Bytes list{B{2}, B{3}, B{1}, B{42}, B{3}, B{1}, B{7}};
+        const std::array fields{StandardField{1, "x", ValueType::list, list}};
+        auto bytes = std::get<Bytes>(encode_standard_fields_v1_1(fields, {}, {1, 1, 1, 1, 1}));
+        ReadLimits limits;
+        limits.context = std::make_shared<OperationContext>();
+        LazyReader reader(std::get<DocumentReader>(DocumentReader::open_memory(bytes, limits)));
+        using View = std::optional<FieldValueView>;
+        const auto before = limits.context->usage().materialized_bytes;
+        auto first = std::get<View>(reader.field_path_view(1, path)).value();
+        check(limits.context->usage().materialized_bytes == before + 1, "only materialize selected leaf");
+        check(!std::get<View>(reader.field_path_view(1, missing)), "missing position");
+        const auto eager = std::get<Value>(reader.field(1)).value();
+        const auto item = std::get<Value>(reader.reader().nested_at(eager, 0)).value();
+        check(first.type == item.type && std::ranges::equal(first.payload.bytes(), item.bytes),
+              "match eager item");
+        return first;
+    }();
+    check(view.payload.read_uint_le(0, 1) == 42, "leaf survives borrowed source destruction");
+}
+
 void test_fields() {
     constexpr std::array payload{B{5}, B{6}};
     const std::array fields{StandardField{7, "item", ValueType::bytes, payload}};
@@ -286,6 +311,11 @@ void test_record_blob_and_concurrency() {
     const std::array chunks{BlobChunkInput{payload}};
     const auto blob = std::get<Bytes>(encode_blob(chunks));
     const LazyReader blob_reader(std::get<DocumentReader>(DocumentReader::open_memory(blob)));
+    const auto slice = std::get<ByteView>(blob_reader.blob_view(2, 1));
+    check(slice.read_uint_le(0, 1) == 7, "last blob byte");
+    check(std::get<ByteView>(blob_reader.blob_view(3, 0)).size() == 0, "empty end view");
+    check(std::holds_alternative<DocumentError>(blob_reader.blob_view(3, 1)), "past blob end");
+    blob_reader.clear_cache();
     check(std::get<Bytes>(blob_reader.blob_range(0, 2)) == Bytes{B{5}, B{6}}, "read blob range");
     check(std::get<Bytes>(blob_reader.blob_range(0, 1)) == Bytes{B{5}}, "range length participates in cache identity");
     check(std::get<Bytes>(blob_reader.blob_range(1, 2)) == Bytes{B{6}, B{7}}, "range offset participates in cache identity");
@@ -407,6 +437,7 @@ int main() {
     test_prefetch();
     test_invalidation();
     test_lazy_sections();
+    test_lazy_views();
     test_fields();
     test_record_blob_and_concurrency();
     test_cache_budgets();

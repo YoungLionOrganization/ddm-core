@@ -40,6 +40,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> read_uint_le(std::size_t offset, std::size_t width) const noexcept;
 
 private:
+    friend class LazyReader;
     friend class DocumentReader;
     ByteView(std::shared_ptr<const void> owner, std::span<const std::byte> bytes) noexcept
         : owner_(std::move(owner)), bytes_(bytes) {}

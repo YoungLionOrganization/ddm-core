@@ -102,6 +102,9 @@ struct ReadLimits {
     // Verify field framing at open and retain extents by registry slot.
     // Payload validation remains selective until validate_all().
     bool index_fields = false;
+    // Optional nonthrowing, thread-safe observer of physical source reads.
+    // Direct shared/mapped spans do not issue reads.
+    std::function<void(std::uint64_t, std::size_t)> trace_read{};
 };
 
 enum class RootKind { fields, list, sections, mixed };
@@ -410,6 +413,8 @@ private:
     struct State;
     struct ValidationBudget;
     friend class LazyReader;
+    DocumentResult<std::optional<FieldValueView>>
+    field_path_view(std::uint64_t id, std::span<const std::uint64_t> path) const;
     bool cacheable_section(std::uint64_t id) const;
     std::size_t metadata_charge() const;
     DocumentResult<std::uint64_t> reference_target(const DocumentReader&, const FieldValue&) const;
@@ -417,7 +422,8 @@ private:
     open_section(std::uint64_t id, ValidationBudget* budget) const;
     [[nodiscard]] std::optional<DocumentError> validate(ValidationBudget& budget) const;
     [[nodiscard]] FieldValueView load_value_view(
-        std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length) const;
+        std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length,
+        std::size_t depth = 0) const;
     explicit DocumentReader(std::shared_ptr<const State> state);
     [[nodiscard]] static DocumentResult<DocumentReader> open(std::shared_ptr<State> state, ValidationBudget* budget = nullptr);
 

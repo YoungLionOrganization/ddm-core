@@ -538,6 +538,7 @@ struct DocumentReader::State {
             }
             return;
         }
+        if (limits.trace_read && !parent) limits.trace_read(offset, out.size());
         if (!file.is_open()) {
             std::ranges::copy(memory.subspan(static_cast<std::size_t>(offset), out.size()), out.begin());
             return;
@@ -4675,7 +4676,7 @@ DocumentResult<ByteView> DocumentReader::byte_view(std::uint64_t offset, std::si
 }
 
 FieldValueView DocumentReader::load_value_view(
-    std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length) const {
+    std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length, std::size_t depth) const {
     state_->checkpoint(offset);
     state_->check_value_size(type, offset, length);
     auto storage = byte_view(offset, static_cast<std::size_t>(length));
@@ -4685,11 +4686,91 @@ FieldValueView DocumentReader::load_value_view(
     auto payload = std::get<ByteView>(std::move(storage));
     const auto actual = state_->unwrap_dynamic({id, static_cast<ValueType>(type), offset, payload.bytes()});
     std::uint64_t nodes = 0;
-    state_->validate_value(actual.type, actual.bytes, actual.offset, 0, nodes);
+    state_->validate_value(actual.type, actual.bytes, actual.offset, depth, nodes);
     if (type == static_cast<std::uint64_t>(ValueType::dynamic)) {
         payload = *payload.subview(state_->type_width, actual.bytes.size());
     }
     return FieldValueView{actual.type, std::move(payload)};
+}
+
+DocumentResult<std::optional<FieldValueView>> DocumentReader::field_path_view(
+    std::uint64_t id, std::span<const std::uint64_t> path) const {
+    using Result = DocumentResult<std::optional<FieldValueView>>;
+    auto result = detail::translate_document_result([&]() -> Result {
+        const auto& s = *state_;
+        s.checkpoint();
+        if (s.root != RootKind::fields) fail(Code::invalid_structure, 13);
+        if (path.size() > std::min<std::size_t>(s.limits.max_value_depth, 256)) {
+            fail(Code::resource_limit, s.body);
+        }
+        struct Frame { std::uint64_t type, offset, length; };
+        auto frame = s.scan(id, [](auto, auto type, auto offset, auto length) {
+            return Frame{type, offset, length};
+        });
+        if (!frame) return std::optional<FieldValueView>{};
+        auto work = s.limits.max_canonical_work;
+        std::size_t depth = 0;
+        for (auto target : path) {
+            auto [type, cursor, length] = *frame;
+            s.check_value_size(type, cursor, length);
+            const auto end = cursor + length; // scan or previous step checked containment
+            auto read = [&](std::size_t width) {
+                if (width > end - cursor) fail(Code::truncated_input, cursor);
+                return s.read_uint(cursor, width);
+            };
+            if (s.limits.context) {
+                detail::require_status(s.limits.context->check_recursion(++depth), cursor);
+                detail::require_status(s.limits.context->charge_nodes(1), cursor);
+            }
+            if (type == static_cast<unsigned>(ValueType::dynamic)) {
+                if (!s.version.minor) fail(Code::unsupported_feature, cursor);
+                type = read(s.type_width);
+            }
+            if (!s.admitted_type_number(type) || !s.supported_type(static_cast<ValueType>(type))) {
+                fail(Code::unsupported_feature, cursor);
+            }
+            const auto logical = s.base_type(static_cast<ValueType>(type));
+            if (!State::composite(logical)) fail(Code::invalid_structure, cursor);
+            const bool record = logical == ValueType::record;
+            const bool map = logical == ValueType::map;
+            auto count = logical == ValueType::union_value ? 1 : read(s.length_width);
+            if (count > s.limits.max_fields / (map ? 2 : 1)) fail(Code::resource_limit, cursor);
+            if (map) count *= 2;
+            frame.reset();
+            for (std::uint64_t i = 0; i < count; ++i) {
+                s.spend_work(work, 1, cursor);
+                auto key = record ? read(s.id_width) : i;
+                if (record) {
+                    const auto* def = s.find_field_def(key);
+                    if (!def) fail(Code::invalid_structure, cursor - s.id_width);
+                    type = def->type_id;
+                } else {
+                    type = read(s.type_width);
+                }
+                length = read(s.length_width);
+                if (length > end - cursor) fail(Code::truncated_input, cursor);
+                s.check_value_size(type, cursor, length);
+                if (key == target) {
+                    if (i + 1 == count && length != end - cursor) {
+                        fail(Code::invalid_structure, cursor + length);
+                    }
+                    frame = Frame{type, cursor, length};
+                    break;
+                }
+                cursor += length;
+            }
+            if (!frame) {
+                if (cursor != end) fail(Code::invalid_structure, cursor);
+                return std::optional<FieldValueView>{};
+            }
+        }
+        return std::optional{load_value_view(id, frame->type, frame->offset, frame->length, path.size())};
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        error->field_id = id;
+        state_->annotate_error(*error);
+    }
+    return result;
 }
 
 DocumentResult<std::optional<FieldValueView>> DocumentReader::field_view(std::uint64_t id) const {

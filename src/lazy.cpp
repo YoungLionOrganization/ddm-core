@@ -319,6 +319,43 @@ DocumentResult<DocumentReader> LazyReader::resolve_reference(
     });
 }
 
+DocumentResult<std::optional<FieldValueView>> LazyReader::field_path_view(
+    std::uint64_t id, std::span<const std::uint64_t> path) const {
+    return detail::translate_document_result([&] {
+        state_->checkpoint();
+        return reader().field_path_view(id, path);
+    });
+}
+
+DocumentResult<std::optional<FieldValueView>> LazyReader::record_field_view(
+    std::uint64_t index, std::uint64_t id) const {
+    return detail::translate_document_result([&] {
+        state_->checkpoint();
+        return reader().fixed_record_field_view(index, id);
+    });
+}
+
+DocumentResult<ByteView> LazyReader::blob_view(std::uint64_t offset, std::size_t length) const {
+    return detail::translate_document_result([&]() -> DocumentResult<ByteView> {
+        state_->checkpoint();
+        struct Buffer {
+            OperationContext::RetainedLease retained;
+            OperationContext::AllocationLease live;
+            Bytes bytes;
+        };
+        auto [status, retained] = OperationContext::RetainedLease::acquire(state_->context, length);
+        detail::require_status(status, offset);
+        auto range = blob_range(offset, length);
+        if (auto* error = std::get_if<DocumentError>(&range)) return *error;
+        auto& bytes = std::get<Bytes>(range);
+        detail::require_status(retained.resize_to(bytes.capacity()), offset);
+        auto [allocated, live] = OperationContext::AllocationLease::acquire(state_->context, bytes.capacity());
+        detail::require_status(allocated, offset);
+        auto holder = std::make_shared<Buffer>(Buffer{std::move(retained), std::move(live), std::move(bytes)});
+        return ByteView(holder, holder->bytes);
+    });
+}
+
 DocumentResult<Value> LazyReader::field(std::uint64_t id) const {
     return state_->load<Value>({Operation::field, id},
                                [&](auto key) { return reader().field(key); });
