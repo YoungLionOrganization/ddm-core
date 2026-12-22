@@ -335,6 +335,46 @@ void test_record_blob_and_concurrency() {
     check(blob_reader.stats().hits == 200 && blob_reader.stats().entries == 3, "concurrent readers share consistent owning values");
 }
 
+void test_shared_metadata_budget() {
+    constexpr std::array payload{B{9}};
+    constexpr std::array fields{SchemaFieldInput{3, ValueType::bytes, 1}};
+    const std::array values{std::optional{RecordValueInput{ValueType::bytes, payload}}};
+    const std::array rows{RecordInput{values}};
+    auto schema = std::get<Bytes>(encode_schema_records(
+        {3, 4}, fields, rows, SchemaLayout::inline_fields, {1, 1, 1, 1, 1}));
+    const std::array sections{ContainerSection{1, 2, true, schema}};
+    const auto bytes = std::get<Bytes>(encode_container(sections));
+    std::size_t reads = 0;
+    ReadLimits limits;
+    limits.trace_read = [&](auto, auto) { ++reads; };
+    limits.context = std::make_shared<OperationContext>();
+    using Child = std::optional<DocumentReader>;
+    LazyReader root(std::get<DocumentReader>(DocumentReader::open_memory(bytes, limits)));
+    const auto child = std::get<Child>(root.section(1)).value();
+    LazyReader rows_reader(child);
+    reads = 0;
+    const auto cold = std::get<Value>(rows_reader.resolved_record_field(0, 3)).value();
+    const auto total = root.stats().bytes + rows_reader.stats().bytes;
+    check(reads && cold.bytes == Bytes{B{9}} && limits.context->usage().retained_bytes == total,
+          "shared schema and resolved value charge");
+    reads = 0;
+    const auto warm = std::get<Value>(rows_reader.resolved_record_field(0, 3)).value();
+    check(!reads && cold.bytes == warm.bytes && limits.context->usage().peak_retained_bytes == total,
+          "warm resolution adds no reads or retained bytes");
+    rows_reader.clear_cache();
+    root.clear_cache();
+    check(!limits.context->usage().retained_bytes && child.schema_info(), "live child after cache clear");
+
+    OperationLimits tight;
+    tight.max_retained_bytes = total - 1;
+    limits.context = std::make_shared<OperationContext>(tight);
+    LazyReader bounded(std::get<DocumentReader>(DocumentReader::open_memory(bytes, limits)));
+    LazyReader second(std::get<Child>(bounded.section(1)).value());
+    check(std::get<Value>(second.resolved_record_field(0, 3))->bytes == cold.bytes &&
+          bounded.stats().entries == 1 && second.stats().entries == 0,
+          "shared cap denies value admission while metadata is resident");
+}
+
 void test_cache_budgets() {
     const auto bytes = encode_items(ValueType::boolean);
     const auto source = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -440,6 +480,7 @@ int main() {
     test_lazy_views();
     test_fields();
     test_record_blob_and_concurrency();
+    test_shared_metadata_budget();
     test_cache_budgets();
     test_operation_context();
 }
