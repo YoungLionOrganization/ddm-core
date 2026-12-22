@@ -219,6 +219,31 @@ void test_prefetch() {
     check(failure.code == original.code && failure.offset == original.offset, "direct read still validates its value");
 }
 
+void test_lazy_sections() {
+    const auto child = encode_items(ValueType::unsigned_integer);
+    const std::array sections{ContainerSection{1, 1, true, child}};
+    auto bytes = std::get<Bytes>(encode_container(sections));
+    CancellationToken token;
+    OperationLimits budget;
+    budget.max_reference_steps = 1;
+    ReadLimits limits;
+    limits.context = std::make_shared<OperationContext>(budget, token);
+    LazyReader root(std::get<DocumentReader>(DocumentReader::open_memory(bytes, limits)));
+    using Section = std::optional<DocumentReader>;
+    const auto origin = std::get<Section>(root.section(1)).value();
+    check(!std::get<Section>(root.section(2)), "absent section");
+    const FieldValue ref{ValueType::reference, {B{1}}};
+    check(std::holds_alternative<DocumentReader>(root.resolve_reference(origin, ref)), "single cycle hop");
+    check(std::get<DocumentError>(root.resolve_reference(origin, ref)).code ==
+          DocumentErrorCode::resource_limit, "charge even warm hops");
+    token.cancel();
+    check(std::get<DocumentError>(root.section(1)).code == DocumentErrorCode::cancelled,
+          "cancel warm section lookup");
+    bytes.pop_back();
+    check(std::holds_alternative<DocumentError>(DocumentReader::open_memory(bytes)),
+          "reject directory extent past source");
+}
+
 void test_fields() {
     constexpr std::array payload{B{5}, B{6}};
     const std::array fields{StandardField{7, "item", ValueType::bytes, payload}};
@@ -381,6 +406,7 @@ int main() {
     test_chunk_admission();
     test_prefetch();
     test_invalidation();
+    test_lazy_sections();
     test_fields();
     test_record_blob_and_concurrency();
     test_cache_budgets();

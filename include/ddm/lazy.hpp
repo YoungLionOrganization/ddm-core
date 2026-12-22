@@ -50,6 +50,11 @@ public:
     // but cannot repopulate this cache. The underlying source stays immutable.
     void clear_cache() const;
 
+    // Resolve one hop only. Origin must belong to this exact container.
+    [[nodiscard]] DocumentResult<std::optional<DocumentReader>> section(std::uint64_t id) const;
+    [[nodiscard]] DocumentResult<DocumentReader>
+    resolve_reference(const DocumentReader& origin, const FieldValue& value) const;
+
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> at(std::uint64_t index) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>

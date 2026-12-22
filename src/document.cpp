@@ -391,6 +391,7 @@ struct DocumentReader::State {
     bool header_parsed = false;
     bool schema_parsed = false;
     OperationContext::AllocationLease metadata_lease{};
+    std::uint64_t metadata_bytes = 0;
     OperationContext::RetainedLease retained_backing_lease{};
     std::vector<FeatureEnvelope> features;
     std::shared_ptr<const State> parent;
@@ -4438,7 +4439,9 @@ DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
                 return safe;
             }
         }
-        auto opened = open(std::move(child), &operation);
+        const auto available = operation.allocations;
+        auto opened = open(child, &operation);
+        child->metadata_bytes = available - operation.allocations;
         if (budget) {
             budget->bytes = operation.bytes;
             budget->nodes = operation.nodes;
@@ -4465,6 +4468,30 @@ DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
             return err;
         }
         return std::optional<DocumentReader>{std::move(reader)};
+    });
+}
+
+bool DocumentReader::cacheable_section(std::uint64_t id) const {
+    const auto found = state_->section_index.find(id);
+    return found != state_->section_index.end() && !state_->sections[found->second].encrypted;
+}
+
+std::size_t DocumentReader::metadata_charge() const {
+    return static_cast<std::size_t>(std::min<std::uint64_t>(
+        state_->metadata_bytes, std::numeric_limits<std::size_t>::max() - sizeof(State))) + sizeof(State);
+}
+
+DocumentResult<std::uint64_t> DocumentReader::reference_target(
+    const DocumentReader& container, const FieldValue& value) const {
+    return detail::translate_document_result([&]() -> DocumentResult<std::uint64_t> {
+        if (state_->parent != container.state_) {
+            fail(Code::conflict, 0);
+        }
+        auto id = state_->reference_id(value.type, value.bytes, 0);
+        if (state_->limits.context) {
+            detail::require_status(state_->limits.context->charge_reference());
+        }
+        return id;
     });
 }
 

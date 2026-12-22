@@ -8,12 +8,13 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <type_traits>
 #include <utility>
 
 namespace ddm {
 namespace {
 
-enum class Operation { field, item, record_field, resolved_record_field, blob_range };
+enum class Operation { section, field, item, record_field, resolved_record_field, blob_range };
 
 struct Key {
     Operation operation;
@@ -26,11 +27,21 @@ struct Key {
 using Value = std::optional<FieldValue>;
 using Bytes = std::vector<std::byte>;
 
+struct Section {
+    std::optional<DocumentReader> child;
+    std::size_t metadata;
+};
+
+// Hits copy a shared handle. Cache residency includes the child state and
+// parser charges for directory, registry, indexes and schema descriptors.
+std::size_t payload_size(const Section&) { return 0; }
+std::size_t capacity(const Section& section) { return section.metadata; }
+
 struct Entry {
     Key key;
     OperationContext::RetainedLease retained_lease{};
     OperationContext::AllocationLease allocation{};
-    std::variant<Value, Bytes> data;
+    std::variant<Value, Bytes, Section> data;
     std::size_t bytes;
     bool referenced;
 };
@@ -103,7 +114,7 @@ struct LazyReader::State {
 
     template<class T>
     OperationStatus remember(const Key& key, const T& data, bool speculative) {
-        const auto size = payload_size(data);
+        const auto size = std::is_same_v<T, Section> ? capacity(data) : payload_size(data);
         if (index.contains(key) || size > options.cache_bytes - entry_charge) {
             return OperationStatus::ok;
         }
@@ -119,7 +130,7 @@ struct LazyReader::State {
         if (status != OperationStatus::ok) {
             return status;
         }
-        auto [allocated, allocation] = OperationContext::AllocationLease::acquire(context, estimate);
+        auto [allocated, allocation] = OperationContext::AllocationLease::acquire(context, entry_charge + payload_size(data));
         if (allocated != OperationStatus::ok) {
             return allocated;
         }
@@ -264,6 +275,48 @@ LazyStats LazyReader::stats() const {
     auto result = state_->stats;
     result.entries = state_->entries.size();
     return result;
+}
+
+DocumentResult<std::optional<DocumentReader>> LazyReader::section(std::uint64_t id) const {
+    using Result = DocumentResult<std::optional<DocumentReader>>;
+    return detail::translate_document_result([&]() -> Result {
+        state_->checkpoint();
+        // Never reuse a decrypted child across key resolver calls.
+        if (!reader().cacheable_section(id)) {
+            return reader().section(id);
+        }
+        auto result = state_->load<Section>({Operation::section, id}, [&](auto key) -> DocumentResult<Section> {
+            auto opened = reader().section(key);
+            if (auto* error = std::get_if<DocumentError>(&opened)) {
+                return *error;
+            }
+            auto child = std::get<std::optional<DocumentReader>>(std::move(opened));
+            return Section{child, child ? child->metadata_charge() : 0};
+        });
+        if (auto* error = std::get_if<DocumentError>(&result)) {
+            return *error;
+        }
+        return std::get<Section>(std::move(result)).child;
+    });
+}
+
+DocumentResult<DocumentReader> LazyReader::resolve_reference(
+    const DocumentReader& origin, const FieldValue& value) const {
+    return detail::translate_document_result([&]() -> DocumentResult<DocumentReader> {
+        state_->checkpoint();
+        auto id = origin.reference_target(reader(), value);
+        if (auto* error = std::get_if<DocumentError>(&id)) {
+            return *error;
+        }
+        if (state_->context && state_->context != origin.operation_context()) {
+            detail::require_status(state_->context->charge_reference());
+        }
+        auto target = section(std::get<std::uint64_t>(id));
+        if (auto* error = std::get_if<DocumentError>(&target)) {
+            return *error;
+        }
+        return *std::get<std::optional<DocumentReader>>(target);
+    });
 }
 
 DocumentResult<Value> LazyReader::field(std::uint64_t id) const {

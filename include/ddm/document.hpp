@@ -409,6 +409,10 @@ public:
 private:
     struct State;
     struct ValidationBudget;
+    friend class LazyReader;
+    bool cacheable_section(std::uint64_t id) const;
+    std::size_t metadata_charge() const;
+    DocumentResult<std::uint64_t> reference_target(const DocumentReader&, const FieldValue&) const;
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>>
     open_section(std::uint64_t id, ValidationBudget* budget) const;
     [[nodiscard]] std::optional<DocumentError> validate(ValidationBudget& budget) const;
