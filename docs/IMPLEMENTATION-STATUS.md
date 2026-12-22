@@ -17,7 +17,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | ContainerDDM | PARTIALLY_IMPLEMENTED | Insert, replace, remove and reorder stored sections by ID, preserving opaque payloads. Generated field children validate references in the finished parent. Independent vectors check directory writing and authentication. Cross-container object identities and relocation remain open. |
 | ImmutableDDM | PARTIALLY_IMPLEMENTED | Store fixed-size SHA-256-addressed blocks, reuse existing identities, persist the manifest and verify Merkle roots before restoring a fresh snapshot. File capture and restore transfer one block at a time. Restoration validates the complete staged DDM file before publication. Snapshot naming, retention, catalog operations and safe garbage collection remain open. |
 | DeltaDDM | PARTIALLY_IMPLEMENTED | Generate smaller patches for distant equal-width replacements and compact verified chains. Independent vectors cover application and rejection of invalid digests. Streaming file creation and application hash the inputs and validate output before publication. Streaming creation encodes the interval between the common prefix and suffix. Registered StandardDDM root fields support guarded SET, REMOVE, ADD and SUBTRACT. A persistent semantic patch format and nested collection paths remain open. |
-| LazyDDM | PARTIALLY_IMPLEMENTED | The independent adapter exercises sequential prefetch, cache hits and the retained-byte cap. Section caching, common source abstraction and general streaming iterators remain open. |
+| LazyDDM | PARTIALLY_IMPLEMENTED | The independent adapter exercises sequential prefetch, cache hits and the retained-byte cap. See DDM-01 below for section caching, bounded views and explicit resolution. |
 | MappedDDM | PARTIALLY_IMPLEMENTED | Fixed-record field views retain shared or mapped backing. The adapter checks mapped payload lifetime after the reader is destroyed. Private writable snapshots support bounded resize and validation before fresh-path publication. Old readers retain their original snapshot. |
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
@@ -26,6 +26,38 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
+
+### DDM-01 bounded lazy access
+
+At `20b17da`, `include/ddm/lazy.hpp`, `src/lazy.cpp` and `src/document.cpp`
+implement 10.3.3.1–3. Open the immutable container with a shared
+`ReadLimits::context`, then wrap it and any children in LazyReader using
+the inherited context. Use `section` and pass the originating child and
+its REFERENCE to `resolve_reference` for each hop. An independently
+opened parent conflicts. Cycles consume steps without recursive expansion.
+Reopen for a new generation or key context. Encrypted sections bypass
+metadata caching. Clear drops cache entries across copies, leaving owned
+views and immutable child handles usable. Borrowed memory must still
+outlive readers. Cache residency includes the state size and conservative
+parser allocation charges. Child metadata leases remain live with the
+child. A separate LazyOptions context governs cache operations only.
+
+`field_path_view` scans bounded framing and validates the selected subtree.
+`record_field_view` selects a fixed-stride field. `blob_view` owns a logical
+slice after chunk verification. File reads copy selected bytes, while
+shared or mapped views may retain backing storage. Call `validate_all`
+separately for whole-file claims. This applies the Reader access decision
+and section-root draft in ddm-spec `1690407`. WD-007/008 remain open.
+
+Local Linux GCC 14, CMake with OpenSSL, Zstd and DEFLATE enabled,
+`ctest --test-dir /tmp/build --output-on-failure` passed 13/13 including
+`tests/lazy.cpp` and `tests/document.cpp` (cancellation, chunk authorization,
+iterators and checkpoints). ddm-conformance `589e941` passed 397 existing
+cases and all 19 observations in `tools/lazy_cases.py`. LA-warm reduced
+three reads (44 bytes) to zero across three hits with retained and peak
+charges unchanged at 4,593 bytes. LA-evict retained the child and view.
+DDM-01-R `ffa9601` passed four inspection simulations with zero effects.
+See the supporting repositories for reproduction and scope.
 
 ### Chunk caching and traversal
 
