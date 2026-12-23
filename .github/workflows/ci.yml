@@ -64,6 +64,28 @@ jobs:
           cmake --build build --config Release
           ctest --test-dir build -C Release --output-on-failure
           python scripts/release.py check
+      - name: Read mapped observation revision
+        id: mapped
+        shell: bash
+        run: python3 scripts/release.py pins >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: YoungLionOrganization/ddm-conformance
+          ref: ${{ steps.mapped.outputs.conformance_commit }}
+          path: independent-conformance
+          persist-credentials: false
+      - name: Exercise mapped and forced-buffered transactions
+        shell: bash
+        env:
+          CORPUS_COMMIT: ${{ steps.mapped.outputs.conformance_commit }}
+        run: |
+          test "$(git -C independent-conformance rev-parse HEAD)" = "$CORPUS_COMMIT"
+          cmake --install build --config Release --prefix "$PWD/installed"
+          cmake -S independent-conformance/tools/adapter -B mapped-build -DCMAKE_PREFIX_PATH="$PWD/installed" -DDDM_MAPPED_CASES=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build mapped-build --config Release --target ddm-mapped-adapter
+          adapter=mapped-build/ddm-mapped-adapter
+          if [ "$RUNNER_OS" = Windows ]; then adapter=mapped-build/Release/ddm-mapped-adapter.exe; fi
+          python3 -B independent-conformance/tools/mapped_cases.py "$adapter" "$GITHUB_SHA" "$CORPUS_COMMIT" mapped.json
   providers:
     runs-on: ubuntu-24.04
     steps:
@@ -84,7 +106,7 @@ jobs:
           cmake --build build-consumer
           ctest --test-dir build-consumer --output-on-failure
   macos:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -95,6 +117,28 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
+      - name: Read mapped observation revision
+        id: mapped
+        shell: bash
+        run: python3 scripts/release.py pins >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: YoungLionOrganization/ddm-conformance
+          ref: ${{ steps.mapped.outputs.conformance_commit }}
+          path: independent-conformance
+          persist-credentials: false
+      - name: Exercise mapped and forced-buffered transactions
+        shell: bash
+        env:
+          CORPUS_COMMIT: ${{ steps.mapped.outputs.conformance_commit }}
+        run: |
+          test "$(git -C independent-conformance rev-parse HEAD)" = "$CORPUS_COMMIT"
+          cmake --install build --config Release --prefix "$PWD/installed"
+          cmake -S independent-conformance/tools/adapter -B mapped-build -DCMAKE_PREFIX_PATH="$PWD/installed" -DDDM_MAPPED_CASES=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build mapped-build --config Release --target ddm-mapped-adapter
+          adapter=mapped-build/ddm-mapped-adapter
+          if [ "$RUNNER_OS" = Windows ]; then adapter=mapped-build/Release/ddm-mapped-adapter.exe; fi
+          python3 -B independent-conformance/tools/mapped_cases.py "$adapter" "$GITHUB_SHA" "$CORPUS_COMMIT" mapped.json
   conformance:
     runs-on: ubuntu-24.04
     strategy:
@@ -145,10 +189,11 @@ jobs:
             ctest --test-dir build-core --output-on-failure
           fi
           cmake --install build-core --prefix "$RUNNER_TEMP/conformance-install"
-          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release -DDDM_LAZY_CASES=ON \
+          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release -DDDM_LAZY_CASES=ON -DDDM_MAPPED_CASES=ON \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
           cmake --build build-adapter --parallel 2
           /usr/bin/python3 -B independent-conformance/tools/lazy_cases.py build-adapter/ddm-lazy-adapter
+          /usr/bin/python3 -B independent-conformance/tools/mapped_cases.py build-adapter/ddm-mapped-adapter "$GITHUB_SHA" "$CORPUS_COMMIT" mapped.json
           /usr/bin/python3 independent-conformance/tools/run_vectors.py --verify-providers "${flags[@]}" \
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
