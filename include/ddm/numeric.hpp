@@ -8,6 +8,12 @@
 
 namespace ddm {
 
+// Decode directly from retained bytes without copying the encoded payload.
+[[nodiscard]] DocumentResult<FloatValue> decode_float_view(const FieldValueView& value) noexcept;
+[[nodiscard]] DocumentResult<Integer> decode_integer_view(const FieldValueView& value, IntegerLimits limits = {});
+[[nodiscard]] DocumentResult<Decimal> decode_decimal_view(
+    const DocumentReader& context, const FieldValueView& value, DecimalLimits limits = {});
+
 [[nodiscard]] DocumentResult<FloatValue> decode_float(const FieldValue& value) noexcept;
 [[nodiscard]] DocumentResult<FieldValue> encode_float(FloatValue value);
 

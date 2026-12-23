@@ -59,7 +59,7 @@ DocumentResult<Decimal> as_decimal(const DocumentReader& context, const FieldVal
 
 }  // namespace
 
-DocumentResult<FloatValue> decode_float(const FieldValue& value) noexcept {
+static DocumentResult<FloatValue> decode_float_bytes(BorrowedFieldValue value) noexcept {
     if (value.type != ValueType::floating) {
         return numeric_error(Code::unsupported_feature);
     }
@@ -68,6 +68,14 @@ DocumentResult<FloatValue> decode_float(const FieldValue& value) noexcept {
         return numeric_error(Code::invalid_structure);
     }
     return *decoded;
+}
+
+DocumentResult<FloatValue> decode_float(const FieldValue& value) noexcept {
+    return decode_float_bytes({value.type, value.bytes});
+}
+
+DocumentResult<FloatValue> decode_float_view(const FieldValueView& value) noexcept {
+    return decode_float_bytes({value.type, value.payload.bytes()});
 }
 
 DocumentResult<FieldValue> encode_float(FloatValue value) {
@@ -80,7 +88,7 @@ DocumentResult<FieldValue> encode_float(FloatValue value) {
     });
 }
 
-DocumentResult<Integer> decode_integer(const FieldValue& value, IntegerLimits limits) {
+static DocumentResult<Integer> decode_integer_bytes(BorrowedFieldValue value, IntegerLimits limits) {
     return detail::translate_document_result([&]() -> DocumentResult<Integer> {
         if (value.type != ValueType::integer && value.type != ValueType::unsigned_integer) {
             return numeric_error(Code::unsupported_feature);
@@ -95,6 +103,14 @@ DocumentResult<Integer> decode_integer(const FieldValue& value, IntegerLimits li
     });
 }
 
+DocumentResult<Integer> decode_integer(const FieldValue& value, IntegerLimits limits) {
+    return decode_integer_bytes({value.type, value.bytes}, limits);
+}
+
+DocumentResult<Integer> decode_integer_view(const FieldValueView& value, IntegerLimits limits) {
+    return decode_integer_bytes({value.type, value.payload.bytes()}, limits);
+}
+
 DocumentResult<FieldValue> encode_integer(const Integer& value, IntegerLimits limits) {
     return detail::translate_document_result([&]() -> DocumentResult<FieldValue> {
         detail::context_checkpoint(limits.context);
@@ -106,14 +122,14 @@ DocumentResult<FieldValue> encode_integer(const Integer& value, IntegerLimits li
     });
 }
 
-DocumentResult<Decimal> decode_decimal(const DocumentReader& context, const FieldValue& value, DecimalLimits limits) {
+static DocumentResult<Decimal> decode_decimal_bytes(const DocumentReader& context, BorrowedFieldValue value, DecimalLimits limits) {
     return detail::translate_document_result([&]() -> DocumentResult<Decimal> {
         limits = inherit_context(context, std::move(limits));
         detail::context_checkpoint(limits.integer.context);
         if (value.type != ValueType::decimal) {
             return numeric_error(Code::unsupported_feature);
         }
-        const auto parts = context.decimal_parts(value);
+        const auto parts = context.decimal_parts_view(value);
         if (const auto* error = std::get_if<DocumentError>(&parts)) {
             return *error;
         }
@@ -133,6 +149,14 @@ DocumentResult<Decimal> decode_decimal(const DocumentReader& context, const Fiel
         }
         return result;
     });
+}
+
+DocumentResult<Decimal> decode_decimal(const DocumentReader& context, const FieldValue& value, DecimalLimits limits) {
+    return decode_decimal_bytes(context, {value.type, value.bytes}, limits);
+}
+
+DocumentResult<Decimal> decode_decimal_view(const DocumentReader& context, const FieldValueView& value, DecimalLimits limits) {
+    return decode_decimal_bytes(context, {value.type, value.payload.bytes()}, limits);
 }
 
 DocumentResult<FieldValue> encode_decimal(const Decimal& value, std::size_t length_width, DecimalLimits limits) {

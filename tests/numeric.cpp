@@ -355,6 +355,22 @@ int main() {
     const auto int_payload = FieldValue{ValueType::unsigned_integer,
         {B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{0}, B{1}, B{0}}};
     const auto integer = std::get<Integer>(decode_integer(int_payload));
+    const auto view = [&](const FieldValue& field) {
+        auto bytes = std::vector<B>(std::as_bytes(std::span{header}).begin(), std::as_bytes(std::span{header}).end());
+        bytes.push_back(B{0});
+        bytes.insert(bytes.end(), field.bytes.begin(), field.bytes.end());
+        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+        return FieldValueView{field.type, std::get<ByteView>(reader.byte_view(21, field.bytes.size()))};
+    };
+    if (std::get<Integer>(decode_integer_view(view(int_payload))) != integer ||
+        !std::get<Decimal>(decode_decimal_view(context, view(encoded_decimal))).same_representation(decimal) ||
+        std::get<DocumentError>(decode_integer_view(view(int_payload), {64, 1024})).code !=
+            DocumentErrorCode::resource_limit ||
+        std::get<DocumentError>(decode_float_view(view({ValueType::floating, {B{0}}}))).code !=
+            DocumentErrorCode::invalid_structure ||
+        std::get<FloatValue>(decode_float_view(view({ValueType::floating, std::vector<B>(8)}))).bits() != 0) {
+        return EXIT_FAILURE;
+    }
     if (integer.bit_width() != 65 ||
         std::get<FieldValue>(encode_integer(integer)).bytes.size() != 9 ||
         !std::get<Decimal>(decode_decimal(context, encoded_decimal)).same_representation(decimal) ||

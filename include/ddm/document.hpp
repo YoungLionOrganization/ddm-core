@@ -347,6 +347,8 @@ public:
     [[nodiscard]] DocumentResult<std::optional<MapEntry>>
     map_entry(const FieldValue& value, std::uint64_t index) const;
     // Returned parts borrow the supplied field's storage.
+    // The returned parts borrow the supplied payload.
+    [[nodiscard]] DocumentResult<DecimalParts> decimal_parts_view(BorrowedFieldValue value) const;
     [[nodiscard]] DocumentResult<DecimalParts> decimal_parts(const FieldValue& value) const;
     [[nodiscard]] std::optional<std::uint64_t> blob_size() const noexcept;
     // Verified plaintext in chunk order. The span expires on return.

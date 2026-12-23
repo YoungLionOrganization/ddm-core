@@ -5105,6 +5105,10 @@ DocumentReader::map_entry(const FieldValue& value, std::uint64_t index) const {
 }
 
 DocumentResult<DecimalParts> DocumentReader::decimal_parts(const FieldValue& value) const {
+    return decimal_parts_view({value.type, value.bytes});
+}
+
+DocumentResult<DecimalParts> DocumentReader::decimal_parts_view(BorrowedFieldValue value) const {
     auto result = detail::translate_document_result([&]() -> DocumentResult<DecimalParts> {
         state_->checkpoint(0);
         if (value.type != ValueType::decimal) {
