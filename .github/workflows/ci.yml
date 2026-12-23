@@ -59,10 +59,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test with MSVC
+        shell: bash
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -A x64
+          grep -q '^CMAKE_GENERATOR:INTERNAL=Visual Studio ' build/CMakeCache.txt
           cmake --build build --config Release
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --no-tests=error --output-on-failure
           python scripts/release.py check
       - name: Read mapped observation revision
         id: mapped
