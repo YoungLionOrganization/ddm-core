@@ -73,6 +73,30 @@ void shared_and_borrowed_memory() {
           "preserve field validation and diagnostics for a malformed dynamic value");
 }
 
+void window_turnover(const std::filesystem::path& path) {
+    const auto doc = dynamic_document();
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(doc.data()), static_cast<std::streamsize>(doc.size()));
+        out.seekp(65535);
+        out.write("ABC", 3);
+    }
+    auto context = OperationContext::create();
+    ReadLimits limits{.context = context};
+    limits.mapping_window_bytes = 65536;
+    {
+        auto reader = std::get<DocumentReader>(DocumentReader::open_mapped(path, limits));
+        check(context->usage().retained_bytes <= 65536, "opening retains at most one window");
+        const auto old = std::get<ByteView>(reader.byte_view(65535, 1));
+        auto next = std::get<ByteView>(reader.byte_view(65536, 2));
+        check(old.read_uint_le(0, 1) == 65 && next.read_uint_le(0, 2) == 0x4342,
+              "held view survives window turnover");
+        auto cross = std::get<ByteView>(reader.byte_view(65535, 2));
+        check(cross.read_uint_le(0, 2) == 0x4241, "copy across a window boundary");
+    }
+    check(context->usage().retained_bytes == 0, "release all windows");
+}
+
 void mapped_and_buffered_file(const std::filesystem::path& path) {
     const auto input = dynamic_document();
     const std::array sections{ContainerSection{7, 1, true, input}};
@@ -234,6 +258,7 @@ int main(int argc, char** argv) {
     unsupported_fixed_descriptors();
     check(argc == 2, "supply the fixture path");
     shared_and_borrowed_memory();
+    window_turnover(argv[1]);
     mapped_and_buffered_file(argv[1]);
     fixed_sequences();
     fixed_record_views();

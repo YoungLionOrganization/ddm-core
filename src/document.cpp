@@ -25,14 +25,8 @@
 #include <unordered_set>
 
 
-#if !defined(DDM_DISABLE_MMAP) && defined(_WIN32)
-#define NOMINMAX
-#include <windows.h>
-#elif !defined(DDM_DISABLE_MMAP)
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#ifndef DDM_DISABLE_MMAP
+#include "window_source.hpp"
 #endif
 
 namespace ddm {
@@ -402,7 +396,9 @@ struct DocumentReader::State {
     std::span<const Byte> memory;
     std::shared_ptr<const std::vector<Byte>> shared_memory;
     std::vector<Byte> authenticated_bytes;
-    std::shared_ptr<const void> mapping;
+#ifndef DDM_DISABLE_MMAP
+    std::shared_ptr<detail::WindowSource> windows;
+#endif
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
     // Borrowed only inside read_streamed_bytes_field. Never escapes as a reader.
@@ -504,13 +500,17 @@ struct DocumentReader::State {
         }
     }
 
-    std::optional<std::span<const Byte>> direct_bytes(std::uint64_t offset, std::size_t count) const {
+    std::optional<std::span<const Byte>> direct_bytes(std::uint64_t offset, std::size_t count,
+                                                            std::shared_ptr<const void>& owner) const {
         check_range(offset, count);
-        if (mapping || shared_memory || !authenticated_bytes.empty()) {
+#ifndef DDM_DISABLE_MMAP
+        if (windows) return windows->view(offset, count, limits, owner);
+#endif
+        if (shared_memory || !authenticated_bytes.empty()) {
             return memory.subspan(static_cast<std::size_t>(offset), count);
         }
         if (parent) {
-            return parent->direct_bytes(parent_offset + offset, count);
+            return parent->direct_bytes(parent_offset + offset, count, owner);
         }
         return std::nullopt;
     }
@@ -538,6 +538,9 @@ struct DocumentReader::State {
             }
             return;
         }
+#ifndef DDM_DISABLE_MMAP
+        if (windows) return windows->read(offset, out, limits);
+#endif
         if (limits.trace_read && !parent) limits.trace_read(offset, out.size());
         if (!file.is_open()) {
             std::ranges::copy(memory.subspan(static_cast<std::size_t>(offset), out.size()), out.begin());
@@ -4162,84 +4165,11 @@ DocumentReader::open_mapped(const std::filesystem::path& path, ReadLimits limits
     return detail::translate_document_result([&]() -> DocumentResult<DocumentReader> {
         detail::context_checkpoint(limits.context);
         auto state = std::make_shared<State>(limits);
-        std::size_t length = 0;
-        OperationContext::RetainedLease retained_lease;
-#ifdef _WIN32
-        const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) {
-            state.reset();
+        state->windows = std::make_shared<detail::WindowSource>();
+        if (!state->windows->open(path, limits.mapping_window_bytes)) {
             return open_file(path, std::move(limits));
         }
-        LARGE_INTEGER size{};
-        if (GetFileSizeEx(file, &size) && size.QuadPart > 0 &&
-            static_cast<std::uint64_t>(size.QuadPart) <= std::numeric_limits<std::ptrdiff_t>::max()) {
-            length = static_cast<std::size_t>(size.QuadPart);
-        }
-        if (length > limits.max_file_bytes) {
-            CloseHandle(file);
-            return DocumentError{Code::resource_limit, 0, std::nullopt};
-        }
-        if (limits.context && length != 0) {
-            auto [status, acquired] = OperationContext::RetainedLease::acquire(limits.context, length);
-            if (status != OperationStatus::ok) {
-                CloseHandle(file);
-                detail::require_status(status);
-            }
-            retained_lease = std::move(acquired);
-        }
-        const auto mapping = length != 0 ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
-        CloseHandle(file);
-        if (mapping != nullptr) {
-            const auto view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length);
-            CloseHandle(mapping);
-            if (view != nullptr) {
-                state->mapping = std::shared_ptr<const void>(view, [](const void* ptr) {
-                    UnmapViewOfFile(ptr);
-                });
-            }
-        }
-#else
-        const auto file = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
-        if (file < 0) {
-            state.reset();
-            return open_file(path, std::move(limits));
-        }
-        struct stat status {};
-        if (fstat(file, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0 &&
-            static_cast<std::uintmax_t>(status.st_size) <= std::numeric_limits<std::ptrdiff_t>::max()) {
-            length = static_cast<std::size_t>(status.st_size);
-        }
-        if (length > limits.max_file_bytes) {
-            close(file);
-            return DocumentError{Code::resource_limit, 0, std::nullopt};
-        }
-        if (limits.context && length != 0) {
-            auto [lease_status, acquired] = OperationContext::RetainedLease::acquire(limits.context, length);
-            if (lease_status != OperationStatus::ok) {
-                close(file);
-                detail::require_status(lease_status);
-            }
-            retained_lease = std::move(acquired);
-        }
-        auto* view = length != 0 ? mmap(nullptr, length, PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
-        close(file);
-        if (view != MAP_FAILED) {
-            state->mapping = std::shared_ptr<const void>(view, [length](const void* ptr) {
-                munmap(const_cast<void*>(ptr), length);
-            });
-        } else if (length == 0 && status.st_mode != 0 && !S_ISREG(status.st_mode)) {
-            return DocumentError{Code::io_error, 0, std::nullopt};
-        }
-#endif
-        if (!state->mapping) {
-            retained_lease.release();
-            state.reset();
-            return open_file(path, std::move(limits));
-        }
-        state->size = length;
-        state->memory = std::span(static_cast<const Byte*>(state->mapping.get()), length);
-        state->retained_backing_lease = std::move(retained_lease);
+        state->size = state->windows->size();
         return open(std::move(state));
     });
 #endif
@@ -4250,9 +4180,9 @@ bool DocumentReader::is_mapped() const noexcept {
         if (!state->authenticated_bytes.empty()) {
             return false;
         }
-        if (state->mapping) {
-            return true;
-        }
+#ifndef DDM_DISABLE_MMAP
+        if (state->windows) return state->windows->mapped();
+#endif
     }
     return false;
 }
@@ -4640,8 +4570,9 @@ DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::o
 DocumentResult<ByteView> DocumentReader::byte_view(std::uint64_t offset, std::size_t length) const {
     auto result = detail::translate_document_result([&]() -> DocumentResult<ByteView> {
         state_->checkpoint(offset);
-        if (const auto direct = state_->direct_bytes(offset, length)) {
-            return ByteView(state_, *direct);
+        std::shared_ptr<const void> owner = state_;
+        if (const auto direct = state_->direct_bytes(offset, length, owner)) {
+            return ByteView(std::move(owner), *direct);
         }
         if (length == 0) {
             return ByteView({}, {});

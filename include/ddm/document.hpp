@@ -105,6 +105,9 @@ struct ReadLimits {
     // Optional nonthrowing, thread-safe observer of physical source reads.
     // Direct shared/mapped spans do not issue reads.
     std::function<void(std::uint64_t, std::size_t)> trace_read{};
+    // Upper bound per mapping, rounded down to the OS granularity.
+    // Zero forces buffered access. Retained slices pin evicted windows.
+    std::size_t mapping_window_bytes = 1024 * 1024;
 };
 
 enum class RootKind { fields, list, sections, mixed };
