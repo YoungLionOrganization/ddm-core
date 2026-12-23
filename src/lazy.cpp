@@ -202,6 +202,13 @@ struct LazyReader::State {
                     if (owner) {
                         detail::require_status(owner->charge_materialized(size));
                     }
+                    // A section only shares its reader. Construct the result directly
+                    // to avoid moving a possibly disengaged optional through a temporary.
+                    if constexpr (std::is_same_v<T, Section>) {
+                        ++stats.hits;
+                        touch(found->second);
+                        return cached;
+                    }
                     T copy = cached;
                     ++stats.hits;
                     touch(found->second);
