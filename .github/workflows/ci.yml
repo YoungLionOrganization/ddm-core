@@ -145,9 +145,10 @@ jobs:
             ctest --test-dir build-core --output-on-failure
           fi
           cmake --install build-core --prefix "$RUNNER_TEMP/conformance-install"
-          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release \
+          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release -DDDM_LAZY_CASES=ON \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
           cmake --build build-adapter --parallel 2
+          /usr/bin/python3 -B independent-conformance/tools/lazy_cases.py build-adapter/ddm-lazy-adapter
           /usr/bin/python3 independent-conformance/tools/run_vectors.py --verify-providers "${flags[@]}" \
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
