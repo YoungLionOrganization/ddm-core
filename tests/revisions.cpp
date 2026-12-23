@@ -235,6 +235,29 @@ void exercise_mapped_edit(const std::filesystem::path& directory) {
     expected.back() = B{'d'};
     check(read_bytes(target) == expected && read_bytes(source) == original, "publish without modifying the source");
     check_error(edit.publish(target), Code::destination_exists, "a repeated edit cannot replace the published snapshot");
+    auto moved = std::move(edit);
+    check(!edit.active() && edit.bytes().empty(), "moved edit is inactive");
+    check_error(edit.resize(1), Code::conflict, "reject resize after move");
+    moved.abort();
+    check_error(moved.commit(target), Code::conflict, "abort is terminal");
+    auto first = MappedEdit::open_conditional(source);
+#ifdef _WIN32
+    check(std::get<DocumentError>(first).code == Code::unsupported_feature, "unsupported directory lock");
+#else
+    auto second = std::get<MappedEdit>(MappedEdit::open_conditional(source));
+    auto& winner = std::get<MappedEdit>(first);
+    winner.bytes().back() = B{'d'};
+    check_error(winner.commit(source), Code::destination_exists, "default commit is create only");
+    check(!winner.commit(source, EditPolicy::replace_if_unchanged) && !winner.active(), "commit once");
+    check_error(second.commit(source, EditPolicy::replace_if_unchanged), Code::conflict, "reject stale writer");
+    check(second.active() && read_bytes(source) == expected, "conflict preserves winner and private bytes");
+    auto changed = std::get<MappedEdit>(MappedEdit::open_conditional(source));
+    const auto stamp = std::filesystem::last_write_time(source);
+    write_bytes(source, original);
+    std::filesystem::last_write_time(source, stamp);
+    check_error(changed.commit(source, EditPolicy::replace_if_unchanged), Code::conflict,
+                "detect unchanged inode, size and timestamp with different content");
+#endif
 }
 
 void exercise_blocks(const std::filesystem::path& directory) {

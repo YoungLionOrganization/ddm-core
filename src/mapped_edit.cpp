@@ -5,13 +5,16 @@
 #include "error_boundary.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <new>
 
 #if !defined(DDM_DISABLE_MMAP) && defined(_WIN32)
 #define NOMINMAX
 #include <windows.h>
-#elif !defined(DDM_DISABLE_MMAP)
+#elif !defined(_WIN32)
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -61,6 +64,143 @@ std::shared_ptr<void> map_private(const std::filesystem::path& path, std::size_t
 
 }  // namespace
 
+
+#ifndef _WIN32
+namespace {
+// Cooperative publication only. The controlled directory remains stable
+// through validation, comparison, rename and (if requested) directory sync.
+struct DirectoryLock {
+    int fd = -1;
+    explicit DirectoryLock(const std::filesystem::path& target) {
+        fd = ::open(target.has_parent_path() ? target.parent_path().c_str() : ".",
+                    O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) throw failure(Code::io_error);
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            const auto code = errno == EWOULDBLOCK ? Code::conflict : Code::unsupported_feature;
+            close(fd);
+            throw failure(code);
+        }
+    }
+    ~DirectoryLock() { close(fd); }
+};
+}  // namespace
+#endif
+
+struct MappedEdit::Snapshot {
+#ifndef _WIN32
+    int fd = -1;
+    struct stat original {};
+    OperationContext::AllocationLease lease;
+    OperationContext::RetainedLease retained;
+    std::vector<std::byte> baseline;
+    ~Snapshot() { if (fd >= 0) close(fd); }
+
+    bool matches(const std::filesystem::path& target, const std::shared_ptr<OperationContext>& context) const {
+        struct stat actual {};
+        if (fd < 0 || lstat(target.c_str(), &actual) != 0 ||
+            actual.st_dev != original.st_dev || actual.st_ino != original.st_ino ||
+            actual.st_size != original.st_size) return false;
+        std::array<std::byte, 8192> block;
+        for (std::size_t pos = 0; pos < baseline.size();) {
+            const auto amount = std::min(block.size(), baseline.size() - pos);
+            if (context) {
+                detail::require_status(context->charge_input(amount), pos);
+                detail::require_status(context->charge_work(amount), pos);
+            }
+            const auto count = pread(fd, block.data(), amount, static_cast<off_t>(pos));
+            if (count < 0) throw failure(Code::io_error);
+            if (static_cast<std::size_t>(count) != amount ||
+                !std::equal(block.data(), block.data() + amount, baseline.data() + pos)) return false;
+            pos += amount;
+        }
+        return true;
+    }
+#endif
+};
+
+DocumentResult<MappedEdit> MappedEdit::open_conditional(
+    const std::filesystem::path& source, std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+#ifdef _WIN32
+    (void)source;
+    (void)max_bytes;
+    (void)context;
+    return failure(Code::unsupported_feature);
+#else
+    return detail::translate_document_result([&]() -> DocumentResult<MappedEdit> {
+        detail::context_checkpoint(context);
+        DirectoryLock lock(source);
+        MappedEdit edit(max_bytes, context);
+        edit.snapshot_ = std::make_shared<Snapshot>();
+        auto& snapshot = *edit.snapshot_;
+        snapshot.fd = ::open(source.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (snapshot.fd < 0 || fstat(snapshot.fd, &snapshot.original) != 0 ||
+            !S_ISREG(snapshot.original.st_mode) || snapshot.original.st_size < 0) return failure(Code::io_error);
+        const auto extent = static_cast<std::uintmax_t>(snapshot.original.st_size);
+        if (extent > max_bytes || extent > edit.buffer_.max_size()) return failure(Code::resource_limit);
+        const auto size = static_cast<std::size_t>(extent);
+        if (context) detail::require_status(context->charge_input(size));
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context, size);
+        detail::require_status(status);
+        snapshot.lease = std::move(lease);
+        auto [held, retained] = OperationContext::RetainedLease::acquire(context, size);
+        detail::require_status(held);
+        snapshot.retained = std::move(retained);
+        snapshot.baseline.resize(size);
+        for (std::size_t pos = 0; pos < size;) {
+            detail::context_checkpoint(context, pos);
+            const auto count = pread(snapshot.fd, snapshot.baseline.data() + pos,
+                                     std::min<std::size_t>(65536, size - pos), static_cast<off_t>(pos));
+            if (count <= 0) return failure(Code::io_error);
+            pos += static_cast<std::size_t>(count);
+        }
+        auto [allocated, private_copy] = OperationContext::AllocationLease::acquire(context, size);
+        detail::require_status(allocated);
+        edit.allocation_lease_ = std::move(private_copy);
+        edit.buffer_ = snapshot.baseline;
+        return edit;
+    });
+#endif
+}
+
+void MappedEdit::abort() noexcept {
+    snapshot_.reset();
+    mapping_.reset();
+    retained_lease_.release();
+    std::vector<std::byte>().swap(buffer_);
+    allocation_lease_.release();
+}
+
+std::optional<DocumentError> MappedEdit::commit(
+    const std::filesystem::path& target, EditPolicy policy, bool durable, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!active()) return failure(Code::conflict);
+        if (!limits.context) limits.context = context_;
+        detail::context_checkpoint(context_);
+        detail::context_checkpoint(limits.context);
+        std::optional<DocumentError> error;
+        if (policy == EditPolicy::create_only) {
+            error = durable ? publish_durable_snapshot(target, bytes(), limits)
+                            : publish_snapshot(target, bytes(), limits);
+        } else {
+            if (policy != EditPolicy::replace_if_unchanged && policy != EditPolicy::explicit_replace) {
+                return failure(Code::unsupported_feature);
+            }
+#ifdef _WIN32
+            if (policy == EditPolicy::replace_if_unchanged) return failure(Code::unsupported_feature);
+#else
+            DirectoryLock lock(target);
+            if (policy == EditPolicy::replace_if_unchanged && !snapshot_->matches(target, limits.context)) {
+                return failure(Code::conflict);
+            }
+#endif
+            error = durable ? publish_durable_document(target, bytes(), limits)
+                            : publish_document(target, bytes(), limits);
+        }
+        if (!error || error->code == Code::durability_uncertain) abort();
+        return error;
+    });
+}
+
 DocumentResult<MappedEdit> MappedEdit::open(
     const std::filesystem::path& source, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context) {
@@ -84,6 +224,7 @@ DocumentResult<MappedEdit> MappedEdit::open(
         }
         const auto size = static_cast<std::size_t>(length);
         MappedEdit edit(max_bytes, context);
+        edit.snapshot_ = std::make_shared<Snapshot>();
         edit.mapped_size_ = size;
 #if !defined(DDM_DISABLE_MMAP)
         if (size != 0) {
@@ -119,6 +260,7 @@ DocumentResult<MappedEdit> MappedEdit::open(
 }
 
 std::span<std::byte> MappedEdit::bytes() noexcept {
+    if (!active()) return {};
     if (mapping_) {
         return {static_cast<std::byte*>(mapping_.get()), mapped_size_};
     }
@@ -126,6 +268,7 @@ std::span<std::byte> MappedEdit::bytes() noexcept {
 }
 
 std::span<const std::byte> MappedEdit::bytes() const noexcept {
+    if (!active()) return {};
     if (mapping_) {
         return {static_cast<const std::byte*>(mapping_.get()), mapped_size_};
     }
@@ -134,6 +277,7 @@ std::span<const std::byte> MappedEdit::bytes() const noexcept {
 
 std::optional<DocumentError> MappedEdit::resize(std::size_t size) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!active()) return failure(Code::conflict);
         detail::context_checkpoint(context_);
         if (size > limit_ || size > buffer_.max_size()) {
             return failure(Code::resource_limit);
@@ -163,6 +307,7 @@ std::optional<DocumentError> MappedEdit::resize(std::size_t size) {
 
 std::optional<DocumentError> MappedEdit::publish(const std::filesystem::path& target, ReadLimits limits) const {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        if (!active()) return failure(Code::conflict);
         if (!limits.context) {
             limits.context = context_;
         }
