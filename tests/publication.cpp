@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Linux linker wrappers affect only this test executable.
 #include "ddm/storage.hpp"
+#include "ddm/mapped_edit.hpp"
 #include "ddm/writer.hpp"
 
 #include <algorithm>
@@ -144,6 +145,28 @@ int main(int argc, char** argv) {
             verify(before);
         }
     }
+    for (const auto point : {Fault::full, Fault::flush, Fault::replace, Fault::directory}) {
+        check(!publish_document(target, before), "restore base");
+        auto edit = std::get<MappedEdit>(MappedEdit::open_conditional(target));
+        check(!edit.resize(after.size()), "grow private bytes");
+        std::ranges::copy(after, edit.bytes().begin());
+        fault = point;
+        staged = -1;
+        injected = false;
+        const auto error = edit.commit(target, EditPolicy::replace_if_unchanged, true);
+        fault = Fault::none;
+        const bool visible = point == Fault::directory;
+        check(injected && error && error->code == (visible ? DocumentErrorCode::durability_uncertain
+                                                          : DocumentErrorCode::io_error),
+              "report failure at the transaction boundary");
+        verify(visible ? after : before);
+        check(edit.active() != visible, "retry only before visibility");
+        if (!visible) {
+            check(!edit.commit(target, EditPolicy::replace_if_unchanged, true), "retry failed commit");
+            verify(after);
+        }
+    }
+    check(!publish_document(target, before), "restore pre-fault bytes");
     // Fail after directory staging but before any payload is committed.
     struct NoMemory : std::streambuf {
         std::streamsize xsgetn(char*, std::streamsize) override { throw std::bad_alloc{}; }
