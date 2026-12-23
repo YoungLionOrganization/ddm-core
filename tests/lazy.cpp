@@ -222,7 +222,8 @@ void test_prefetch() {
 
 void test_lazy_sections() {
     const auto child = encode_items(ValueType::unsigned_integer);
-    const std::array sections{ContainerSection{1, 1, true, child}};
+    const std::array sections{ContainerSection{1, 1, true, child},
+                              ContainerSection{3, 0xff, false, child}};
     auto bytes = std::get<Bytes>(encode_container(sections));
     CancellationToken token;
     OperationLimits budget;
@@ -233,6 +234,10 @@ void test_lazy_sections() {
     using Section = std::optional<DocumentReader>;
     const auto origin = std::get<Section>(root.section(1)).value();
     check(!std::get<Section>(root.section(2)), "absent section");
+    check(!std::get<Section>(root.section(3)) && !std::get<Section>(root.section(3)) &&
+          root.stats().hits == 1, "warm unknown optional section stays absent");
+    check(std::get<Section>(root.section(1))->info().entry_count == 5 && root.stats().hits == 2,
+          "warm known section retains the reader");
     const FieldValue ref{ValueType::reference, {B{1}}};
     check(std::holds_alternative<DocumentReader>(root.resolve_reference(origin, ref)), "single cycle hop");
     check(std::get<DocumentError>(root.resolve_reference(origin, ref)).code ==
