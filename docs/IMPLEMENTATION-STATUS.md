@@ -18,7 +18,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | ImmutableDDM | PARTIALLY_IMPLEMENTED | Store fixed-size SHA-256-addressed blocks, reuse existing identities, persist the manifest and verify Merkle roots before restoring a fresh snapshot. File capture and restore transfer one block at a time. Restoration validates the complete staged DDM file before publication. Snapshot naming, retention, catalog operations and safe garbage collection remain open. |
 | DeltaDDM | PARTIALLY_IMPLEMENTED | Generate smaller patches for distant equal-width replacements and compact verified chains. Independent vectors cover application and rejection of invalid digests. Streaming file creation and application hash the inputs and validate output before publication. Streaming creation encodes the interval between the common prefix and suffix. Registered StandardDDM root fields support guarded SET, REMOVE, ADD and SUBTRACT. A persistent semantic patch format and nested collection paths remain open. |
 | LazyDDM | PARTIALLY_IMPLEMENTED | The independent adapter exercises sequential prefetch, cache hits and the retained-byte cap. See DDM-01 below for section caching, bounded views and explicit resolution. |
-| MappedDDM | PARTIALLY_IMPLEMENTED | Fixed-record field views retain shared or mapped backing. The adapter checks mapped payload lifetime after the reader is destroyed. Private writable snapshots support bounded resize and validation before fresh-path publication. Old readers retain their original snapshot. |
+| MappedDDM | PARTIALLY_IMPLEMENTED | Fixed-record field views retain shared or mapped backing. The adapter checks mapped payload lifetime after the reader is destroyed. See DDM-02 for window limits, retained snapshots, numeric decoding and platform-specific publication policies. |
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
 | Common core | PARTIALLY_IMPLEMENTED | Reader opens and nested validation charge metadata, indexes and buffers against a cumulative allocation budget. Parser, Blob streams and staged delta generation share checked stream transfers. Wider operation accounting and a common source/sink contract for other paths remain open. Arbitrary-width magnitude cursors do checked native narrowing. Typed numeric bridges support exact INT, UINT and DECIMAL comparison. Canonical byte ordering and SHA-256 hashing use explicit reader context. Scalar custom canonical nodes use namespace, stable ID and type revision. Inheritance, retired identities, stable compound identities and digital signatures remain open. |
 | Publication | PARTIALLY_IMPLEMENTED | POSIX durable publication syncs the parent directory and distinguishes a post-publication sync failure. A staged-write fault test verifies prior-file preservation and temporary-file cleanup. Platform-wide crash and disk fault coverage remains open. |
@@ -26,6 +26,78 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
+
+### DDM-02 mapped access and GCC recovery
+
+The implementation tested at [6df3a1a](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020)
+uses the [spec table](https://github.com/YoungLionOrganization/ddm-spec/blob/66379ee/docs/MAPPED-ACCESS.md),
+[case definitions, commands and controls](https://github.com/YoungLionOrganization/ddm-conformance/blob/ef63eaf/docs/DDM-02.md)
+and [inspection checker](https://github.com/YoungLionOrganization/ddm-runtime/blob/9feb201/docs/DDM-02.md).
+The tested CI runner at 1de3938 and the delivered corpus at ef63eaf have
+identical tools and fixtures. The legacy 397-case spec pin remains unchanged.
+
+* 10.3.3.3. GCC 14.2 reproduced [the optimized build failure](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51127048419/job/157887503195)
+  at cf383b0. The child is initialized by section lookup. An unknown
+  optional child leaves the optional disengaged and no path reads its
+  payload. GCC diagnosed the move through a temporary. In src/lazy.cpp
+  90d3359 builds the result directly after charging and updating the hit
+  and recency state. tests/lazy.cpp covers both hit paths and eviction.
+  Cache identity belongs to the immutable reader, including section and
+  codec. Clearing increments its generation before dropping entries.
+  Encrypted sections bypass admission and authenticated range reuse still
+  requires fixed authorization. No broader cache approval is inferred.
+* 10.4.4 and 10.4.6. src/window_source.hpp and src/document.cpp keep
+  one aligned window per open file, with independent leases for held
+  views. ReadLimits::mapping_window_bytes defaults to 1 MiB. Zero or
+  a sub-page limit forces buffering. Fallback uses the same file handle
+  on a failed mapping. Keep source bytes immutable until the last view
+  is released. tests/view.cpp and M-retain through M-large exercise
+  turnover. M-short truncates a separate buffered source only.
+* 10.4.5.1–3. src/mapped_edit.cpp reuses staged publication in
+  src/storage.cpp. MappedEdit::commit defaults to create_only. For
+  replace_if_unchanged use open_conditional, which retains the original
+  descriptor and exact bytes plus a private working copy. Cooperating
+  POSIX writers lock the stable local directory through compare and
+  replacement. Other writers must be serialized externally. Windows
+  rejects conditional and directory-durable publication. Explicit replace
+  requires opt-in. Resize, move, abort and visible commit invalidate
+  mutable spans. Earlier failures permit retry. tests/revisions.cpp and
+  tests/publication.cpp check conflict, same timestamp mutation, rollback,
+  staging cleanup, retry and visible but unconfirmed directory durability.
+* 10.4.5.4. include/ddm/numeric.hpp and src/numeric.cpp share checked
+  decoding between retained and owning values. tests/numeric.cpp and
+  M-types cover exact wide integers, failed narrowing, DECIMAL scale,
+  malformed lengths and binary32/64 bits.
+
+Local Linux builds passed 13 CTests each with mapping disabled and with
+OpenSSL, Zstd and DEFLATE enabled. The independent corpus passed 397/397
+per build, plus 19 lazy observations and 19 mapped cases in each requested
+mode. Temporary incorrect expectations for LA-list and M-old failed.
+The Python runtime model rejected altered and stale reports and observed
+zero invocation, loader and host calls. Runtime and spec have no Actions
+workflow. Their linked local checks and all four roadmap checks passed.
+
+[Linux](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020/job/158883871313),
+[Windows MSVC 19.52](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020/job/158883871488)
+and [macOS 15 x64 AppleClang 17](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020/job/158883871213)
+all reported the following for the 4,294,967,314-byte sparse file.
+macOS and Windows each passed 12 native tests. The Linux-only linker
+fault tests do not run on those hosts. Conditional publication passed
+on Linux and macOS. Windows verified the unsupported result. macOS
+arm64 acquisition failed on the earlier PR. The x64 result covers
+only the architecture tested.
+
+| Mode | Buffered calls / bytes | Cold / warm calls at final byte | Peak retained bytes |
+|---|---:|---:|---:|
+| 64 KiB mapping | 1 / 2 | 0 / 0 | 65,554 |
+| Forced buffering | 12 / 99 | 1 / 1 | 18 |
+
+Both [GCC](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020/job/158883871406)
+and [Clang](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020/job/158883871556)
+passed `make -j2 test && make test-inspect` with
+`-O2 -Wall -Wextra -Wconversion -Werror`. Sanitizers and both provider
+jobs passed along with the 397-case audit. The independent observations
+supplement the baseline and do not constitute profile or release approval.
 
 ### DDM-01 bounded lazy access
 
