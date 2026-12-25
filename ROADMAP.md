@@ -557,11 +557,11 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.5.6.1 Implement variable and content-defined chunk descriptors — [Architecture L2660–L2664](ARCHITECTURE.md#L2660-L2664)
     - [ ] 10.5.6.2 Implement sparse regions and deduplicated chunks — [Architecture L2666–L2670](ARCHITECTURE.md#L2666-L2670)
     - [ ] 10.5.6.3 Implement external blob resolver contract — [Architecture L2672–L2676](ARCHITECTURE.md#L2672-L2676)
-  - [ ] 10.5.7 Implement bounded parallel processing and incremental range indexing — [Architecture L2679–L2683](ARCHITECTURE.md#L2679-L2683)
+  - [x] 10.5.7 Implement bounded parallel processing and incremental range indexing — [DDM-03](docs/BLOB-SCALE.md) — [Architecture L2679–L2683](ARCHITECTURE.md#L2679-L2683)
   - [ ] 10.5.8 Measure multi-gigabyte streaming, random range latency and fault recovery — [Architecture L2685–L2689](ARCHITECTURE.md#L2685-L2689)
-    - [ ] 10.5.8.1 Exercise generated or sparse-file logical blobs above 4 GiB — [Architecture L2692–L2696](ARCHITECTURE.md#L2692-L2696)
-    - [ ] 10.5.8.2 Exercise large authenticated and compressed streams — [Architecture L2698–L2702](ARCHITECTURE.md#L2698-L2702)
-    - [ ] 10.5.8.3 Record peak working memory and throughput — [Architecture L2704–L2708](ARCHITECTURE.md#L2704-L2708)
+    - [x] 10.5.8.1 Exercise generated or sparse-file logical blobs above 4 GiB — [DDM-03](docs/BLOB-SCALE.md) — [Architecture L2692–L2696](ARCHITECTURE.md#L2692-L2696)
+    - [x] 10.5.8.2 Exercise large authenticated and compressed streams — [DDM-03](docs/BLOB-SCALE.md) — [Architecture L2698–L2702](ARCHITECTURE.md#L2698-L2702)
+    - [x] 10.5.8.3 Record peak working memory and throughput — [DDM-03](docs/BLOB-SCALE.md) — [Architecture L2704–L2708](ARCHITECTURE.md#L2704-L2708)
 
 
 ## 11. Advanced physical profiles

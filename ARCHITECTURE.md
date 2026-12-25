@@ -2678,7 +2678,7 @@ Caller opt-in, expected length and hash; no automatic URI/path access.
 
 #### 10.5.7. Implement bounded parallel processing and incremental range indexing
 
-Respect total memory, work and I/O budgets; avoid unbounded queues.
+Respect total memory, work and I/O budgets; avoid unbounded queues. See [bounded scheduling](docs/BLOB-SCALE.md).
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
@@ -2691,19 +2691,19 @@ Test nonseekable short reads, corrupt middle chunk, cancellation and provider-di
 
 ##### 10.5.8.1. Exercise generated or sparse-file logical blobs above 4 GiB
 
-Check offsets, lengths, range extraction and no whole-object allocation.
+Check offsets, lengths, range extraction and no whole-object allocation. See [Linux evidence](docs/BLOB-SCALE.md).
 
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 ##### 10.5.8.2. Exercise large authenticated and compressed streams
 
-Seekable/nonseekable, provider on/off, short read and wrong tag in middle chunk.
+Seekable/nonseekable, provider on/off, short read and wrong tag in middle chunk. See [Linux evidence](docs/BLOB-SCALE.md).
 
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 ##### 10.5.8.3. Record peak working memory and throughput
 
-Bounded memory proof by configured budgets and measured process memory separately.
+Bounded memory proof by configured budgets and measured process memory separately. See [Linux evidence](docs/BLOB-SCALE.md).
 
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 

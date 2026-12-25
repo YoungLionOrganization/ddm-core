@@ -27,6 +27,12 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-03 bounded BlobDDM ranges
+
+[Measured results, failure positions, platform and compatible revisions](BLOB-SCALE.md)
+cover the incremental directory, forward reads and opt-in parallel streams.
+WD-029 remains open.
+
 ### DDM-02 mapped access and GCC recovery
 
 The implementation tested at [6df3a1a](https://github.com/YoungLionOrganization/ddm-core/actions/runs/51419362020)
