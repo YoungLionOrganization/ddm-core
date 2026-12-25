@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LGPL-3.0-only
 // Built only against the historical 1.0 API by version_skew.py.
 #include "ddm/writer.hpp"
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LGPL-3.0-only
 // Linux linker wrappers affect only this test executable.
 #include "ddm/storage.hpp"
 #include "ddm/mapped_edit.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LGPL-3.0-only
 
 #include "ddm/schema.hpp"
 #include "ddm/semantic_delta.hpp"

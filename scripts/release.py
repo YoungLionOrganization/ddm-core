@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 
 """Validate the release manifest and stage a source release for the exact commit."""
 import argparse

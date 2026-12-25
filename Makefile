@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 DOCUMENT_SRCS = src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp

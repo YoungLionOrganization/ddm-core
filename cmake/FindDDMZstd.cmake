@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 
 find_path(DDM_ZSTD_INCLUDE zstd.h)
 find_library(DDM_ZSTD_LIBRARY NAMES zstd)

@@ -1,18 +1,19 @@
 # License and distribution
 
-DDM Core source code, build scripts, tests and documentation are licensed
-under the GNU General Public License, version 3. The full license text is
-in [LICENSE](LICENSE). Copyright remains with the respective contributors.
-Git history records contributor attribution. Preserve existing notices when
-redistributing the project.
+This revision of DDM Core, including the library, tools, tests, build scripts
+and documentation, is licensed under the GNU Lesser General Public License,
+version 3 only (`LGPL-3.0-only`), except where a separate notice applies.
 
-Distribute source releases with the license and applicable notices. When
-conveying modified copies, mark the modifications and their dates as
-required by section 5. When conveying a compiled program, provide its
-Corresponding Source through an applicable method under section 6. Include
-the source for the binary and the scripts used to control compilation and
-installation. GitHub binary downloads, if added, should link equivalent
-access to the corresponding source at the exact build revision.
+The [LGPL v3](LICENSE) incorporates the [GPL v3](COPYING) and adds permissions
+for the library. Include both texts and preserve applicable notices. Copyright
+remains with the respective contributors. Git history records attribution.
+Earlier revisions retain the terms under which they were distributed.
 
-The project is offered without warranty to the extent permitted by
-applicable law. See sections 15 and 16 of the license.
+For modified versions, document the changes and their dates. When distributing
+binaries, make the applicable corresponding source and build scripts available
+for the exact revision. For an application combined with the library, follow
+LGPL v3 section 4, including its notice and relinking requirements. A static
+build may require providing the application object files or other suitable
+materials for relinking. See the license texts for the complete terms.
+
+The project is provided without warranty to the extent permitted by law.

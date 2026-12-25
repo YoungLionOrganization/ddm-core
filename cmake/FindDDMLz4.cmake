@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 
 find_path(DDM_LZ4_INCLUDE lz4frame.h)
 find_library(DDM_LZ4_LIBRARY NAMES lz4)

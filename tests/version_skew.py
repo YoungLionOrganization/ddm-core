@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 """Exercise the last 1.0-only Core reader and writer against an installed CLI."""
 
 from pathlib import Path

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/YoungLionOrganization/ddm-core/actions/workflows/ci.yml/badge.svg)](https://github.com/YoungLionOrganization/ddm-core/actions/workflows/ci.yml)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)](docs/GETTING-STARTED.md)
-[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![LGPL-3.0-only](https://img.shields.io/badge/license-LGPL--3.0--only-blue)](LICENSE)
 [![Releases](https://img.shields.io/github/v/release/YoungLionOrganization/ddm-core?include_prereleases)](https://github.com/YoungLionOrganization/ddm-core/releases)
 
 C++20 reference library for the Dynamic Data Model, a binary format that separates logical types from storage widths. Open and write candidate DDM 1.0 and 1.1 files, read individual values on demand, and validate full documents. The project is preparing its first interoperable release.
@@ -49,3 +49,7 @@ The [implementation status](docs/IMPLEMENTATION-STATUS.md) tracks limits and evi
 - [Format and engineering notes](DESIGN.md) and [release process](docs/RELEASING.md)
 - [Contributor workflow](AGENTS.md) and [licensing and distribution](COPYING.md)
 - [Format specification](https://github.com/YoungLionOrganization/ddm-spec) and [independent test fixtures](https://github.com/YoungLionOrganization/ddm-conformance)
+
+## License
+
+This revision is licensed under the [GNU Lesser General Public License v3.0 only](LICENSE) (`LGPL-3.0-only`), except where separately noted. The LGPL incorporates the [GNU GPL v3](COPYING). Include both texts when redistributing this project.

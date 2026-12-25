@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 
 cmake_minimum_required(VERSION 3.20)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/release/release.json" ddm_release_manifest)
@@ -101,7 +101,7 @@ endif()
 set(ddm_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/DDMCore")
 install(TARGETS ddm-core EXPORT DDMCoreTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 install(DIRECTORY include/ddm DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-install(FILES LICENSE COPYING.md DESTINATION "${CMAKE_INSTALL_DATADIR}/ddm-core")
+install(FILES LICENSE COPYING COPYING.md DESTINATION "${CMAKE_INSTALL_DATADIR}/ddm-core")
 install(EXPORT DDMCoreTargets NAMESPACE DDM:: DESTINATION "${ddm_package_dir}")
 configure_package_config_file(cmake/DDMCoreConfig.cmake.in DDMCoreConfig.cmake
     INSTALL_DESTINATION "${ddm_package_dir}")

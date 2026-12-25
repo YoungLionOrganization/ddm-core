@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-License-Identifier: LGPL-3.0-only
 """Synchronize or check exact architecture references in ROADMAP.md and AGENTS.md."""
 import argparse
 import re
