@@ -80,7 +80,14 @@ bool exercise(const fs::path& source, const fs::path& target) {
 }
 }  // namespace
 
+#ifdef __linux__
+#include "blob_measure.hpp"
+#endif
+
 int main(int argc, char** argv) {
+#ifdef __linux__
+    if (argc == 4) return measure(argv[1], argv[2], std::stoul(argv[3]));
+#endif
     if (argc != 2 || !fs::create_directory(argv[1])) {
         std::cerr << "Pass a fresh working directory on a volume with 22 GiB free.\n";
         return EXIT_FAILURE;
