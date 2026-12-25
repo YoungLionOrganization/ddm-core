@@ -3489,6 +3489,7 @@ struct DocumentReader::State {
                     fail(*error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
                          chunk.stored_offset);
                 }
+                std::vector<Byte>{}.swap(block.ciphertext); // release before dropping its charge
                 *owner = std::move(decrypt_lease);
                 stored.bytes = std::get<std::vector<Byte>>(std::move(decoded));
             }
@@ -3519,7 +3520,8 @@ struct DocumentReader::State {
                     : *problem == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure;
                 fail(code, chunk.stored_offset);
             }
-            if (owner != &local) *owner = std::move(decomp_lease);
+            std::vector<Byte>{}.swap(stored.bytes);
+            *owner = std::move(decomp_lease);
             return FieldValue{ValueType::bytes, std::get<std::vector<Byte>>(std::move(decoded))};
         } catch (DocumentError& error) {
             if (chunk_index && !error.path.logical_index) {

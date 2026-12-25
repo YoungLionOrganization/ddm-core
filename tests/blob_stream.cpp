@@ -127,6 +127,20 @@ void raw_round_trip() {
     };
     check(!ddm::DocumentReader::read_streamed_blob_range(forward, wire.size(), 5, 4, tail, single)
           && tail.str() == "6789", "forward range across short final chunk");
+    // Derive the exact metadata charge for this build, then deny the
+    // last vector growth. A failed open must release earlier extents.
+    ddm::ReadLimits bounded;
+    bounded.context = ddm::OperationContext::create();
+    {
+        const auto indexed = ddm::DocumentReader::open_memory(bytes(target.data), bounded);
+        check(std::holds_alternative<ddm::DocumentReader>(indexed), "measure directory charge");
+    }
+    const auto peak = bounded.context->usage().peak_allocated_bytes;
+    bounded.context = ddm::OperationContext::create({.max_live_allocated_bytes = peak-1});
+    const auto denied = ddm::DocumentReader::open_memory(bytes(target.data), bounded);
+    expect_error(std::get<ddm::DocumentError>(denied), DocumentErrorCode::resource_limit, 41,
+                 "deny last index growth");
+    check(!bounded.context->usage().live_allocated_bytes, "release failed index");
     // Three chunks occupy [19,30), [30,41), [41,50).
     const auto plan = [&](std::uint64_t offset, std::uint64_t remove, std::uint64_t insert) {
         return std::get<ddm::BlobSplicePlan>(reader->plan_blob_splice(offset, remove, insert));
@@ -235,6 +249,22 @@ void authenticated_round_trips() {
         std::ostringstream excerpt;
         check(!reader.stream_blob_range(6, 7, excerpt) && excerpt.str() == plain.substr(6, 7),
               "authenticate every touched chunk before streaming ranges");
+        auto parallel_limits = limits;
+        parallel_limits.blob_workers = 4;
+        parallel_limits.context = ddm::OperationContext::create();
+        NonseekableInput pipe_source(target.data);
+        std::istream pipe(&pipe_source);
+        std::ostringstream streamed;
+        check(!ddm::DocumentReader::read_streamed_blob_range(
+                  pipe, target.data.size(), 9, 9, streamed, parallel_limits) &&
+              streamed.str() == plain.substr(9) &&
+              parallel_limits.context->usage().live_allocated_bytes == 0,
+              "skip first authenticated extent, then verify and decode forward");
+        std::ostringstream ordered;
+        check(!std::get<ddm::DocumentReader>(
+                   ddm::DocumentReader::open_memory(bytes(target.data), parallel_limits))
+                   .stream_blob_range(0, plain.size(), ordered) && ordered.str() == plain,
+              "decode authenticated frames in parallel");
 
         // The current framing stores the 16-byte blob identity just after
         // the count. Modifying it leaves CRC intact and must fail GCM.
