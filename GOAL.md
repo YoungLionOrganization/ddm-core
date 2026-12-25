@@ -1,24 +1,3 @@
-# DDM-03 · Bounded BlobDDM range reads and streaming
+# Current goal
 
-**Status** — Active. **Coordinator** — ddm-core.
-
-Deliver a tested way to read small ranges from very large blobs with predictable memory use and cancellation. Work in one Codex thread across this repository, [DDM-03-S](https://github.com/YoungLionOrganization/ddm-spec/blob/main/GOAL.md) and [DDM-03-C](https://github.com/YoungLionOrganization/ddm-conformance/blob/main/GOAL.md). Read [AGENTS.md](AGENTS.md), [RULES.md](RULES.md) and each current goal. Keep ddm-runtime and ddm-db unchanged. Preserve LGPL-3.0-only notices and both license texts.
-
-## Scope and baseline
-
-Use [ROADMAP.md](ROADMAP.md) 10.5.7 and 10.5.8.1–3. Keep existing format versions, chunk layouts, public callers and single-threaded behavior compatible. Reuse the current reader, OperationContext, streaming API and tests/blob_stress.cpp. Review DDM-02 window limits and snapshot lifetime. Record the starting revision, actual cost of repeated small reads and known failure semantics before optimizing. Coordinate the independent cases before treating core output as expected data.
-
-## Required outcomes
-
-1. **Index ranges incrementally.** Implement or verify a bounded seek index over existing chunk metadata. Charge it to shared limits. Avoid repeated scans from the start for nearby and repeated reads. Exercise variable final chunks, empty and out-of-range requests, checked offset arithmetic, cross-chunk slices and retained readers across a source replacement. Rebuild or discard stale state on snapshot change. Show measured read counts for first and repeated lookups.
-2. **Bound concurrency.** Provide opt-in parallel processing for independent chunks where the source and provider permit it. Keep an ordered, deterministic output stream and a sequential fallback for nonseekable sources or tight budgets. Bound outstanding work, buffered bytes and the reorder queue across all workers. Propagate cancellation, sink failures and reader errors. Join workers and release all resources on every exit. Include a test that forces completion out of order and compares exact bytes with the sequential result.
-3. **Exercise failures.** Check short reads and writes, truncated input, a damaged middle chunk, provider absence, cancellation before and during work, and budget exhaustion. Report the documented error and offset, preserve existing destinations, and never publish partial output as a successful file. Distinguish a caller-owned stream's partial output from atomic file publication. Test real supported raw, compressed and authenticated paths using the existing provider APIs. Preserve existing verification before returning protected bytes.
-4. **Measure real scale.** Run a repeatable Linux test over a generated or sparse logical blob larger than 4 GiB with nonuniform sentinel bytes near 2^32, chunk boundaries and EOF. Bound actual disk use and remove temporary files. Do not require the existing 22 GiB scratch test as the only route. Exercise large compressed and authenticated streams separately with enabled providers. Record actual logical and stored sizes, seed, worker count, budgets, throughput, peak memory, random-read p50/p95 and read counts for matched sequential and parallel runs. Separate measured process memory from internal accounting. Explain any regression and keep unhelpful optimizations off by default.
-5. **Integrate independent checks.** Run the DDM-03-C adapter against installed Core. Verify providers on and off, real positive and negative cases and deliberate expectation mismatch. Pin the matching corpus revision using the existing audit process. Include small deterministic cases in CI on Linux and portable cases on Windows and macOS. Keep large stress measurements reproducible separately. Preserve GCC, Clang, sanitizers, 397 baseline cases, 19 lazy observations and 19 mapped cases per relevant mode.
-
-## Boundaries and completion
-
-- WD-029 remains open. Exclude new wire IDs, authenticated mutation, key rotation, new chunk formats, external resolvers, RowPageDDM, ColumnarDDM, releases and tags. Never infer approval of an entire profile from this task.
-- Keep delivery evidence outside GOAL.md. Include exact compatible revisions, fixture IDs, commands, platform and provider results, benchmark data, limits and CI links. Run roadmap checks in all three repositories. Mark only individually proven leaves.
-- Verify all three main deliveries together. Wait for all relevant CI runs on the exact delivered revisions, including optional jobs. A failed, cancelled, queued or missing expected run is not success. Use recorded local checks for repositories without a workflow. Continue independent work if blocked. Preserve the goal if required evidence is missing.
-- Apply RULES.md to reset DDM-03-S and DDM-03-C first and DDM-03 last. Confirm the exact idle text on remote main and successful applicable reset CI before marking the native Codex goal complete. Recover the original criteria from history if interrupted during closure. Never overwrite a newer assignment. Stop after DDM-03.
+No current priority goal.
