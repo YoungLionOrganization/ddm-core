@@ -65,7 +65,7 @@ int measure(std::string mode, const fs::path& path, unsigned long workers) {
     limits.blob_key = [](auto) { return Aes256Key{}; };
     std::atomic_uint64_t calls{};
     limits.trace_read = [&](auto, auto) { ++calls; };
-    if (workers != 1) return 2;
+    limits.blob_workers = static_cast<std::size_t>(workers);
     using Clock = std::chrono::steady_clock;
     auto elapsed = [](auto t) { return std::chrono::duration<double>(Clock::now()-t).count(); };
     auto start = Clock::now();

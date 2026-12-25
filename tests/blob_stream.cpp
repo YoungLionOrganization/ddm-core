@@ -6,6 +6,8 @@
 #include "ddm/writer.hpp"
 
 #include <algorithm>
+#include <future>
+#include <thread>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -77,6 +79,43 @@ void raw_round_trip() {
     const auto decoded = ddm::DocumentReader::open_memory(bytes(target.data));
     const auto* reader = std::get_if<ddm::DocumentReader>(&decoded);
     check(reader && reader->blob_size() == 10 && !reader->validate_all(), "read streamed BlobDDM");
+    // DDM-03: force the second verification to finish ahead of the first.
+    ddm::ReadLimits limits;
+    limits.blob_workers = 4;
+    auto context = limits.context = ddm::OperationContext::create();
+    std::promise<void> second;
+    auto ready = second.get_future();
+    limits.trace_read = [&](auto at, auto) {
+        if (at == 26) check(ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                            "second verification precedes first payload read");
+    };
+    limits.blob_verified = [&](auto i) { if (i == 1) second.set_value(); };
+    const auto run = [&](const ddm::ReadLimits& options, std::ostream& sink) {
+        return std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(bytes(target.data), options))
+            .stream_blob_range(1, 9, sink);
+    };
+    std::ostringstream serial, parallel;
+    check(!reader->stream_blob_range(1, 9, serial) && !run(limits, parallel) &&
+          parallel.str() == serial.str() && parallel.str() == "234567890" &&
+          context->usage().live_allocated_bytes == 0, "drain partial slices in order and join");
+    limits.trace_read = {};
+    limits.blob_parallel_bytes = 4;
+    const auto caller = std::this_thread::get_id();
+    limits.blob_verified = [&](auto) { check(caller == std::this_thread::get_id(), "serial fallback"); };
+    std::ostringstream fallback;
+    check(!run(limits, fallback) && fallback.str() == serial.str(), "one buffer budget");
+    limits.blob_parallel_bytes = 10;
+    limits.blob_verified = {};
+    limits.context = ddm::OperationContext::create({.max_output_bytes = 3});
+    std::ostringstream prefix;
+    expect_error(run(limits, prefix), DocumentErrorCode::resource_limit, 4, "output budget");
+    check(prefix.str() == "234" && limits.context->usage().live_allocated_bytes == 0,
+          "only first slice accepted");
+    limits.context = context;
+    limits.blob_verified = [&](auto i) { if (!i) context->cancel(); };
+    std::ostringstream stopped;
+    expect_error(run(limits, stopped), DocumentErrorCode::cancelled, 1, "cancel before delivery");
+    check(stopped.str().empty() && context->usage().live_allocated_bytes == 0, "release cancelled batch");
     // Three chunks occupy [19,30), [30,41), [41,50).
     const auto plan = [&](std::uint64_t offset, std::uint64_t remove, std::uint64_t insert) {
         return std::get<ddm::BlobSplicePlan>(reader->plan_blob_splice(offset, remove, insert));

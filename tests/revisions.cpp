@@ -92,6 +92,17 @@ void exercise_blob_splice(const std::filesystem::path& directory) {
     expect(9, 0, "", {"abcd", "efgh", "ij"});
     expect(0, 10, "", {});
     const auto uneven = encode({"a", "bcde", "fg"});
+#ifndef _WIN32
+    {
+        const auto retained = std::get<DocumentReader>(DocumentReader::open_file(source));
+        write_bytes(target, uneven);
+        std::filesystem::rename(target, source);
+        const auto fresh = std::get<DocumentReader>(DocumentReader::open_file(source));
+        check(std::ranges::equal(std::get<std::vector<B>>(retained.blob_range(7, 3)), data("hij")) &&
+              std::ranges::equal(std::get<std::vector<B>>(fresh.blob_range(4, 3)), data("efg")),
+              "replacement rebuilds blob extents without invalidating the retained file");
+    }
+#endif
     write_bytes(source, uneven);
     const auto edit_chunks = [&](std::uint64_t first, std::uint64_t count, std::string_view insert,
                                  std::initializer_list<std::string_view> expected) {

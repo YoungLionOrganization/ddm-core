@@ -108,6 +108,14 @@ struct ReadLimits {
     // Upper bound per mapping, rounded down to the OS granularity.
     // Zero forces buffered access. Retained slices pin evicted windows.
     std::size_t mapping_window_bytes = 1024 * 1024;
+    // DDM-03 (2026-12-25). Opting into concurrent stream decoding requires
+    // a thread-safe, stable key resolver. At most eight tasks per batch.
+    // The byte cap covers speculative chunk buffers. Larger individual
+    // chunks use the serial path under the ordinary operation limits.
+    std::size_t blob_workers = 1;
+    std::uint64_t blob_parallel_bytes = 16 * 1024 * 1024;
+    // Optional nonthrowing thread-safe observer after chunk verification.
+    std::function<void(std::uint64_t)> blob_verified{};
 };
 
 enum class RootKind { fields, list, sections, mixed };

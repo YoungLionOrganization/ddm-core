@@ -13,6 +13,7 @@
 #include "error_boundary.hpp"
 
 #include <algorithm>
+#include <future>
 #include <array>
 #include <bit>
 #include <fstream>
@@ -920,7 +921,8 @@ struct DocumentReader::State {
     }
 
     FieldValue read_value(std::uint64_t type, std::uint64_t offset, std::uint64_t length,
-                          ValidationBudget* budget = nullptr) const {
+                          ValidationBudget* budget = nullptr,
+                          OperationContext::AllocationLease* owner = nullptr) const {
         checkpoint(offset);
         check_value_size(type, offset, length);
         OperationContext::AllocationLease transient_lease;
@@ -947,6 +949,7 @@ struct DocumentReader::State {
             value.bytes.erase(value.bytes.begin(), value.bytes.begin() +
                               static_cast<std::ptrdiff_t>(type_width));
         }
+        if (owner) *owner = std::move(transient_lease);
         return value;
     }
 
@@ -3348,10 +3351,25 @@ struct DocumentReader::State {
         for (std::uint64_t i = 0; i < field_count; ++i) {
             const auto start = body;
             checkpoint(start);
-            const auto codec = read_uint(body, 1);
-            const auto stored = read_uint(body, length_width);
-            const auto logical = read_uint(body, length_width);
-            const auto checksum = read_uint(body, 4);
+            // One bounded read per descriptor. Preserve the first incomplete
+            // field's physical offset even when multiple fields are missing.
+            const auto width = 5 + 2 * length_width;
+            if (body > size || size - body < width) {
+                auto field = body;
+                for (auto n : {std::size_t{1}, length_width, length_width, std::size_t{4}}) {
+                    check_range(field, n);
+                    field += n;
+                }
+            }
+            std::array<Byte, 21> storage{};
+            auto descriptor = std::span{storage}.first(width);
+            read(body, descriptor);
+            BinaryReader cursor(descriptor, body);
+            const auto codec = read_cursor_uint(cursor, 1);
+            const auto stored = read_cursor_uint(cursor, length_width);
+            const auto logical = read_cursor_uint(cursor, length_width);
+            const auto checksum = read_cursor_uint(cursor, 4);
+            body += width;
             if (codec >= detail::blob_codecs.size()) {
                 fail(Code::unsupported_feature, start);
             }
@@ -3377,7 +3395,8 @@ struct DocumentReader::State {
     }
 
     FieldValue read_blob_chunk(const BlobChunk& chunk, ValidationBudget* budget = nullptr,
-                               std::optional<std::uint64_t> chunk_index = std::nullopt) const {
+                               std::optional<std::uint64_t> chunk_index = std::nullopt,
+                               OperationContext::AllocationLease* owner = nullptr) const {
         try {
             checkpoint(chunk.stored_offset);
             if (chunk.logical_length > limits.max_value_bytes) {
@@ -3392,8 +3411,10 @@ struct DocumentReader::State {
                     fail(Code::resource_limit, chunk.stored_offset);
                 }
             }
+            OperationContext::AllocationLease local;
+            if (!owner) owner = &local;
             auto stored = read_value(static_cast<unsigned>(ValueType::bytes),
-                                     chunk.stored_offset, chunk.stored_length, budget);
+                                     chunk.stored_offset, chunk.stored_length, budget, owner);
             if (crc32c(stored.bytes) != chunk.checksum) {
                 fail(Code::integrity_failure, chunk.stored_offset);
             }
@@ -3429,6 +3450,7 @@ struct DocumentReader::State {
                     fail(*error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
                          chunk.stored_offset);
                 }
+                *owner = std::move(decrypt_lease);
                 stored.bytes = std::get<std::vector<Byte>>(std::move(decoded));
             }
             if (chunk.codec == CompressionCodec::none) {
@@ -3458,6 +3480,7 @@ struct DocumentReader::State {
                     : *problem == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure;
                 fail(code, chunk.stored_offset);
             }
+            if (owner != &local) *owner = std::move(decomp_lease);
             return FieldValue{ValueType::bytes, std::get<std::vector<Byte>>(std::move(decoded))};
         } catch (DocumentError& error) {
             if (chunk_index && !error.path.logical_index) {
@@ -3473,23 +3496,91 @@ struct DocumentReader::State {
         }
     }
 
-    template<class Consume>
-    void visit_blob_range(std::uint64_t offset, std::uint64_t length, Consume consume) const {
-        if (length == 0) {
-            return;
+    static constexpr std::size_t worker_limit = 8;
+
+    std::size_t blob_batch(std::size_t first, std::uint64_t end) const {
+        if (forward || parent || limits.blob_workers < 2) return 1;
+#ifndef DDM_DISABLE_MMAP
+        if (windows) return 1; // mapping leases compete for live storage
+#endif
+        auto bytes = limits.blob_parallel_bytes;
+        auto tasks = std::min({worker_limit, limits.blob_workers, chunks.size() - first});
+        if (limits.context) {
+            const auto left = limits.context->remaining();
+            if (limits.context->limits().max_decompression_ratio || left.nodes < tasks || left.work < tasks) return 1;
+            bytes = std::min({bytes, left.live_allocated_bytes, left.allocated_bytes,
+                              left.materialized_bytes, left.decompressed_bytes});
         }
-        auto chunk = std::prev(std::ranges::upper_bound(chunks, offset, {}, &BlobChunk::first));
-        while (length != 0) {
+        std::size_t n = 0;
+        for (; n < tasks; ++n) {
+            const auto& c = chunks[first+n];
+            if (c.first >= end || c.stored_length > bytes) break;
+            bytes -= c.stored_length;
+            if (mode == 13) {
+                if (c.stored_length > bytes) break;
+                bytes -= c.stored_length;
+            }
+            if (c.codec != CompressionCodec::none) {
+                if (c.logical_length > bytes) break;
+                bytes -= c.logical_length;
+            }
+        }
+        return std::max<std::size_t>(1, n);
+    }
+
+    template<class Consume>
+    void visit_blob_range(std::uint64_t offset, std::uint64_t length, Consume consume,
+                          bool stream = false) const {
+        if (!length) return;
+        const auto end = offset + length; // already checked by check_blob_range
+        const auto next = std::ranges::upper_bound(chunks, offset, {}, &BlobChunk::first);
+        auto index = static_cast<std::size_t>(std::prev(next) - chunks.begin());
+        struct Result {
+            OperationContext::AllocationLease lease;
+            FieldValue value{};
+        };
+        auto decode = [this](std::size_t i) {
+            Result result;
+            if (limits.context) detail::require_status(limits.context->charge_work(1), chunks[i].stored_offset);
+            result.value = read_blob_chunk(chunks[i], nullptr, i, &result.lease);
+            if (limits.blob_verified) limits.blob_verified(i);
+            return result;
+        };
+        auto emit = [&](const Result& result) {
             checkpoint(offset);
-            const auto chunk_index = static_cast<std::uint64_t>(chunk - chunks.begin());
-            const auto bytes = read_blob_chunk(*chunk, nullptr, chunk_index);
-            const auto within = static_cast<std::size_t>(offset - chunk->first);
-            const auto count = static_cast<std::size_t>(
-                std::min<std::uint64_t>(length, bytes.bytes.size() - within));
-            consume(std::span{bytes.bytes}.subspan(within, count), offset);
-            offset += count;
-            length -= count;
-            ++chunk;
+            const auto within = static_cast<std::size_t>(offset - chunks[index].first);
+            auto bytes = std::span{result.value.bytes}.subspan(within);
+            if (bytes.size() > end-offset) bytes = bytes.first(static_cast<std::size_t>(end-offset));
+            if (stream && limits.context) {
+                detail::require_status(limits.context->charge_output(bytes.size()), offset);
+            }
+            consume(bytes, offset);
+            offset += bytes.size();
+            ++index;
+        };
+        while (offset < end) {
+            checkpoint(offset);
+            const auto count = stream ? blob_batch(index, end) : 1;
+            if (count == 1) {
+                emit(decode(index));
+                continue;
+            }
+            // Futures from launch::async join on destruction, including when
+            // a preceding result or the sink failed. Only this thread emits.
+            std::array<std::future<Result>, worker_limit> pending;
+            std::size_t launched = 0;
+            try {
+                for (; launched < count; ++launched) {
+                    pending[launched] = std::async(std::launch::async, decode, index+launched);
+                }
+            } catch (const std::system_error&) {
+                // Drain outstanding work before retrying unscheduled chunks.
+                if (!launched) emit(decode(index));
+            }
+            for (std::size_t i = 0; i < launched; ++i) {
+                checkpoint(offset);
+                emit(pending[i].get());
+            }
         }
     }
 
@@ -5242,7 +5333,7 @@ std::optional<DocumentError> DocumentReader::stream_blob_range(
             if (const auto err = detail::write_exact(output, logical_offset, bytes)) {
                 throw *err;
             }
-        });
+        }, true);
         return std::nullopt;
     }, offset);
     if (error) {
