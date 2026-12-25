@@ -116,6 +116,17 @@ void raw_round_trip() {
     std::ostringstream stopped;
     expect_error(run(limits, stopped), DocumentErrorCode::cancelled, 1, "cancel before delivery");
     check(stopped.str().empty() && context->usage().live_allocated_bytes == 0, "release cancelled batch");
+    auto wire = target.data;
+    NonseekableInput pipe_source(wire);
+    std::istream forward(&pipe_source);
+    std::ostringstream tail;
+    ddm::ReadLimits single;
+    single.blob_workers = 4;
+    single.blob_verified = [&](auto i) {
+        check(i != 0 && std::this_thread::get_id() == caller, "forward skips prefix and runs serially");
+    };
+    check(!ddm::DocumentReader::read_streamed_blob_range(forward, wire.size(), 5, 4, tail, single)
+          && tail.str() == "6789", "forward range across short final chunk");
     // Three chunks occupy [19,30), [30,41), [41,50).
     const auto plan = [&](std::uint64_t offset, std::uint64_t remove, std::uint64_t insert) {
         return std::get<ddm::BlobSplicePlan>(reader->plan_blob_splice(offset, remove, insert));

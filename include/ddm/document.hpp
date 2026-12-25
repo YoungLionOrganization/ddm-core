@@ -371,6 +371,12 @@ public:
     [[nodiscard]] std::optional<BlobIdentity> blob_identity() const noexcept;
     [[nodiscard]] DocumentResult<std::vector<std::byte>>
     blob_range(std::uint64_t offset, std::size_t length) const;
+    // Read one known-size encoded BlobDDM from a forward-only stream.
+    // Always sequential. Consume all framing, verify selected chunks and
+    // discard the sink on any failure, including a late range/EOF error.
+    [[nodiscard]] static std::optional<DocumentError> read_streamed_blob_range(
+        std::istream& input, std::uint64_t file_bytes, std::uint64_t offset,
+        std::uint64_t length, std::ostream& output, ReadLimits limits = {});
     // Write a logical range to a caller-owned binary stream, one verified
     // chunk at a time. On failure the stream may contain a verified prefix.
     [[nodiscard]] std::optional<DocumentError> stream_blob_range(

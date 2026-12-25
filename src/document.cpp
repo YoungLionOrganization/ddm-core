@@ -402,8 +402,13 @@ struct DocumentReader::State {
 #endif
     mutable std::ifstream file;
     mutable std::mutex file_mutex;
-    // Borrowed only inside read_streamed_bytes_field. Never escapes as a reader.
+    // Borrowed only inside read_streamed_* calls. Never escapes as a reader.
     detail::StreamReadCursor* forward = nullptr;
+    struct ForwardRange {
+        std::uint64_t start, end;
+        std::ostream& output;
+    };
+    const ForwardRange* requested = nullptr;
     std::uint64_t size = 0;
     std::uint64_t header_size = 0;
     std::size_t id_width = 0;
@@ -3339,6 +3344,31 @@ struct DocumentReader::State {
         }
     }
 
+    void forward_chunk(const BlobChunk& c, std::uint64_t index) const {
+        const auto first = std::max(c.first, requested->start);
+        const auto last = std::min(c.first + c.logical_length, requested->end);
+        if (first >= last) {
+            std::array<Byte, 8192> scratch{};
+            const auto end = c.stored_offset + c.stored_length;
+            while (forward->position() < end) {
+                const auto at = forward->position();
+                checkpoint(at);
+                const auto n = std::min<std::uint64_t>(scratch.size(), end - at);
+                read(at, std::span{scratch}.first(static_cast<std::size_t>(n)));
+            }
+            return;
+        }
+        if (limits.context) detail::require_status(limits.context->charge_work(1), c.stored_offset);
+        OperationContext::AllocationLease lease;
+        const auto value = read_blob_chunk(c, nullptr, index, &lease);
+        if (limits.blob_verified) limits.blob_verified(index);
+        checkpoint(first);
+        if (limits.context) detail::require_status(limits.context->charge_output(last-first), first);
+        const auto slice = std::span{value.bytes}.subspan(static_cast<std::size_t>(first-c.first),
+                                                         static_cast<std::size_t>(last-first));
+        if (auto error = detail::write_exact(requested->output, first, slice)) throw *error;
+    }
+
     void read_blob_chunks(ValidationBudget& budget) {
         if (mode == 13) {
             if (field_count == 0) {
@@ -3382,10 +3412,15 @@ struct DocumentReader::State {
                 body += detail::blob_auth_overhead;
             }
             check_range(body, stored);
-            budget.grow(chunks, start);
-            chunks.push_back(BlobChunk{
+            const BlobChunk chunk{
                 logical_size, body, stored, logical, checksum, detail::blob_codecs[static_cast<std::size_t>(codec)],
-            });
+            };
+            if (requested) {
+                forward_chunk(chunk, i);
+            } else {
+                budget.grow(chunks, start);
+                chunks.push_back(chunk);
+            }
             body += stored;
             logical_size += logical;
         }
@@ -3413,6 +3448,13 @@ struct DocumentReader::State {
             }
             OperationContext::AllocationLease local;
             if (!owner) owner = &local;
+            AesGcmBlock block;
+            const auto read_auth = [&] {
+                const auto descriptor = chunk.stored_offset - detail::blob_auth_overhead;
+                read(descriptor, block.nonce);
+                read(descriptor + block.nonce.size(), block.tag);
+            };
+            if (forward && mode == 13) read_auth();
             auto stored = read_value(static_cast<unsigned>(ValueType::bytes),
                                      chunk.stored_offset, chunk.stored_length, budget, owner);
             if (crc32c(stored.bytes) != chunk.checksum) {
@@ -3438,10 +3480,7 @@ struct DocumentReader::State {
                     detail::require_status(status, chunk.stored_offset);
                     decrypt_lease = std::move(acquired);
                 }
-                AesGcmBlock block;
-                const auto descriptor = chunk.stored_offset - detail::blob_auth_overhead;
-                read(descriptor, block.nonce);
-                read(descriptor + block.nonce.size(), block.tag);
+                if (!forward) read_auth();
                 block.ciphertext = std::move(stored.bytes);
                 const auto aad = detail::blob_aad(blob_id, *detail::blob_codec_id(chunk.codec), blob_key_id,
                                                   field_count, chunk.first, chunk.stored_length, chunk.logical_length);
@@ -3987,7 +4026,9 @@ DocumentResult<DocumentReader> DocumentReader::open(std::shared_ptr<State> state
         state->ref_width = boot.widths.reference;
         state->offset_width = boot.widths.offset;
         state->root = boot.root;
-        if (state->forward && (boot.root != RootKind::fields || boot.profile != Profile::standard)) {
+        if (state->forward && (state->requested
+                ? boot.root != RootKind::list || boot.profile != Profile::blob
+                : boot.root != RootKind::fields || boot.profile != Profile::standard)) {
             fail(Code::invalid_structure, 13);
         }
         state->header_parsed = true;
@@ -5319,6 +5360,25 @@ std::optional<DocumentError> DocumentReader::visit_blob_chunks(const ChunkVisito
         state->annotate_error(*error);
     }
     return error;
+}
+
+std::optional<DocumentError> DocumentReader::read_streamed_blob_range(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t offset,
+    std::uint64_t length, std::ostream& output, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(limits.context);
+        if (length > UINT64_MAX - offset) fail(Code::invalid_structure, offset);
+        detail::StreamReadCursor cursor(input);
+        const State::ForwardRange request{offset, offset + length, output};
+        auto state = std::make_shared<State>(std::move(limits));
+        state->forward = &cursor;
+        state->requested = &request;
+        state->size = file_bytes;
+        auto opened = open(state);
+        if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
+        state->check_blob_range(offset, length);
+        return std::nullopt;
+    });
 }
 
 std::optional<DocumentError> DocumentReader::stream_blob_range(
