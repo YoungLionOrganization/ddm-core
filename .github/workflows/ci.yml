@@ -83,11 +83,12 @@ jobs:
         run: |
           test "$(git -C independent-conformance rev-parse HEAD)" = "$CORPUS_COMMIT"
           cmake --install build --config Release --prefix "$PWD/installed"
-          cmake -S independent-conformance/tools/adapter -B mapped-build -DCMAKE_PREFIX_PATH="$PWD/installed" -DDDM_MAPPED_CASES=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build mapped-build --config Release --target ddm-mapped-adapter
+          cmake -S independent-conformance/tools/adapter -B mapped-build -DCMAKE_PREFIX_PATH="$PWD/installed" -DDDM_MAPPED_CASES=ON -DDDM_BLOB_CASES=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build mapped-build --config Release --target ddm-mapped-adapter ddm-blob-adapter
           adapter=mapped-build/ddm-mapped-adapter
           if [ "$RUNNER_OS" = Windows ]; then adapter=mapped-build/Release/ddm-mapped-adapter.exe; fi
           python3 -B independent-conformance/tools/mapped_cases.py "$adapter" "$GITHUB_SHA" "$CORPUS_COMMIT" mapped.json
+          python3 -B independent-conformance/tools/blob_cases.py "${adapter/ddm-mapped/ddm-blob}" "$GITHUB_SHA" "$CORPUS_COMMIT" blob.json
   providers:
     runs-on: ubuntu-24.04
     steps:
@@ -136,11 +137,12 @@ jobs:
         run: |
           test "$(git -C independent-conformance rev-parse HEAD)" = "$CORPUS_COMMIT"
           cmake --install build --config Release --prefix "$PWD/installed"
-          cmake -S independent-conformance/tools/adapter -B mapped-build -DCMAKE_PREFIX_PATH="$PWD/installed" -DDDM_MAPPED_CASES=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build mapped-build --config Release --target ddm-mapped-adapter
+          cmake -S independent-conformance/tools/adapter -B mapped-build -DCMAKE_PREFIX_PATH="$PWD/installed" -DDDM_MAPPED_CASES=ON -DDDM_BLOB_CASES=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build mapped-build --config Release --target ddm-mapped-adapter ddm-blob-adapter
           adapter=mapped-build/ddm-mapped-adapter
           if [ "$RUNNER_OS" = Windows ]; then adapter=mapped-build/Release/ddm-mapped-adapter.exe; fi
           python3 -B independent-conformance/tools/mapped_cases.py "$adapter" "$GITHUB_SHA" "$CORPUS_COMMIT" mapped.json
+          python3 -B independent-conformance/tools/blob_cases.py "${adapter/ddm-mapped/ddm-blob}" "$GITHUB_SHA" "$CORPUS_COMMIT" blob.json
   conformance:
     runs-on: ubuntu-24.04
     strategy:
@@ -191,11 +193,12 @@ jobs:
             ctest --test-dir build-core --output-on-failure
           fi
           cmake --install build-core --prefix "$RUNNER_TEMP/conformance-install"
-          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release -DDDM_LAZY_CASES=ON -DDDM_MAPPED_CASES=ON \
+          cmake -S independent-conformance/tools/adapter -B build-adapter -DCMAKE_BUILD_TYPE=Release -DDDM_LAZY_CASES=ON -DDDM_MAPPED_CASES=ON -DDDM_BLOB_CASES=ON \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/conformance-install"
           cmake --build build-adapter --parallel 2
           /usr/bin/python3 -B independent-conformance/tools/lazy_cases.py build-adapter/ddm-lazy-adapter
           /usr/bin/python3 -B independent-conformance/tools/mapped_cases.py build-adapter/ddm-mapped-adapter "$GITHUB_SHA" "$CORPUS_COMMIT" mapped.json
+          /usr/bin/python3 -B independent-conformance/tools/blob_cases.py build-adapter/ddm-blob-adapter "$GITHUB_SHA" "$CORPUS_COMMIT" blob.json "${flags[@]}"
           /usr/bin/python3 independent-conformance/tools/run_vectors.py --verify-providers "${flags[@]}" \
             --cli "$RUNNER_TEMP/conformance-install/bin/ddm-inspect" \
             --adapter build-adapter/ddm-conformance-adapter \
