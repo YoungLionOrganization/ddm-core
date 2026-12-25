@@ -41,7 +41,43 @@ struct Verify : std::streambuf {
     }
 };
 
+// Reuse the measured files, with a disposable copy for each fault.
+// The fixed auth writer input uses LEN3, a 47-byte prefix and 39 bytes
+// per descriptor including nonce and tag.
+int provider_check(const std::string& mode, const fs::path& path, std::size_t workers) {
+    ReadLimits limits;
+    limits.context = OperationContext::create({.max_live_allocated_bytes = 32*block});
+    limits.blob_workers = workers;
+    limits.blob_key = [](auto) { return Aes256Key{}; };
+    const auto stored = fs::file_size(path);
+    for (bool pipe : {false, true}) {
+        if (!pipe && mode == "short") continue;
+        Verify sink;
+        std::ostream output(&sink);
+        std::ifstream input(path, std::ios::binary);
+        auto error = pipe ? DocumentReader::read_streamed_blob_range(
+                input, stored + (mode == "short" ? 1 : 0), 0, 128*block, output, limits)
+            : std::get<DocumentReader>(DocumentReader::open_file(path, limits))
+                  .stream_blob_range(0, 128*block, output);
+        using C = DocumentErrorCode;
+        if (mode == "broken") {
+            if (!error || error->code != C::integrity_failure ||
+                error->offset != 86 + 64*(block+39) || sink.seen != 64*block) return 1;
+        } else if (mode == "short") {
+            if (!error || error->code != C::truncated_input ||
+                error->offset != stored || sink.seen != 127*block) return 1;
+        } else if (mode == "absent") {
+            if (!error || error->code != C::provider_unavailable || sink.seen) return 1;
+        } else if (error || sink.seen != 128*block) return 1;
+        if (limits.context->usage().live_allocated_bytes) return 1;
+    }
+    std::cout << mode << " passed " << path.filename() << '\n';
+    return 0;
+}
+
 int measure(std::string mode, const fs::path& path, unsigned long workers) {
+    if (mode == "check" || mode == "broken" || mode == "short" || mode == "absent")
+        return provider_check(mode, path, workers);
     if (mode != "raw" && mode != "auth" && mode != "zstd") return 2;
     if (!workers) {
         if (mode == "raw" || fs::exists(path)) return 2;
