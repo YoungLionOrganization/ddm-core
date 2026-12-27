@@ -10,7 +10,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -26,7 +28,7 @@ void require(bool ok, const char* message) {
     }
 }
 
-enum class Phase { none, partial, staged, visible };
+enum class Phase { none, created, partial, written, flushed, staged, visible, synced };
 Phase pause_at = Phase::none;
 int stage_fd = -1;
 
@@ -150,10 +152,14 @@ void conditional(const fs::path& path, const Bytes& a, const Bytes& b) {
 
 void interrupt(const fs::path& path, const Bytes& a, const Bytes& b, Phase phase) {
     require(!publish_durable_document(path, a), "crash baseline");
+    const auto parent = getpid();
     const auto child = fork();
     require(child >= 0, "fork interrupted writer");
     if (!child) {
         alarm(10);
+        // A stopped process cannot run its alarm handler. Do not orphan
+        // it if the test coordinator is itself terminated.
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(96);
         pause_at = phase;
         static_cast<void>(publish_durable_document(path, b));
         _exit(98);
@@ -161,7 +167,8 @@ void interrupt(const fs::path& path, const Bytes& a, const Bytes& b, Phase phase
     int status{};
     require(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status) &&
             WSTOPSIG(status) == SIGSTOP, "did not reach requested phase");
-    const auto& expected = phase == Phase::visible ? b : a;
+    const bool published = phase == Phase::visible || phase == Phase::synced;
+    const auto& expected = published ? b : a;
     const bool matching = observe(path, a, b) == expected;
     require(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child &&
             WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "simulated process loss");
@@ -173,10 +180,11 @@ void interrupt(const fs::path& path, const Bytes& a, const Bytes& b, Phase phase
                 "unexpected file after interruption");
         orphan = entry.path();
     }
-    require(orphan.empty() == (phase == Phase::visible), "unexpected orphan count");
+    require(orphan.empty() == published, "unexpected orphan count");
     require(!publish_durable_document(path, b) && observe(path, a, b) == b, "recovery retry");
     if (!orphan.empty()) {
-        require(fs::file_size(orphan) == (phase == Phase::partial ? 1 : b.size()),
+        const auto size = phase == Phase::created ? 0 : phase == Phase::partial ? 1 : b.size();
+        require(fs::file_size(orphan) == size,
                 "retry changed abandoned stage");
         fs::remove(orphan); // Only this isolated coordinator knows its dead child owned it.
     }
@@ -187,6 +195,7 @@ extern "C" {
 int __real_mkostemp(char*, int);
 int __wrap_mkostemp(char* name, int flags) {
     stage_fd = __real_mkostemp(name, flags);
+    if (stage_fd >= 0) checkpoint(Phase::created);
     return stage_fd;
 }
 ssize_t __real_write(int, const void*, size_t);
@@ -196,6 +205,16 @@ ssize_t __wrap_write(int fd, const void* bytes, size_t count) {
         _exit(97);
     }
     return __real_write(fd, bytes, count);
+}
+int __real_fsync(int);
+int __wrap_fsync(int fd) {
+    struct stat info{};
+    if (fstat(fd, &info) != 0) return -1;
+    const bool directory = S_ISDIR(info.st_mode);
+    if (fd == stage_fd && !directory) checkpoint(Phase::written);
+    const int result = __real_fsync(fd);
+    if (result == 0) checkpoint(directory ? Phase::synced : Phase::flushed);
+    return result;
 }
 int __real_rename(const char*, const char*);
 int __wrap_rename(const char* from, const char* to) {
@@ -218,8 +237,11 @@ int main(int argc, char** argv) {
     const auto b = candidate(0xaa);
     race(path, a, b, rounds);
     conditional(path, a, b);
-    for (auto point : {Phase::partial, Phase::staged, Phase::visible}) interrupt(path, a, b, point);
+    for (auto point : {Phase::created, Phase::partial, Phase::written, Phase::flushed,
+                       Phase::staged, Phase::visible, Phase::synced}) {
+        interrupt(path, a, b, point);
+    }
     require(fs::remove(path) && fs::remove(directory), "clean scratch directory");
-    std::printf("rounds=%d replacements=%d reader_checks=%d crashes=3 conflicts=2 bytes=%zu\n",
+    std::printf("rounds=%d replacements=%d reader_checks=%d crashes=7 conflicts=2 bytes=%zu\n",
                 rounds, rounds*2, rounds*6, a.size());
 }

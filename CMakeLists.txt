@@ -147,7 +147,7 @@ if(DDM_BUILD_TESTS)
         add_executable(ddm-test-publication-process tests/publication_process.cpp)
         target_link_libraries(ddm-test-publication-process PRIVATE ddm-core)
         target_link_options(ddm-test-publication-process PRIVATE
-            "LINKER:--wrap=rename,--wrap=write,--wrap=mkostemp")
+            "LINKER:--wrap=rename,--wrap=write,--wrap=mkostemp,--wrap=fsync")
         add_test(NAME publication_process COMMAND ddm-test-publication-process
             "${CMAKE_CURRENT_BINARY_DIR}/test-publication-process")
         set_tests_properties(publication_process PROPERTIES TIMEOUT 110)
