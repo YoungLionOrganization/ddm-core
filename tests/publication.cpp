@@ -46,18 +46,18 @@ void* __wrap_mmap(void* addr, size_t size, int prot, int flags, int fd, off_t of
     return __real_mmap(addr, size, prot, flags, fd, offset);
 }
 #endif
-int __real_mkstemp(char*);
+int __real_mkostemp(char*, int);
 int __real_fsync(int);
 int __real_rename(const char*, const char*);
 ssize_t __real_write(int, const void*, size_t);
 
-int __wrap_mkstemp(char* path) {
+int __wrap_mkostemp(char* path, int flags) {
     if (fault == Fault::collision) {
         injected = true;
         errno = EEXIST;
         return -1;
     }
-    staged = __real_mkstemp(path);
+    staged = __real_mkostemp(path, flags);
     if (fault == Fault::cancel && staged >= 0) {
         injected = true;
         token.cancel();
@@ -167,6 +167,32 @@ int main(int argc, char** argv) {
         }
     }
     check(!publish_document(target, before), "restore pre-fault bytes");
+    // Swap the name while validation holds the original open. The foreign
+    // file must neither become visible at target nor be removed by cleanup.
+    {
+        const auto other = directory / "other";
+        fs::path displaced;
+        ReadLimits limits;
+        limits.context = OperationContext::create();
+        limits.trace_read = [&](auto, auto) {
+            if (!displaced.empty()) return;
+            for (const auto& entry : fs::directory_iterator(directory)) {
+                if (entry.path().filename().string().starts_with(".ddm-")) {
+                    displaced = entry.path();
+                    fs::rename(displaced, other);
+                    fs::create_symlink(other.filename(), displaced);
+                    break;
+                }
+            }
+        };
+        const auto result = publish_document(target, after, limits);
+        check(!displaced.empty() && result && result->code == DocumentErrorCode::io_error &&
+              fs::is_symlink(displaced) && !fs::is_symlink(target) &&
+              limits.context->usage().temp_storage_bytes == 0, "do not publish or delete a substituted stage");
+        fs::remove(displaced);
+        fs::remove(other);
+        verify(before);
+    }
     // Fail after directory staging but before any payload is committed.
     struct NoMemory : std::streambuf {
         std::streamsize xsgetn(char*, std::streamsize) override { throw std::bad_alloc{}; }

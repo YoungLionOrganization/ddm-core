@@ -27,6 +27,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -50,95 +51,15 @@ bool valid_destination(const std::filesystem::path& target) {
     return true;
 }
 
-struct TemporaryFile {
-    std::filesystem::path path;
-    OperationContext::TempStorageLease temp_lease;
-
-    void clear_committed() noexcept {
-        path.clear();
-        temp_lease.release();
-    }
-
-    ~TemporaryFile() {
-        if (!path.empty()) {
-            std::error_code ignored;
-            std::filesystem::remove(path, ignored);
-        }
-        temp_lease.release();
-    }
-};
-
 DocumentError io_error(std::uint64_t offset = 0) {
     return {DocumentErrorCode::io_error, offset, std::nullopt};
 }
 
-#ifdef _WIN32
-struct StagedHandle {
-    HANDLE handle;
-    ~StagedHandle() {
-        if (handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle);
-        }
-    }
-    bool finish() {
-        return CloseHandle(std::exchange(handle, INVALID_HANDLE_VALUE)) != 0;
-    }
-};
-
-std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
-                                       std::span<const std::byte> bytes, TemporaryFile& temp,
-                                       const std::shared_ptr<OperationContext>& context = {}) {
-    detail::context_checkpoint(context);
-    if (context) {
-        auto [status, lease] = OperationContext::TempStorageLease::acquire(context, bytes.size());
-        detail::require_status(status);
-        temp.temp_lease = std::move(lease);
-    }
-    std::random_device random;
-    HANDLE file = INVALID_HANDLE_VALUE;
-    for (int i = 0; i < 64; ++i) {
-        auto path = directory / (L".ddm-" + std::to_wstring(random()) + L".tmp");
-        file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            temp.path = std::move(path);
-            break;
-        }
-        const auto error = GetLastError();
-        if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) {
-            return io_error();
-        }
-    }
-    if (file == INVALID_HANDLE_VALUE) {
-        return io_error();
-    }
-    StagedHandle handle{file};
-    std::size_t offset = 0;
-    while (offset < bytes.size()) {
-        detail::context_checkpoint(context, offset);
-        constexpr DWORD chunk_size = 1024 * 1024;
-        const auto count = static_cast<DWORD>(std::min<std::size_t>(chunk_size, bytes.size() - offset));
-        DWORD written = 0;
-        if (!WriteFile(file, bytes.data() + offset, count, &written, nullptr) || written == 0) {
-            return io_error(offset);
-        }
-        offset += written;
-    }
-    const bool flushed = FlushFileBuffers(file) != 0;
-    const bool closed = handle.finish();
-    return flushed && closed ? std::nullopt : std::optional{io_error(offset)};
-}
-#else
+#ifndef _WIN32
 struct FileDescriptor {
-    int fd;
-    int finish() {
-        return close(std::exchange(fd, -1));
-    }
-    ~FileDescriptor() {
-        if (fd >= 0) {
-            close(fd);
-        }
-    }
+    int fd = -1;
+    int finish() { return close(std::exchange(fd, -1)); }
+    ~FileDescriptor() { if (fd >= 0) close(fd); }
 };
 
 bool sync_file(int fd) {
@@ -148,6 +69,132 @@ bool sync_file(int fd) {
     } while (status < 0 && errno == EINTR);
     return status == 0;
 }
+#else
+struct StagedHandle {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    bool finish() { return CloseHandle(std::exchange(handle, INVALID_HANDLE_VALUE)) != 0; }
+    ~StagedHandle() { if (handle != INVALID_HANDLE_VALUE) finish(); }
+};
+#endif
+
+// All output goes through the exclusive creation handle. A second reference
+// pins the file identity across close, validation, publication and cleanup.
+// As with rename itself, callers must control the containing directory.
+struct TemporaryFile final : std::streambuf {
+    std::filesystem::path path;
+    OperationContext::TempStorageLease temp_lease;
+#ifdef _WIN32
+    StagedHandle file, pin;
+#else
+    FileDescriptor file, pin;
+#endif
+    TemporaryFile() = default;
+    TemporaryFile(const TemporaryFile&) = delete;
+    TemporaryFile& operator=(const TemporaryFile&) = delete;
+
+    bool create(const std::filesystem::path& directory) {
+#ifdef _WIN32
+        std::random_device random;
+        for (int i = 0; i < 64; ++i) {
+            auto candidate = directory / (L".ddm-" + std::to_wstring(random()) + L".tmp");
+            file.handle = CreateFileW(candidate.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+                                      FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file.handle != INVALID_HANDLE_VALUE) {
+                path = std::move(candidate);
+                pin.handle = ReOpenFile(file.handle, FILE_READ_ATTRIBUTES,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+                return pin.handle != INVALID_HANDLE_VALUE;
+            }
+            const auto error = GetLastError();
+            if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) break;
+        }
+        return false;
+#else
+        auto pattern = (directory / ".ddm-XXXXXX").native();
+#ifdef __linux__
+        file.fd = mkostemp(pattern.data(), O_CLOEXEC);
+#else
+        file.fd = mkstemp(pattern.data());
+#endif
+        if (file.fd < 0) return false;
+        path = std::move(pattern);
+#ifndef __linux__
+        if (fcntl(file.fd, F_SETFD, FD_CLOEXEC) == -1) return false;
+#endif
+        pin.fd = fcntl(file.fd, F_DUPFD_CLOEXEC, 0);
+        return pin.fd >= 0;
+#endif
+    }
+
+    bool owns_name() const noexcept {
+        if (path.empty()) return false;
+#ifdef _WIN32
+        const auto original = pin.handle != INVALID_HANDLE_VALUE ? pin.handle : file.handle;
+        BY_HANDLE_FILE_INFORMATION a{}, b{};
+        StagedHandle named{CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+        return GetFileInformationByHandle(original, &a) && GetFileInformationByHandle(named.handle, &b) &&
+               !(b.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+               a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+               a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+#else
+        struct stat a{}, b{};
+        return fstat(pin.fd >= 0 ? pin.fd : file.fd, &a) == 0 && lstat(path.c_str(), &b) == 0 &&
+               S_ISREG(b.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+#endif
+    }
+
+    std::size_t write_some(const char* bytes, std::size_t size) {
+        const auto count = std::min<std::size_t>(size, 1024 * 1024);
+#ifdef _WIN32
+        DWORD written = 0;
+        return WriteFile(file.handle, bytes, static_cast<DWORD>(count), &written, nullptr) ? written : 0;
+#else
+        ssize_t written;
+        do {
+            written = ::write(file.fd, bytes, count);
+        } while (written < 0 && errno == EINTR);
+        return written > 0 ? static_cast<std::size_t>(written) : 0;
+#endif
+    }
+
+    std::streamsize xsputn(const char* bytes, std::streamsize count) override {
+        std::streamsize done = 0;
+        while (done < count) {
+            const auto n = write_some(bytes + done, static_cast<std::size_t>(count - done));
+            if (!n) break;
+            done += static_cast<std::streamsize>(n);
+        }
+        return done;
+    }
+
+    bool finish() {
+#ifdef _WIN32
+        const bool flushed = FlushFileBuffers(file.handle) != 0;
+        const bool closed = file.finish();
+#else
+        const bool flushed = sync_file(file.fd);
+        const bool closed = file.finish() == 0;
+#endif
+        return flushed && closed && owns_name();
+    }
+
+    void clear_committed() noexcept {
+        path.clear();
+        temp_lease.release();
+    }
+
+    ~TemporaryFile() override {
+        if (!owns_name()) return;
+#ifdef _WIN32
+        if (file.handle != INVALID_HANDLE_VALUE) file.finish();
+        DeleteFileW(path.c_str());
+#else
+        ::unlink(path.c_str());
+#endif
+    }
+};
 
 std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
                                        std::span<const std::byte> bytes, TemporaryFile& temp,
@@ -158,36 +205,16 @@ std::optional<DocumentError> write_temp(const std::filesystem::path& directory,
         detail::require_status(status);
         temp.temp_lease = std::move(lease);
     }
-    auto pattern = (directory / ".ddm-XXXXXX").native();
-    const auto file = mkstemp(pattern.data());
-    if (file < 0) {
-        return io_error();
-    }
-    FileDescriptor handle{file};
-    temp.path = std::move(pattern);
+    if (!temp.create(directory)) return io_error();
     std::size_t offset = 0;
     while (offset < bytes.size()) {
         detail::context_checkpoint(context, offset);
-        const auto count = std::min(bytes.size() - offset,
-                                    static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()));
-        const auto written = write(file, bytes.data() + offset, count);
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-        if (written <= 0) {
-            return io_error(offset);
-        }
-        offset += static_cast<std::size_t>(written);
+        const auto n = temp.write_some(reinterpret_cast<const char*>(bytes.data() + offset), bytes.size() - offset);
+        if (!n) return io_error(offset);
+        offset += n;
     }
-    const bool flushed = sync_file(file);
-    const auto closed = handle.finish();
-    return flushed && closed == 0 ? std::nullopt : std::optional{io_error(offset)};
+    return std::nullopt;
 }
-#endif
-
-}  // namespace
-
-namespace {
 
 std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesystem::path& target,
                                          bool replace, std::uint64_t output_bytes,
@@ -198,6 +225,7 @@ std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesys
         detail::require_status(context->charge_output(output_bytes));
     }
     detail::context_checkpoint(context);
+    if (!temp.owns_name()) return io_error();
 #ifdef _WIN32
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
     if (!MoveFileExW(temp.path.c_str(), target.c_str(), flags)) {
@@ -232,26 +260,6 @@ std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesys
 #endif
 }
 
-bool flush_staged(const std::filesystem::path& path) {
-#ifdef _WIN32
-    const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                                  FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    const bool flushed = FlushFileBuffers(file) != 0;
-    const bool closed = CloseHandle(file) != 0;
-#else
-    const auto file = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
-    if (file < 0) {
-        return false;
-    }
-    const bool flushed = sync_file(file);
-    const bool closed = close(file) == 0;
-#endif
-    return flushed && closed;
-}
-
 enum class PayloadKind { document, content_block };
 
 std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
@@ -280,6 +288,7 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
         if (const auto error = write_temp(directory, bytes, temp, limits.context)) {
             return error;
         }
+        if (!temp.finish()) return io_error(bytes.size());
         if (payload == PayloadKind::document) {
             const auto opened = DocumentReader::open_file(temp.path, limits);
             if (const auto* error = std::get_if<DocumentError>(&opened)) {
@@ -389,7 +398,7 @@ std::optional<DocumentError> publish_streamed_container(
                 return error;
             }
             detail::require_status(staged.temp_lease.resize_to(plan.total_bytes));
-            std::ofstream output(staged.path, std::ios::binary | std::ios::app);
+            std::ostream output(&staged);
             if (!output) {
                 return io_error(prefix);
             }
@@ -421,8 +430,7 @@ std::optional<DocumentError> publish_streamed_container(
                     offset += size;
                 }
             }
-            output.close();
-            if (!output || !flush_staged(staged.path)) {
+            if (!output || !staged.finish()) {
                 return io_error(offset);
             }
         }
@@ -772,7 +780,7 @@ std::optional<DocumentError> create_delta_file_streaming(
         if (const auto error = write_temp(directory, {}, temp, limits.context)) {
             return error;
         }
-        std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+        std::ostream output(&temp);
         std::uint64_t output_offset = 0;
         const auto write = [&](std::span<const std::byte> bytes) {
             if (limits.context) {
@@ -821,8 +829,7 @@ std::optional<DocumentError> create_delta_file_streaming(
             }
             inserted -= count;
         }
-        output.close();
-        if (!output || !flush_staged(temp.path)) {
+        if (!output || !temp.finish()) {
             return io_error();
         }
         {
@@ -919,7 +926,7 @@ std::optional<DocumentError> apply_delta_file(
         if (const auto error = write_temp(directory, {}, temp, limits.context)) {
             return error;
         }
-        std::ofstream output(temp.path, std::ios::binary | std::ios::trunc);
+        std::ostream output(&temp);
         if (!output) {
             return io_error();
         }
@@ -968,8 +975,7 @@ std::optional<DocumentError> apply_delta_file(
         if (!copy_to(base_size)) {
             return io_error(cursor);
         }
-        output.close();
-        if (!output || !flush_staged(temp.path)) {
+        if (!output || !temp.finish()) {
             return io_error();
         }
         {
@@ -1077,7 +1083,7 @@ std::optional<DocumentError> splice_blob(BlobUnit unit,
             detail::require_status(staged.temp_lease.add(total));
         }
         {
-            std::ofstream output(staged.path, std::ios::binary | std::ios::trunc);
+            std::ostream output(&staged);
             if (!output) {
                 return io_error();
             }
@@ -1165,8 +1171,7 @@ std::optional<DocumentError> splice_blob(BlobUnit unit,
             }
             flush();
             copy(plan.stored_end, info.file_bytes);
-            output.close();
-            if (!output || position != total || !flush_staged(staged.path)) {
+            if (!output || position != total || !staged.finish()) {
                 return io_error(position);
             }
         }
@@ -1498,7 +1503,7 @@ std::optional<DocumentError> restore_block_snapshot(
         if (const auto error = write_temp(parent, {}, staged, limits.context)) {
             return error;
         }
-        std::ofstream output(staged.path, std::ios::binary | std::ios::trunc);
+        std::ostream output(&staged);
         if (!output) {
             return io_error();
         }
@@ -1523,8 +1528,7 @@ std::optional<DocumentError> restore_block_snapshot(
             }
             offset += length;
         }
-        output.close();
-        if (!output || !flush_staged(staged.path)) {
+        if (!output || !staged.finish()) {
             return io_error(offset);
         }
         {
