@@ -19,10 +19,12 @@
 #include <unistd.h>
 
 namespace {
-enum class Fault { none, mapping, collision, cancel, short_write, full, flush, interrupt, replace, directory };
+enum class Fault { none, mapping, collision, cancel, short_write, full, flush, interrupt, replace, directory,
+                   write_interrupt, partial_full, close_error, link_error, cleanup, stream_full };
 Fault fault = Fault::none;
 int staged = -1;
 bool injected = false;
+unsigned progress = 0;
 ddm::CancellationToken token;
 
 void check(bool ok, const char* message) {
@@ -46,6 +48,38 @@ void* __wrap_mmap(void* addr, size_t size, int prot, int flags, int fd, off_t of
     return __real_mmap(addr, size, prot, flags, fd, offset);
 }
 #endif
+int __real_close(int);
+int __real_link(const char*, const char*);
+int __real_unlink(const char*);
+
+int __wrap_close(int fd) {
+    const int result = __real_close(fd);
+    if (fd == staged && fault == Fault::close_error && !injected) {
+        injected = true;
+        errno = EIO;
+        return -1;
+    }
+    return result;
+}
+
+int __wrap_link(const char* from, const char* to) {
+    if (fault == Fault::link_error) {
+        injected = true;
+        errno = EIO;
+        return -1;
+    }
+    return __real_link(from, to);
+}
+
+int __wrap_unlink(const char* path) {
+    if (fault == Fault::cleanup && !injected) {
+        injected = true;
+        errno = EIO;
+        return -1;
+    }
+    return __real_unlink(path);
+}
+
 int __real_mkostemp(char*, int);
 int __real_fsync(int);
 int __real_rename(const char*, const char*);
@@ -58,6 +92,11 @@ int __wrap_mkostemp(char* path, int flags) {
         return -1;
     }
     staged = __real_mkostemp(path, flags);
+    if (staged >= 0) {
+        struct stat info{};
+        check(fstat(staged, &info) == 0 && (info.st_mode & 077) == 0 &&
+              (fcntl(staged, F_GETFD) & FD_CLOEXEC), "stage must be private and close-on-exec");
+    }
     if (fault == Fault::cancel && staged >= 0) {
         injected = true;
         token.cancel();
@@ -66,6 +105,26 @@ int __wrap_mkostemp(char* path, int flags) {
 }
 
 ssize_t __wrap_write(int fd, const void* bytes, size_t count) {
+    if (fd == staged && fault == Fault::write_interrupt && !injected) {
+        injected = true;
+        errno = EINTR;
+        return -1;
+    }
+    if (fd == staged && fault == Fault::partial_full) {
+        if (progress == 0) {
+            const auto n = __real_write(fd, bytes, 1);
+            if (n == 1) ++progress;
+            return n;
+        }
+        injected = true;
+        errno = ENOSPC;
+        return -1;
+    }
+    if (fd == staged && fault == Fault::stream_full && ++progress == 2) {
+        injected = true;
+        errno = ENOSPC;
+        return -1;
+    }
     if (fd == staged && !injected && fault == Fault::short_write && count > 1) {
         injected = true;
         return __real_write(fd, bytes, 1);
@@ -167,6 +226,77 @@ int main(int argc, char** argv) {
         }
     }
     check(!publish_document(target, before), "restore pre-fault bytes");
+    // Each error is checked against the visibility boundary, not merely
+    // against the returned code. Use a fresh context after cancellation.
+    for (auto point : {Fault::partial_full, Fault::close_error, Fault::write_interrupt}) {
+        fault = point;
+        injected = false;
+        progress = 0;
+        const auto ctx = OperationContext::create();
+        const auto result = publish_document(target, after, {.context = ctx});
+        fault = Fault::none;
+        check(injected && !ctx->usage().temp_storage_bytes && !ctx->usage().live_allocated_bytes &&
+              fcntl(staged, F_GETFD) == -1 && errno == EBADF, "release stage on finalization failure");
+        if (point == Fault::write_interrupt) {
+            check(!result, "retry interrupted write");
+            verify(after);
+        } else {
+            check(result && result->code == DocumentErrorCode::io_error &&
+                  result->offset == (point == Fault::partial_full ? 1 : after.size()), "report write progress");
+            verify(before);
+        }
+        check(!publish_document(target, before), "reopen after write fault");
+    }
+    for (auto point : {Fault::link_error, Fault::cleanup}) {
+        const auto fresh = directory / "fresh";
+        const auto ctx = OperationContext::create();
+        fault = point;
+        injected = false;
+        const auto result = publish_durable_snapshot(fresh, after, {.context = ctx});
+        fault = Fault::none;
+        check(injected && !ctx->usage().temp_storage_bytes, "fresh commit fault fired");
+        if (point == Fault::link_error) {
+            check(result && result->code == DocumentErrorCode::io_error && !fs::exists(fresh),
+                  "failed link leaves no target");
+            check(!publish_snapshot(fresh, after), "retry fresh commit");
+        } else {
+            check(!result, "transient staging unlink cannot undo visible link");
+        }
+        std::ifstream input(fresh, std::ios::binary);
+        const std::string data{std::istreambuf_iterator<char>(input), {}};
+        check(std::ranges::equal(std::as_bytes(std::span{data}), after), "fresh snapshot complete");
+        fs::remove(fresh);
+        verify(before);
+    }
+    {
+        auto invalid = after;
+        invalid[0] ^= std::byte{1};
+        const auto ctx = OperationContext::create();
+        const auto result = publish_document(target, invalid, {.context = ctx});
+        check(result && result->code == DocumentErrorCode::invalid_magic && result->offset == 0 &&
+              ctx->usage().peak_temp_storage_bytes == invalid.size() && !ctx->usage().temp_storage_bytes,
+              "reject invalid staged document");
+        verify(before);
+        const auto small = OperationContext::create({.max_temp_storage_bytes = after.size()-1});
+        const auto denied = publish_document(target, after, {.context = small});
+        check(denied && denied->code == DocumentErrorCode::resource_limit &&
+              !small->usage().peak_temp_storage_bytes, "reject over-budget stage before creation");
+        verify(before);
+    }
+    {
+        const auto ctx = OperationContext::create();
+        std::istringstream payload("ab");
+        const std::array inputs{StreamedSection{3, 0xff, false, payload, 2}};
+        progress = 0;
+        injected = false;
+        fault = Fault::stream_full;
+        const auto result = publish_streamed_container(target, inputs, 1024, {.context = ctx});
+        fault = Fault::none;
+        check(injected && result && result->code == DocumentErrorCode::io_error && result->offset > 0 &&
+              !ctx->usage().temp_storage_bytes && !ctx->usage().live_allocated_bytes,
+              "disk full after container directory");
+        verify(before);
+    }
     // Swap the name while validation holds the original open. The foreign
     // file must neither become visible at target nor be removed by cleanup.
     {
