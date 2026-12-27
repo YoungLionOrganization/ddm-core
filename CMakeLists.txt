@@ -144,6 +144,13 @@ if(DDM_BUILD_TESTS)
         target_link_options(ddm-test-publication PRIVATE
             "LINKER:--wrap=fsync,--wrap=rename,--wrap=write,--wrap=mkostemp,--wrap=mmap,--wrap=close,--wrap=link,--wrap=unlink")
         add_test(NAME publication COMMAND ddm-test-publication "${CMAKE_CURRENT_BINARY_DIR}/test-publication")
+        add_executable(ddm-test-publication-process tests/publication_process.cpp)
+        target_link_libraries(ddm-test-publication-process PRIVATE ddm-core)
+        target_link_options(ddm-test-publication-process PRIVATE
+            "LINKER:--wrap=rename,--wrap=write,--wrap=mkostemp")
+        add_test(NAME publication_process COMMAND ddm-test-publication-process
+            "${CMAKE_CURRENT_BINARY_DIR}/test-publication-process")
+        set_tests_properties(publication_process PROPERTIES TIMEOUT 110)
     endif()
     add_executable(ddm-test-revisions tests/revisions.cpp)
     target_link_libraries(ddm-test-revisions PRIVATE ddm-core)
