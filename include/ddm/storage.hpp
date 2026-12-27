@@ -7,6 +7,10 @@
 
 namespace ddm {
 
+// Publication paths require a stable caller-controlled parent directory.
+// Embedded NUL, parent traversal and empty or dot basenames are rejected.
+// Create-only publication treats a final symlink as occupied. POSIX
+// replacement changes its directory entry, never its referent.
 // Validate and atomically replace target using a temporary file in its
 // directory. A failed operation leaves an existing target intact.
 // Callers must control the directory and serialize concurrent updates.

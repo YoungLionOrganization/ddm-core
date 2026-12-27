@@ -724,12 +724,40 @@ void exercise_operation_context(const std::filesystem::path& directory) {
           "MappedEdit releases its backing on drop");
 }
 
+void publication_paths(const std::filesystem::path& directory) {
+    const auto data = [](std::string_view text) { return std::as_bytes(std::span{text}); };
+    namespace fs = std::filesystem;
+    const auto target = directory / "preserved.ddm";
+    const auto valid = std::get<std::vector<B>>(encode_standard_fields_v1_1({}));
+    write_bytes(target, data("sentinel"));
+    const auto ctx = OperationContext::create();
+    auto nul = target.native();
+    nul.push_back(0);
+    nul += fs::path(".extra").native();
+    fs::create_directory(directory / "child");
+    for (const auto& path : {fs::path(nul), directory / "child" / ".." / target.filename(),
+                             directory / ".", directory / "", fs::path{}}) {
+        check_error(publish_document(path, valid, {.context = ctx}), Code::io_error,
+                    "reject ambiguous output name before staging");
+        check(ctx->usage().peak_temp_storage_bytes == 0 &&
+              std::ranges::equal(read_bytes(target), data("sentinel")), "invalid path changed destination");
+    }
+#ifndef _WIN32
+    const auto alias = directory / "alias";
+    fs::create_symlink(target.filename(), alias);
+    check_error(publish_snapshot(alias, valid), Code::destination_exists, "link occupies snapshot name");
+    check(!publish_document(alias, valid) && !fs::is_symlink(alias) && read_bytes(alias) == valid &&
+          std::ranges::equal(read_bytes(target), data("sentinel")), "replace name without following symlink");
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     check(argc == 2, "provide a dedicated revision test directory");
     const std::filesystem::path directory(argv[1]);
     check(std::filesystem::create_directory(directory), "create a fresh revision test directory");
+    publication_paths(directory);
     exercise_revisions(directory);
     exercise_blocks(directory);
     exercise_blob_splice(directory);

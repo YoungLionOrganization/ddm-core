@@ -33,6 +33,23 @@
 namespace ddm {
 namespace {
 
+// DDM-04 (2026-12-27). Caller supplies a trusted, stable directory.
+// Never let a native path API silently shorten the supplied output name.
+bool valid_destination(const std::filesystem::path& target) {
+    using Path = std::filesystem::path;
+    if (target.filename().empty() || target.filename() == "." ||
+        target.native().find(Path::value_type{}) != Path::string_type::npos) return false;
+    for (const auto& part : target.relative_path()) {
+        if (part == "..") return false;
+#ifdef _WIN32
+        const auto& name = part.native();
+        if (name.find(L':') != std::wstring::npos ||
+            (part != "." && !name.empty() && (name.back() == L'.' || name.back() == L' '))) return false;
+#endif
+    }
+    return true;
+}
+
 struct TemporaryFile {
     std::filesystem::path path;
     OperationContext::TempStorageLease temp_lease;
@@ -243,7 +260,7 @@ std::optional<DocumentError> publish_impl(const std::filesystem::path& target,
                                           PayloadKind payload = PayloadKind::document) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         detail::context_checkpoint(limits.context);
-        if (target.filename().empty()) {
+        if (!valid_destination(target)) {
             return io_error();
         }
         const auto directory = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
@@ -299,7 +316,7 @@ std::optional<DocumentError> publish_streamed_container(
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
         detail::context_checkpoint(context);
-        if (target.filename().empty()) {
+        if (!valid_destination(target)) {
             return io_error();
         }
         const DocumentError resource{Code::resource_limit, 0, std::nullopt};
@@ -668,7 +685,7 @@ std::optional<DocumentError> create_delta_file_streaming(
         detail::context_checkpoint(limits.context);
         limits.max_file_bytes = std::min<std::uint64_t>(limits.max_file_bytes, max_file_bytes);
         std::error_code status;
-        if (delta.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
+        if (!valid_destination(delta) || !std::filesystem::is_regular_file(base, status) ||
             !std::filesystem::is_regular_file(revised, status)) {
             return io_error();
         }
@@ -832,7 +849,7 @@ std::optional<DocumentError> apply_delta_file(
         const auto failure = [](Code code) { return DocumentError{code, 0, std::nullopt}; };
         detail::context_checkpoint(limits.context);
         std::error_code status;
-        if (target.filename().empty() || !std::filesystem::is_regular_file(base, status) ||
+        if (!valid_destination(target) || !std::filesystem::is_regular_file(base, status) ||
             !std::filesystem::is_regular_file(delta, status)) {
             return io_error();
         }
@@ -986,7 +1003,7 @@ std::optional<DocumentError> splice_blob(BlobUnit unit,
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
         detail::context_checkpoint(context, offset);
-        if (target.filename().empty()) {
+        if (!valid_destination(target)) {
             return io_error();
         }
         if (chunk_bytes == 0) {
@@ -1473,7 +1490,7 @@ std::optional<DocumentError> restore_block_snapshot(
         if (std::get<Sha256Digest>(root) != snapshot.merkle) {
             return DocumentError{DocumentErrorCode::integrity_failure, 0, std::nullopt};
         }
-        if (target.filename().empty()) {
+        if (!valid_destination(target)) {
             return io_error();
         }
         const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
