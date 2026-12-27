@@ -20,11 +20,12 @@
 
 namespace {
 enum class Fault { none, mapping, collision, cancel, short_write, full, flush, interrupt, replace, directory,
-                   write_interrupt, partial_full, close_error, link_error, cleanup, stream_full };
+                   write_interrupt, partial_full, close_error, link_error, cleanup, after_link, stream_full };
 Fault fault = Fault::none;
 int staged = -1;
 bool injected = false;
 unsigned progress = 0;
+std::filesystem::path replacement;
 ddm::CancellationToken token;
 
 void check(bool ok, const char* message) {
@@ -67,6 +68,11 @@ int __wrap_link(const char* from, const char* to) {
         injected = true;
         errno = EIO;
         return -1;
+    }
+    if (fault == Fault::after_link && __real_link(from, to) == 0) {
+        replacement = from;
+        injected = __real_unlink(from) == 0 && symlink("foreign", from) == 0;
+        return 0;
     }
     return __real_link(from, to);
 }
@@ -226,6 +232,21 @@ int main(int argc, char** argv) {
         }
     }
     check(!publish_document(target, before), "restore pre-fault bytes");
+    // Change the staging name after the successful link but before cleanup.
+    // The snapshot is committed. The substituted name belongs to someone else.
+    {
+        const auto fresh = directory / "linked";
+        fault = Fault::after_link;
+        injected = false;
+        const auto result = publish_snapshot(fresh, after);
+        fault = Fault::none;
+        check(injected && !result && fs::is_symlink(replacement) &&
+              fs::read_symlink(replacement) == "foreign", "preserve replacement at cleanup");
+        fs::remove(replacement);
+        check(fs::is_regular_file(fresh) && fs::file_size(fresh) == after.size(), "linked snapshot remains");
+        fs::remove(fresh);
+        verify(before);
+    }
     // Each error is checked against the visibility boundary, not merely
     // against the returned code. Use a fresh context after cancellation.
     for (auto point : {Fault::partial_full, Fault::close_error, Fault::write_interrupt}) {

@@ -81,11 +81,13 @@ struct StagedHandle {
 // pins the file identity across close, validation, publication and cleanup.
 // As with rename itself, callers must control the containing directory.
 struct TemporaryFile final : std::streambuf {
-    std::filesystem::path path;
     OperationContext::TempStorageLease temp_lease;
 #ifdef _WIN32
+    std::filesystem::path path;
     StagedHandle file, pin;
 #else
+    // Move the native pattern without allocating after successful creation.
+    std::string path;
     FileDescriptor file, pin;
 #endif
     TemporaryFile() = default;
@@ -247,7 +249,7 @@ std::optional<DocumentError> move_staged(TemporaryFile& temp, const std::filesys
         }
         // Remove the staging name before syncing a durable directory.
         // If unlink fails the scope guard will make a second cleanup attempt.
-        if (::unlink(temp.path.c_str()) == 0) {
+        if (temp.owns_name() && ::unlink(temp.path.c_str()) == 0) {
             temp.clear_committed();
         }
     } else {
