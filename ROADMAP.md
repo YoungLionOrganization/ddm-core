@@ -707,16 +707,16 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 12.1.7.3 Implement verify/sign with caller trust policy — [Architecture L3394–L3398](ARCHITECTURE.md#L3394-L3398)
   - [ ] 12.1.8 Test corrupted tags, wrong keys, swapped chunks, compression bombs and provider matrix — [Architecture L3401–L3405](ARCHITECTURE.md#L3401-L3405)
 
-- [ ] 12.2 Safe publication and recovery — [Architecture L3407–L3409](ARCHITECTURE.md#L3407-L3409)
+- [x] 12.2 Safe publication and recovery — [DDM-04 evidence](docs/PUBLICATION.md) — [Architecture L3407–L3409](ARCHITECTURE.md#L3407-L3409)
   - [x] 12.2.1 Sync POSIX parent directory after durable publication — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp — [Architecture L3411–L3415](ARCHITECTURE.md#L3411-L3415)
   - [x] 12.2.2 Exercise staged-write fault preserving prior file and cleaning temporary output — baseline evidence: src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp — [Architecture L3417–L3421](ARCHITECTURE.md#L3417-L3421)
   - [x] 12.2.3 Specify platform durability and atomic replacement guarantees — [Architecture L3423–L3427](ARCHITECTURE.md#L3423-L3427)
-  - [ ] 12.2.4 Implement injected failure at every commit phase — [Architecture L3429–L3433](ARCHITECTURE.md#L3429-L3433)
+  - [x] 12.2.4 Implement injected failure at every commit phase — [DDM-04 evidence](docs/PUBLICATION.md) — [Architecture L3429–L3433](ARCHITECTURE.md#L3429-L3433)
     - [x] 12.2.4.1 Inject disk-full, short read/write, allocation and mapping failure — [Architecture L3435–L3439](ARCHITECTURE.md#L3435-L3439)
     - [x] 12.2.4.2 Inject interrupted flush, rename and directory sync — [Architecture L3441–L3445](ARCHITECTURE.md#L3441-L3445)
     - [x] 12.2.4.3 Inject temporary path collision and existing-target conflict — [Architecture L3447–L3451](ARCHITECTURE.md#L3447-L3451)
-  - [ ] 12.2.5 Implement safe temporary file ownership and path handling — [Architecture L3454–L3458](ARCHITECTURE.md#L3454-L3458)
-  - [ ] 12.2.6 Test multi-process writers, concurrent readers, disk full and power-loss simulation — [Architecture L3460–L3464](ARCHITECTURE.md#L3460-L3464)
+  - [x] 12.2.5 Implement safe temporary file ownership and path handling — [DDM-04 evidence](docs/PUBLICATION.md) — [Architecture L3454–L3458](ARCHITECTURE.md#L3454-L3458)
+  - [x] 12.2.6 Test multi-process writers, concurrent readers, disk full and power-loss simulation — [DDM-04 evidence](docs/PUBLICATION.md) — [Architecture L3460–L3464](ARCHITECTURE.md#L3460-L3464)
 
 
 ## 13. Tools and API

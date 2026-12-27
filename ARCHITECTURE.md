@@ -3406,7 +3406,7 @@ No unauthenticated plaintext, secret leakage or fallback to insecure modes.
 
 ### 12.2. Safe publication and recovery
 
-**Implementation/evidence surface:** src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp.
+**Implementation/evidence surface:** src/storage.cpp; src/revisions.cpp; docs/RELEASING.md; tests/revisions.cpp. See [DDM-04 evidence](docs/PUBLICATION.md).
 
 #### 12.2.1. Sync POSIX parent directory after durable publication
 
@@ -3428,7 +3428,7 @@ File/directory sync, rename/link semantics, permissions and existing destination
 
 #### 12.2.4. Implement injected failure at every commit phase
 
-Before and after stage, write, flush, validate, rename and parent sync; report whether new file visible.
+Before and after stage, write, flush, validate, rename and parent sync; report whether new file visible. See [DDM-04 evidence](docs/PUBLICATION.md).
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
@@ -3453,13 +3453,13 @@ No insecure overwrite or stale publication.
 
 #### 12.2.5. Implement safe temporary file ownership and path handling
 
-Avoid symlink races, path traversal, insecure permissions and accidental overwrite.
+Avoid symlink races, path traversal, insecure permissions and accidental overwrite. See [DDM-04 evidence](docs/PUBLICATION.md).
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 12.2.6. Test multi-process writers, concurrent readers, disk full and power-loss simulation
 
-Verify old/new complete file invariant; no torn logical state.
+Verify old/new complete file invariant; no torn logical state. See [DDM-04 evidence](docs/PUBLICATION.md).
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
