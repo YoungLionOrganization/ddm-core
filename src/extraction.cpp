@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 #include "ddm/extraction.hpp"
+#include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 #include "ddm/binary.hpp"
 #include "error_boundary.hpp"
@@ -176,6 +177,16 @@ DocumentResult<ExtractionPlan> plan_container_extraction(
     auto result = extract_container(source, ids, std::move(options));
     if (auto* error = std::get_if<DocumentError>(&result)) return std::move(*error);
     return std::move(std::get<ContainerExtraction>(result).plan);
+}
+
+DocumentResult<ExtractionPlan> publish_container_extraction(
+    const std::filesystem::path& path, std::span<const std::byte> source,
+    std::span<const Id> ids, ExtractionOptions options) {
+    return detail::translate_document_result([&]() -> DocumentResult<ExtractionPlan> {
+        auto result = checked(extract_container(source, ids, options));
+        if (auto error = publish_snapshot(path, result.bytes, std::move(options.limits))) return *error;
+        return std::move(result.plan);
+    });
 }
 
 } // namespace ddm

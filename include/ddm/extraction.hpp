@@ -43,4 +43,9 @@ struct ContainerExtraction {
     std::span<const std::byte> source, std::span<const std::uint64_t> ids,
     ExtractionOptions options = {});
 
+// Recompute and publish at a fresh path. No prior plan is trusted.
+[[nodiscard]] DocumentResult<ExtractionPlan> publish_container_extraction(
+    const std::filesystem::path& path, std::span<const std::byte> source,
+    std::span<const std::uint64_t> ids, ExtractionOptions options = {});
+
 } // namespace ddm

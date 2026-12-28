@@ -104,6 +104,55 @@ void extraction() {
     check(cycle.plan.sections.size() == 2 && cycle.plan.dependencies.edges ==
           std::vector<SectionEdge>{{7,7},{7,265},{265,7}}, "exclude inbound-only and nested scopes");
 }
+
+void publication(const fs::path& dir) {
+    const auto path = dir / "export.ddm";
+    auto input = source;
+    check(fs::create_directory(dir), "fresh directory");
+    check(std::get<ExtractionPlan>(plan_container_extraction(input,roots)).output_bytes == 114 &&
+          fs::is_empty(dir), "preview leaves directory empty");
+    const auto fail = [&](ExtractionOptions options, Code code) {
+        auto result = publish_container_extraction(path,input,roots,options);
+        check(std::get<DocumentError>(result).code == code && fs::is_empty(dir), "failure leaves no files");
+        if (const auto& ctx = options.limits.context)
+            check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes, "release on failure");
+    };
+    input.back() = std::byte{255};
+    fail({},Code::invalid_utf8);
+    input = source;
+    fail({.require_complete=true},Code::constraint_violation);
+    fail({.max_output_bytes=113},Code::resource_limit);
+    fail({.limits={.context=OperationContext::create({.max_work=1})}},Code::resource_limit);
+    fail({.limits={.context=OperationContext::create({.max_reference_steps=0})}},Code::resource_limit);
+    fail({.limits={.context=OperationContext::create({.max_live_allocated_bytes=1})}},Code::resource_limit);
+    fail({.limits={.context=OperationContext::create({.max_temp_storage_bytes=113})}},Code::resource_limit);
+    auto ctx = OperationContext::create();
+    ExtractionOptions options;
+    options.limits.context = ctx;
+    options.limits.trace_read = [&](auto, auto) {
+        if (ctx->usage().temp_storage_bytes) ctx->cancel();
+    };
+    fail(options, Code::cancelled);
+    check(ctx->usage().peak_temp_storage_bytes == 114, "cancel during staging");
+    ctx = OperationContext::create({.max_temp_storage_bytes=114});
+    {
+        const auto report = std::get<ExtractionPlan>(publish_container_extraction(
+            path,input,roots,{.limits={.context=ctx},.max_references=1,.max_output_bytes=114}));
+        check(report.output_bytes == 114 && ctx->usage().live_allocated_bytes >=
+              report.sections.size()*sizeof(SectionRelocation) + sizeof(SectionEdge), "charged retained plan");
+    }
+    check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes, "release report");
+    constexpr std::array<Id,1> other{4};
+    check(std::get<DocumentError>(publish_container_extraction(path,input,other)).code ==
+          Code::destination_exists, "no replacement");
+    std::ifstream in(path,std::ios::binary);
+    Bytes bytes(114);
+    check(in.read(reinterpret_cast<char*>(bytes.data()),114) && in.peek() == EOF && bytes == expected &&
+          input == source && std::distance(fs::directory_iterator(dir),fs::directory_iterator{}) == 1,
+          "exact output, preserved source and no residue");
+    in.close();
+    check(fs::remove(path) && fs::remove(dir), "clean test files");
+}
 void graph() {
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(source));
     auto graph = std::get<SectionGraph>(reader.section_dependencies());
@@ -126,4 +175,11 @@ void baseline() {
           error->path.section_chain == std::vector<Id>{7}, "dangling without dependency");
 }
 }
-int main() { baseline(); graph(); scopes(); extraction(); }
+int main(int argc, char** argv) {
+    baseline();
+    graph();
+    scopes();
+    extraction();
+    check(argc >= 2, "test directory");
+    publication(argv[1]);
+}
