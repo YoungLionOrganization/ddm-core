@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // DDM-06, 4.3.5 and 4.3.6. Independent byte expectations.
 #include "ddm/document.hpp"
+#include "ddm/extraction.hpp"
 #include "ddm/writer.hpp"
 #include <algorithm>
 #include <array>
@@ -84,6 +85,25 @@ void scopes() {
     }
 }
 
+void extraction() {
+    const auto result = std::get<ContainerExtraction>(extract_container(source,roots));
+    check(result.bytes == expected, "independent 114-byte export");
+    const auto plan = std::get<ExtractionPlan>(plan_container_extraction(source,roots));
+    check(plan.source_bytes == 120 && plan.output_bytes == 114 && plan.sections.size() == 2 &&
+          plan.sections[0].requested && !plan.sections[1].requested &&
+          plan.sections[1].original.offset == 59 && plan.sections[1].offset == 53 &&
+          plan.dependencies.edges == std::vector<SectionEdge>{{7,9}}, "plan extents and identity");
+    const auto strict = plan_container_extraction(source,roots,{.require_complete=true});
+    check(std::get<DocumentError>(strict).code == Code::constraint_violation &&
+          std::get<DocumentError>(strict).path.section_chain == std::vector<Id>{9}, "missing strict target");
+    const std::array<Id,2> reversed{9,7};
+    check(std::get<ContainerExtraction>(extract_container(source,reversed,{.require_complete=true})).bytes ==
+          expected, "strict complete preserves directory order");
+    const auto bytes = cycles();
+    const auto cycle = std::get<ContainerExtraction>(extract_container(bytes,roots));
+    check(cycle.plan.sections.size() == 2 && cycle.plan.dependencies.edges ==
+          std::vector<SectionEdge>{{7,7},{7,265},{265,7}}, "exclude inbound-only and nested scopes");
+}
 void graph() {
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(source));
     auto graph = std::get<SectionGraph>(reader.section_dependencies());
@@ -106,4 +126,4 @@ void baseline() {
           error->path.section_chain == std::vector<Id>{7}, "dangling without dependency");
 }
 }
-int main() { baseline(); graph(); scopes(); }
+int main() { baseline(); graph(); scopes(); extraction(); }
