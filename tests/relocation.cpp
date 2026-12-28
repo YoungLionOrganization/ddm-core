@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+// DDM-08 · 4.3.6.4. Independent ContainerDDM 1.1 relocation expectations.
+#include "container_examples.hpp"
+#include "ddm/extraction.hpp"
+#include "ddm/merge.hpp"
+#include "ddm/writer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+
+namespace {
+using namespace ddm;
+using namespace container_examples;
+using Id = std::uint64_t;
+using Code = DocumentErrorCode;
+namespace fs = std::filesystem;
+
+void check(bool ok, const char* message) {
+    if (!ok) {
+        std::fprintf(stderr, "relocation check failed: %s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+// ddm-conformance 8821845 container-encrypted.md. The fixed key and nonce
+// belong only to this independent input. No encryption uses a fixed nonce.
+const Bytes envelope = literal({
+    9,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,
+    0xa3,0x55,0x7f,0x8e,0xa4,0xd3,0x05,0x28,0x3e,0x64,0x1e,0x38,0xe1,0xd4,0xc8,0x14,
+    0x8a,0xe3,0x0d,0x3d,0x4c,0x60,0x6a,0x6e,0x06,0x4f,0xc4,0xd2,0xbb,0xf3,0x8c,0x18,0x72,0x60});
+const Bytes single = join({prefix,literal({1,7,1,3,23,54}),envelope});
+const Bytes plain = join({prefix,literal({1,9,1,1,23,61}),target});
+const Bytes pair_bytes = join({prefix,literal({2,9,1,1,28,61,7,1,3,89,54}),target,envelope});
+constexpr std::array<Id,1> roots{7};
+
+std::optional<Aes256Key> resolve(Id id) {
+    return id == 9 ? std::optional{Aes256Key{}} : std::nullopt;
+}
+
+void baseline() {
+    bool called = false;
+    ReadLimits limits;
+    limits.section_key = [&](Id id) { called = true; return resolve(id); };
+    check(std::get<DocumentError>(extract_container(pair_bytes,roots,{.limits=limits})).code ==
+          Code::unsupported_feature && !called, "default extraction guard");
+    check(std::get<DocumentError>(merge_containers(plain,single,{.limits=limits})).code ==
+          Code::unsupported_feature && !called, "default merge guard");
+    for (auto input : {&single,&pair_bytes}) {
+        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*input,limits));
+        const auto error = reader.validate_all();
+        if (aes_gcm_available()) {
+            check(!error && called, "independent input validated");
+            const auto child = std::get<std::optional<DocumentReader>>(reader.section(7));
+            check(child && !child->info().entry_count, "logical empty field root");
+        } else {
+            check(error && error->code == Code::provider_unavailable && !called, "no provider");
+        }
+    }
+}
+}
+int main() { baseline(); }
