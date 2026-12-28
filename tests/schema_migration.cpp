@@ -252,16 +252,144 @@ void failures(const fs::path& dir) {
 #endif
     check(read_file(dst) == expected, "retry verified");
 }
+
+constexpr MetadataWidths small{1,1,1,1,1};
+constexpr MetadataWidths wide{2,2,2,2,2};
+
+void nested(const fs::path& dir) {
+    // Lengths of both DECIMAL components, the tuple and its embedded
+    // discriminator grow. The numeric payload and sign extension stay put.
+    const auto old_tuple = literal({1,7,6,2,42,0,2,255,255});
+    const auto new_tuple = literal({1,0,7,0,8,0,2,0,42,0,2,0,255,255});
+    const auto old_dynamic = literal({3,42});
+    const auto new_dynamic = literal({3,0,42});
+    const auto old_map = literal({1,3,1,7,5,1,65});
+    const auto new_map = literal({1,0,3,0,1,0,7,5,0,1,0,65});
+    const auto old_set = literal({1,3,1,7});
+    const auto new_set = literal({1,0,3,0,1,0,7});
+    const std::array in{
+        SchemaFieldInput{5,Type::tuple,0,true,false,RecordValueInput{Type::tuple,old_tuple}},
+        SchemaFieldInput{6,Type::dynamic,0,true,false,RecordValueInput{Type::dynamic,old_dynamic}},
+        SchemaFieldInput{7,Type::map,0,true}, SchemaFieldInput{8,Type::set,0,true},
+        SchemaFieldInput{9,Type::list,0,true}};
+    const std::array out{
+        SchemaFieldInput{5,Type::tuple,1,true,false,RecordValueInput{Type::tuple,new_tuple},true},
+        SchemaFieldInput{6,Type::dynamic,4,true,false,RecordValueInput{Type::dynamic,new_dynamic}},
+        SchemaFieldInput{7,Type::map,1,true,false,{},true}, SchemaFieldInput{8,Type::set,8,true},
+        SchemaFieldInput{9,Type::list,8,true}};
+    const std::array<std::optional<RecordValueInput>,5> absent{};
+    const std::array<std::optional<RecordValueInput>,5> present{
+        RecordValueInput{Type::tuple,old_tuple}, RecordValueInput{Type::dynamic,old_dynamic},
+        RecordValueInput{Type::map,old_map}, RecordValueInput{Type::set,old_set},
+        RecordValueInput{Type::list,old_set}};
+    const std::array rows{RecordInput{absent}, RecordInput{present}};
+    const auto source = dir / "nested";
+    const auto dest = dir / "nested-wide";
+    constexpr SchemaCatalogKey choice{{45,2},1,1};
+    const auto old = std::get<Bytes>(encode_schema_records({45,1}, in, rows, SchemaLayout::presence, small));
+    const auto desc = std::get<Bytes>(encode_schema_records(choice.logical, out, {}, SchemaLayout::hybrid_capacity, wide));
+    check(!publish_snapshot(source, old) && !publish_schema_layout(dir, choice, desc), "nested fixtures");
+    const std::array rules{SchemaFieldConstraint{6,true,false}};
+    const auto raw = preview_schema_file(source, dir, choice, {.constraints=rules});
+    check(std::get<DocumentError>(raw).code == Code::constraint_violation &&
+          std::get<DocumentError>(raw).path.logical_index == 0, "raw absence under required constraint");
+    const auto result = migrate_schema_file(source, dir, choice, dest,
+                                            {.constraints=rules, .resolve_defaults=true});
+    const auto& report = std::get<SchemaMigrationReport>(result);
+    check(report.missing_cells == 5 && report.missing_with_default == 2 && report.metadata_widths_changed &&
+          report.target_layout == SchemaLayout::hybrid_capacity, "resolved hybrid conversion");
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_file(dest));
+    const auto cell = [&](auto row, auto id) {
+        return std::get<std::optional<FieldValue>>(reader.resolved_record_field(row, id)).value();
+    };
+    check(!std::get<std::optional<FieldValue>>(reader.record_field(0,5)) &&
+          cell(0,5).bytes == new_tuple && cell(1,5).bytes == new_tuple &&
+          cell(0,6).type == Type::unsigned_integer && cell(0,6).bytes == literal({42}) &&
+          cell(1,7).bytes == new_map && cell(1,8).bytes == new_set && cell(1,9).bytes == new_set,
+          "independent widened payloads");
+    auto changed = out;
+    auto different = new_dynamic;
+    different.back() = std::byte{43};
+    changed[1].default_value = RecordValueInput{Type::dynamic,different};
+    const auto altered = std::get<Bytes>(encode_schema_records(choice.logical, changed, {},
+                                                              SchemaLayout::hybrid_capacity, wide));
+    const SchemaCatalogKey other{choice.logical,2,1};
+    check(!publish_schema_layout(dir, other, altered), "alternative default");
+    const auto incompatible = preview_schema_file(source, dir, other);
+    check(std::get<DocumentError>(incompatible).field_id == 6, "changed default rejected");
+}
+
+void boundaries(const fs::path& dir) {
+    const auto src = dir / "zero";
+    const auto dst = dir / "empty";
+    auto source = original;
+    source.resize(30);
+    source[18] = std::byte{0};
+    write_file(src, source);
+    const std::array rule{SchemaFieldConstraint{99,true}};
+    const auto unknown = migrate_schema_file(src,dir,key,dst,{.constraints=rule});
+    check(std::get<DocumentError>(unknown).field_id == 99 && !fs::exists(dst), "unknown zero-row rule");
+    check(std::get<SchemaMigrationReport>(migrate_schema_file(src,dir,key,dst)).rows == 0 &&
+          read_file(dst) == descriptor(), "zero rows preserve descriptor");
+    auto narrow = descriptor();
+    narrow[28] = std::byte{1};
+    constexpr SchemaCatalogKey choice{{7,2},19,1};
+    check(!publish_schema_layout(dir, choice, narrow), "narrow layout");
+    source = original;
+    source.back() = std::byte{1}; // UINT 256 in row one
+    write_file(src, source);
+    const auto denied = preview_schema_file(src,dir,choice);
+    const auto& e = std::get<DocumentError>(denied);
+    check(e.code == Code::constraint_violation && e.field_id == 4 && e.path.logical_index == 1,
+          "lossy integer narrowing");
+}
+
+void scale(const fs::path& dir, std::size_t count) {
+    const auto src = dir / "many";
+    const auto dst = dir / "indexed";
+    const auto data = literal({65,66,67});
+    const std::array cell{std::optional{RecordValueInput{Type::string,data}}};
+    const std::array fields{SchemaFieldInput{1, Type::string,0}};
+    const std::vector<RecordInput> rows(count, RecordInput{cell});
+    const std::array features{FeatureEnvelope{610,false,literal({42,0,65})}};
+    const auto input = std::get<Bytes>(encode_schema_records({81,1}, fields, rows, SchemaLayout::inline_fields,
+                                                            wide, 8<<20, features));
+    constexpr SchemaCatalogKey choice{{81,2},4,1};
+    const auto target = std::get<Bytes>(encode_schema_records(choice.logical, fields, {},
+                                                             SchemaLayout::offset_tail, wide));
+    check(!publish_snapshot(src,input) && !publish_schema_layout(dir,choice,target), "indexed source");
+    auto ctx = OperationContext::create({.max_live_allocated_bytes = 8<<20});
+    SchemaMigrationOptions options;
+    options.limits.context = ctx;
+    options.limits.list_checkpoint_interval = 4;
+    options.max_bytes = 4<<20;
+    const auto result = migrate_schema_file(src,dir,choice,dst,options);
+    const auto& report = std::get<SchemaMigrationReport>(result);
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_file(dst));
+    const auto usage = ctx->usage();
+    check(report.rows == count && report.target_bytes == fs::file_size(dst) && !reader.validate_all() &&
+          reader.features().size() == 1 && reader.features()[0].payload == features[0].payload &&
+          !usage.live_allocated_bytes && !usage.temp_storage_bytes && usage.peak_allocated_bytes <= (8<<20),
+          "indexed rewrite and preserved envelope");
+    std::printf("rows=%zu source=%zu target=%zu peak=%zu work=%zu\n", count, input.size(),
+                static_cast<std::size_t>(report.target_bytes), static_cast<std::size_t>(usage.peak_allocated_bytes),
+                static_cast<std::size_t>(usage.work));
+}
 } // namespace
 
 int main(int argc, char** argv) {
     baseline();
     comparison();
-    check(argc == 2, "scratch path");
+    check(argc == 2 || argc == 3, "scratch path");
     const fs::path dir(argv[1]);
     check(fs::create_directory(dir), "fresh test directory");
     transaction(dir);
     independent_catalog(dir);
     failures(dir);
+    nested(dir);
+    boundaries(dir);
+    const auto count = argc == 3 ? std::stoul(argv[2]) : 128ul;
+    check(count > 0 && count <= 16384, "scale rows in 1..16384");
+    scale(dir, count);
     fs::remove_all(dir);
 }
