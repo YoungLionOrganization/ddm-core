@@ -12,3 +12,7 @@ add_test(NAME installed_core COMMAND ddm-consumer)
 add_executable(ddm-migration-consumer ../schema_migration.cpp)
 target_link_libraries(ddm-migration-consumer PRIVATE DDM::Core)
 add_test(NAME installed_migration COMMAND ddm-migration-consumer "${CMAKE_CURRENT_BINARY_DIR}/migration")
+
+add_executable(ddm-extraction-consumer ../extraction.cpp)
+target_link_libraries(ddm-extraction-consumer PRIVATE DDM::Core)
+add_test(NAME installed_extraction COMMAND ddm-extraction-consumer "${CMAKE_CURRENT_BINARY_DIR}/extraction")
