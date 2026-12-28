@@ -1342,16 +1342,16 @@ Plan mapping, widths, references, defaults, loss/unsupported cases; validate new
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 ##### 4.2.7.1. Plan source/target schema and identity mapping
+Report added/removed/renamed fields, defaults, required constraints and raw-vs-resolved semantics. Name and alias mapping remains open.
 
-Report added/removed/renamed fields, defaults, required constraints and raw-vs-resolved semantics.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.2.7.1.1. Compare stable field IDs and physical shapes
+[DDM-05 evidence](docs/SCHEMA-MIGRATION.md) covers the standalone catalog path in tests/schema_migration.cpp.
 
 ##### 4.2.7.2. Plan logical and physical conversions independently
+Decode old nested context then encode new context for RECORD/LIST/MAP/SET/DECIMAL/REFERENCE; never copy context-dependent raw bytes blindly. Registry and container identity remapping remains open.
 
-Decode old nested context then encode new context for RECORD/LIST/MAP/SET/DECIMAL/REFERENCE; never copy context-dependent raw bytes blindly.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.2.7.2.1. Reframe supported built-in values and defaults
+[DDM-05 evidence](docs/SCHEMA-MIGRATION.md) covers the standalone catalog path in tests/schema_migration.cpp.
 
 ##### 4.2.7.3. Report rewrite scope, cost and data-loss risk
 
@@ -1363,14 +1363,14 @@ Dry-run must not modify file; lossless is default; unsupported conversions fail.
 
 Revalidate constraints, stable identity and semantic equality; preserve old document on failure.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+[DDM-05](docs/SCHEMA-MIGRATION.md) verifies the reopened descriptor, raw and resolved records and caller rules before create-only publication through DDM-04. See src/schema_migration.cpp and tests/schema_migration.cpp.
 
 
 #### 4.2.8. Add independent migration and catalog vectors for incompatible and compatible revisions
+Test absent vs default vs explicit NULL, unknown constraints, nested registry remap and zero-row descriptors. Nested registry remapping remains open.
 
-Test absent vs default vs explicit NULL, unknown constraints, nested registry remap and zero-row descriptors.
-
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+##### 4.2.8.1. Check literal schema revisions and catalog entries
+[DDM-05 evidence](docs/SCHEMA-MIGRATION.md) covers the standalone catalog path in tests/schema_migration.cpp.
 
 ### 4.3. Objects, references and portable identity
 

@@ -12,7 +12,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Area | Status | Verified implementation and remaining work |
 | --- | --- | --- |
 | StandardDDM | PARTIALLY_IMPLEMENTED | Enumerate document-local field declarations and resolve nested records from the required list-registry descriptor. Atomically declare IDs, rename declarations and update root payloads. Replace values along registered RECORD paths while preserving siblings, dynamic type tags, source widths and optional envelopes. Explicit metadata width changes rewrite nested framing with unchanged field identities. Required type registries persist namespaced scalar and compound definitions. List edits, automatic width growth and streaming field output remain open. |
-| SchemaDDM | PARTIALLY_IMPLEMENTED | Inspect physical mode and fields separately from the logical revision. Apply required, nullable, type, length, item-count and exact numeric constraints to selected records. Hybrid mode 12 combines presence and validity planes, bounded slots and overflow. Migration matches field IDs across revisions and preserves absent, explicit NULL and empty values. Independent fixtures cover both behaviors. Migrate built-in compound framing and its defaults across metadata widths. The file catalog persists independent physical layout IDs and revisions for zero-record descriptors. Catalog policy metadata, reference remapping and mixed physical layouts within one file remain open. |
+| SchemaDDM | PARTIALLY_IMPLEMENTED | Inspect physical mode and fields separately from the logical revision. Apply required, nullable, type, length, item-count and exact numeric constraints to selected records. Hybrid mode 12 combines presence and validity planes, bounded slots and overflow. Migration matches field IDs across revisions and preserves absent, explicit NULL and empty values. Independent fixtures cover both behaviors. Migrate built-in compound framing and its defaults across metadata widths. The file catalog persists independent physical layout IDs and revisions for zero-record descriptors. [DDM-05](SCHEMA-MIGRATION.md) verifies and publishes migrations to a fresh path. Catalog policy metadata, reference remapping and mixed physical layouts within one file remain open. |
 | PackedDDM | PARTIALLY_IMPLEMENTED | A pinned vector now asserts exact writer bytes for fixed sequences. General arbitrary-width packing, frame-of-reference encoding and workload-aware layout selection remain open. |
 | ContainerDDM | PARTIALLY_IMPLEMENTED | Insert, replace, remove and reorder stored sections by ID, preserving opaque payloads. Generated field children validate references in the finished parent. Independent vectors check directory writing and authentication. Cross-container object identities and relocation remain open. |
 | ImmutableDDM | PARTIALLY_IMPLEMENTED | Store fixed-size SHA-256-addressed blocks, reuse existing identities, persist the manifest and verify Merkle roots before restoring a fresh snapshot. File capture and restore transfer one block at a time. Restoration validates the complete staged DDM file before publication. Snapshot naming, retention, catalog operations and safe garbage collection remain open. |
@@ -26,6 +26,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
+
+### DDM-05 catalog migration (4.2.7–8)
+
+[API and measurements](SCHEMA-MIGRATION.md) record f7cb1ea, the independent
+revision and catalog bytes, the 16,384-row run and installed consumers.
+Standalone schema files now support comparison, preview and verified
+create-only migration. Names, custom registry mapping and external reference
+remapping remain outside this path.
 
 ### DDM-04 safe publication and recovery
 
