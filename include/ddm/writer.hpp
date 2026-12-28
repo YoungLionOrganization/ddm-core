@@ -48,6 +48,21 @@ struct MetadataWidths {
     TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions,
     std::size_t max_payload_bytes = 64 * 1024 - 1);
 
+struct StreamedScalarField {
+    std::uint64_t id;
+    std::string_view name;
+    ValueType type;
+    std::istream& input;
+    std::uint64_t length;
+};
+
+// StandardDDM 1.1, direct STRING, BYTES, INT, UINT, BOOL and NULL.
+// Inputs can share a stream. Discard partial output on any failure.
+[[nodiscard]] std::optional<DocumentError> write_standard_scalar_fields(
+    std::span<const StreamedScalarField> fields, std::ostream& output,
+    std::uint64_t max_output_bytes = 64 * 1024 * 1024,
+    std::shared_ptr<OperationContext> context = {});
+
 struct StreamedBytesField {
     std::uint64_t id;
     std::string_view name;

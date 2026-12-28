@@ -8,6 +8,7 @@
 #include "header.hpp"
 #include "width_plan.hpp"
 #include "stream_io.hpp"
+#include "scalar_stream.hpp"
 
 #include <algorithm>
 #include <array>
@@ -200,9 +201,10 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
                          FieldValidation::standalone, context);
 }
 
-std::optional<DocumentError> write_standard_bytes_fields(
-    std::span<const StreamedBytesField> fields, std::ostream& output,
-    std::uint64_t max_output_bytes, std::shared_ptr<OperationContext> context) {
+template<class Field>
+static std::optional<DocumentError> write_scalar_root(
+    std::span<const Field> fields, std::ostream& output,
+    std::uint64_t max_output_bytes, const std::shared_ptr<OperationContext>& context) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         using Code = DocumentErrorCode;
         detail::context_checkpoint(context);
@@ -211,6 +213,12 @@ std::optional<DocumentError> write_standard_bytes_fields(
         std::uint64_t largest = 0;
         for (const auto& field : fields) {
             detail::context_checkpoint(context);
+            try {
+                detail::scalar_type(static_cast<std::uint64_t>(field.type), field.length, 0);
+            } catch (DocumentError& error) {
+                error.field_id = error.path.field_id = field.id;
+                throw;
+            }
             max_id = std::max(max_id, field.id);
             largest = std::max(largest, field.length);
             max_length = std::max<std::uint64_t>({max_length, field.length, field.name.size()});
@@ -219,7 +227,7 @@ std::optional<DocumentError> write_standard_bytes_fields(
         const auto length = min_uint_width(max_length);
         const MetadataWidths widths{id, 1, length, id, length};
         // Reuse the validated registry encoder. Only its empty body count
-        // changes, since every stored value has the unrestricted BYTES type.
+        // changes. Values are checked incrementally during transfer.
         OperationContext::AllocationLease prefix_lease;
         auto planned = encode_fields(fields, std::span<const FieldInput>{}, {}, 1,
                                      static_cast<std::size_t>(std::min<std::uint64_t>(max_output_bytes, 65535 + 8)),
@@ -262,6 +270,7 @@ std::optional<DocumentError> write_standard_bytes_fields(
             if (auto error = writer.write_uint_le(length, field.length)) {
                 return error;
             }
+            detail::Utf8State utf8;
             for (std::uint64_t copied = 0; copied < field.length;) {
                 detail::context_checkpoint(context, writer.position(), field.id);
                 const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(field.length - copied, chunk));
@@ -271,7 +280,15 @@ std::optional<DocumentError> write_standard_bytes_fields(
                     error->path.field_id = field.id;
                     return error;
                 }
+                try {
+                    detail::validate_chunk(utf8, field.type, bytes, writer.position(), field.length - copied);
+                } catch (DocumentError& error) {
+                    error.field_id = error.path.field_id = field.id;
+                    throw;
+                }
+                detail::context_checkpoint(context, writer.position(), field.id);
                 if (auto error = writer.write_bytes(bytes)) {
+                    error->field_id = error->path.field_id = field.id;
                     return error;
                 }
                 copied += n;
@@ -279,6 +296,18 @@ std::optional<DocumentError> write_standard_bytes_fields(
         }
         return std::nullopt;
     });
+}
+
+std::optional<DocumentError> write_standard_bytes_fields(
+    std::span<const StreamedBytesField> fields, std::ostream& output,
+    std::uint64_t max_output_bytes, std::shared_ptr<OperationContext> context) {
+    return write_scalar_root(fields, output, max_output_bytes, context);
+}
+
+std::optional<DocumentError> write_standard_scalar_fields(
+    std::span<const StreamedScalarField> fields, std::ostream& output,
+    std::uint64_t max_output_bytes, std::shared_ptr<OperationContext> context) {
+    return write_scalar_root(fields, output, max_output_bytes, context);
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(

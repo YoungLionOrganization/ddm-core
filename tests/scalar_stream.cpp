@@ -109,6 +109,77 @@ void malformed() {
     const auto bounded = std::get<DocumentReader>(DocumentReader::open_memory(mixed,limits));
     check(bounded.validate_scalar_fields()->code == Code::resource_limit, "full validation byte cap");
 }
+
+const auto payload = raw(literal({0xe2,0x82,0xac,1,2,3,4,5,6,7,8,255,0,0}));
+auto fields(std::istream& in) {
+    return std::array{StreamedScalarField{1,"s",Type::string,in,3},
+                      StreamedScalarField{2,"b",Type::bytes,in,0},
+                      StreamedScalarField{3,"i",Type::integer,in,9},
+                      StreamedScalarField{4,"u",Type::unsigned_integer,in,1},
+                      StreamedScalarField{5,"f",Type::boolean,in,1},
+                      StreamedScalarField{6,"n",Type::null,in,0}};
+}
+
+void writing() {
+    Forward source_bytes(payload+"!");
+    std::istream in(&source_bytes);
+    std::ostringstream out;
+    check(!write_standard_scalar_fields(fields(in),out,68) && in.get()=='!' && out.str()==raw(mixed),
+          "exact mixed output");
+    std::istringstream data(raw(literal({0,255,97,98,99})));
+    const std::array bytes{StreamedScalarField{1,"data",Type::bytes,data,5},
+                           StreamedScalarField{2,"empty",Type::bytes,data,0}};
+    std::ostringstream other;
+    check(!write_standard_scalar_fields(bytes,other) && other.str()==raw(byte_fields), "exact BYTES output");
+    std::istringstream untouched(payload);
+    auto items = fields(untouched);
+    const auto reject = [&](Code code,std::uint64_t limit=1000) {
+        std::ostringstream output;
+        const auto error = write_standard_scalar_fields(items,output,limit);
+        check(error && error->code==code && output.str().empty() && untouched.tellg()==0, "preflight failure");
+    };
+    reject(Code::resource_limit,67);
+    items[5].length = 1;
+    reject(Code::invalid_structure);
+    items[5].length = 0;
+    items[2].length = 0;
+    reject(Code::invalid_structure);
+    items[2].length = 9;
+    items[4].type = Type::tuple;
+    reject(Code::unsupported_feature);
+    items[4].type = Type::boolean;
+    items[4].id = 3;
+    reject(Code::invalid_structure);
+    items[4].id = 5;
+    items[4].name = "\xff";
+    reject(Code::invalid_utf8);
+    items[4].name = "f";
+    items[0].length = UINT64_MAX;
+    reject(Code::resource_limit,UINT64_MAX);
+
+    std::istringstream text(std::string(65535,'a')+"\xf0\x9f\x98\x80"+std::string(1,'\0'));
+    const std::array split{StreamedScalarField{256,"split",Type::string,text,65540}};
+    std::ostringstream result;
+    check(!write_standard_scalar_fields(split,result), "split UTF-8 across writer chunks");
+    const auto encoded = result.str();
+    ReadLimits limits;
+    limits.max_value_bytes = 2;
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(std::as_bytes(std::span{encoded}),limits));
+    std::ostringstream copied;
+    check(reader.info().id_width == 2 && reader.info().length_width == 3 &&
+          std::get<std::optional<ScalarFieldInfo>>(reader.stream_scalar_field(256,copied))->length==65540 &&
+          copied.str()==text.str(), "width growth and embedded zero");
+    std::istringstream truncated("a");
+    std::ostringstream sink;
+    const auto short_read = write_standard_scalar_fields(fields(truncated),sink);
+    check(short_read && short_read->code==Code::truncated_input && short_read->field_id==1,
+          "short source");
+    std::istringstream invalid(payload.substr(0,13)+char(2));
+    const auto bad = write_standard_scalar_fields(fields(invalid),sink);
+    check(bad && bad->code==Code::invalid_structure && bad->offset==65 && bad->field_id==5, "bad BOOL");
+    sink.setstate(std::ios::badbit);
+    check(write_standard_scalar_fields(fields(untouched),sink)->code==Code::io_error, "failed output");
+}
 void baseline() {
     for (const auto* bytes : {&target,&byte_fields,&mixed}) {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*bytes));
@@ -121,4 +192,4 @@ void baseline() {
     check(std::get<bool>(reader.stream_bytes_field(2,out)) && out.str().empty(), "empty BYTES");
 }
 }
-int main() { baseline(); reading(); malformed(); }
+int main() { baseline(); reading(); malformed(); writing(); }
