@@ -16,3 +16,7 @@ add_test(NAME installed_migration COMMAND ddm-migration-consumer "${CMAKE_CURREN
 add_executable(ddm-extraction-consumer ../extraction.cpp)
 target_link_libraries(ddm-extraction-consumer PRIVATE DDM::Core)
 add_test(NAME installed_extraction COMMAND ddm-extraction-consumer "${CMAKE_CURRENT_BINARY_DIR}/extraction")
+
+add_executable(ddm-merge-consumer ../merge.cpp)
+target_link_libraries(ddm-merge-consumer PRIVATE DDM::Core)
+add_test(NAME installed_merge COMMAND ddm-merge-consumer "${CMAKE_CURRENT_BINARY_DIR}/merge")
