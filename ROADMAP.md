@@ -410,8 +410,10 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 6.1.7.4 Implement tuple replacement and nested path resolution — verified evidence: include/ddm/writer.hpp, src/writer.cpp, tests/document.cpp (`test_standard_nested_and_list_mutations`: unambiguous field names/IDs, mixed RECORD/MAP/LIST/TUPLE/UNION/DYNAMIC paths and width growth policy) — [Architecture L1856–L1860](ARCHITECTURE.md#L1856-L1860)
   - [ ] 6.1.8 Add streaming field reader and writer with nested cursor — [Architecture L1863–L1867](ARCHITECTURE.md#L1863-L1867)
     - [x] 6.1.8.1 Define begin document/registry/field and finish lifecycle — [Architecture L1869–L1873](ARCHITECTURE.md#L1869-L1873)
-    - [ ] 6.1.8.2 Implement chunked field payload write and bounded read — [Architecture L1875–L1879](ARCHITECTURE.md#L1875-L1879)
-    - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1881–L1885](ARCHITECTURE.md#L1881-L1885)
+    - [ ] 6.1.8.2 Implement chunked field payload write and bounded read — [Architecture L1875–L1876](ARCHITECTURE.md#L1875-L1876)
+      - [x] 6.1.8.2.1 Stream direct StandardDDM scalar fields with known lengths — [Architecture L1878–L1879](ARCHITECTURE.md#L1878-L1879)
+    - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1881–L1882](ARCHITECTURE.md#L1881-L1882)
+      - [x] 6.1.8.3.1 Verify staged scalar roots before create-only publication — [Architecture L1884–L1885](ARCHITECTURE.md#L1884-L1885)
   - [x] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1888–L1892](ARCHITECTURE.md#L1888-L1892)
 
 - [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts — [Architecture L1894–L1896](ARCHITECTURE.md#L1894-L1896)
