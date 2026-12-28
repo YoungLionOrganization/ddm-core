@@ -37,7 +37,7 @@ test_sources = $(1)
 endif
 
 TEST_TARGETS = test-binary test-document test-transforms test-lazy test-view test-integer \
-               test-decimal test-blob-stream test-revisions test-compression test-numeric
+               test-decimal test-blob-stream test-revisions test-compression test-numeric test-schema-migration
 .PHONY: test-suite $(TEST_TARGETS)
 test-suite: $(TEST_TARGETS)
 
@@ -52,9 +52,11 @@ test-blob-stream: $(call test_sources,$(DOCUMENT_SRCS) src/profile_writer.cpp sr
 test-revisions: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
 test-compression: $(call test_sources,src/compression.cpp src/transform.cpp) tests/compression.cpp
 test-numeric: $(call test_sources,$(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/semantic_delta.cpp src/writer.cpp src/profile_writer.cpp) tests/numeric.cpp
+test-schema-migration: $(call test_sources,$(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/schema_catalog.cpp src/schema_migration.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/schema_migration.cpp
 
 test-document: test_argument = standard.ddm
 test-revisions: test_argument = revisions
+test-schema-migration: test_argument = migration
 test-view: test_argument = view.ddm
 $(TEST_TARGETS):
 	@set -eu; scratch=$$(mktemp -d); trap 'rm -rf "$$scratch"' EXIT; \

@@ -7,3 +7,8 @@ add_executable(ddm-consumer main.cpp)
 target_link_libraries(ddm-consumer PRIVATE DDM::Core)
 enable_testing()
 add_test(NAME installed_core COMMAND ddm-consumer)
+
+# Run the same file transactions with only the installed public headers.
+add_executable(ddm-migration-consumer ../schema_migration.cpp)
+target_link_libraries(ddm-migration-consumer PRIVATE DDM::Core)
+add_test(NAME installed_migration COMMAND ddm-migration-consumer "${CMAKE_CURRENT_BINARY_DIR}/migration")
