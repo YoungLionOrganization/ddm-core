@@ -82,6 +82,42 @@ void relocation() {
     auto empty = std::get<std::optional<DocumentReader>>(reader.section(7));
     check(empty && !empty->info().entry_count && !reader.validate_all(), "reopened authenticated child");
 }
+void rejections() {
+    ExtractionOptions take;
+    take.relocation = policy;
+    take.limits.section_key = resolve;
+    MergeOptions combine;
+    combine.relocation = policy;
+    combine.limits.section_key = resolve;
+    auto short_envelope = single;
+    short_envelope.resize(23+36);
+    short_envelope[22] = std::byte{36};
+    check(std::get<DocumentError>(extract_container(short_envelope,roots,take)).code ==
+          Code::invalid_structure, "empty ciphertext");
+    if (!aes_gcm_available()) return;
+    constexpr std::array<Id,1> only_plain{9};
+    // Unknown key, changed ID, profile, required flag, nonce, tag or ciphertext.
+    for (std::size_t position : std::array<std::size_t,7>{89,23,24,25,97,109,142}) {
+        auto bytes = pair_bytes;
+        bytes[position] ^= position == 24 ? std::byte{3} : std::byte{1};
+        const auto reason = position == 89 ? Code::key_unavailable : Code::integrity_failure;
+        const auto id = position == 23 ? Id{6} : Id{7};
+        const auto result = plan_container_extraction(bytes,only_plain,take);
+        const auto& e = std::get<DocumentError>(result);
+        check(e.code == reason && e.offset == 89 && e.path.section_chain == std::vector<Id>{id},
+              "validate omitted encrypted source with stored offset");
+        const auto other = join({prefix,literal({1,8,1,1,23,61}),target});
+        const auto m = std::get<DocumentError>(merge_containers(other,bytes,combine));
+        check(m.code == reason && m.offset == 89, "invalid incoming authentication");
+    }
+    take.limits.section_key = [](Id) { return std::optional<Aes256Key>{}; };
+    check(std::get<DocumentError>(extract_container(single,roots,take)).code == Code::key_unavailable,
+          "resolver refuses");
+    take.limits.section_key = resolve;
+    take.limits.max_value_bytes = 17;
+    check(std::get<DocumentError>(extract_container(single,roots,take)).code == Code::resource_limit,
+          "bounded authenticated child");
+}
 void baseline() {
     bool called = false;
     ReadLimits limits;
@@ -103,4 +139,4 @@ void baseline() {
     }
 }
 }
-int main() { baseline(); relocation(); }
+int main() { baseline(); relocation(); rejections(); }
