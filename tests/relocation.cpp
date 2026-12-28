@@ -211,6 +211,89 @@ void scale(std::size_t count) {
     }
     check(!ctx->usage().live_allocated_bytes, "released authenticated allocations");
 }
+
+void verify_disk(const fs::path& path, const Bytes& expected_bytes) {
+    std::ifstream file(path,std::ios::binary);
+    Bytes actual(expected_bytes.size());
+    check(file.read(reinterpret_cast<char*>(actual.data()),static_cast<std::streamsize>(actual.size())) &&
+          file.peek()==EOF && actual==expected_bytes, "exact stored result");
+    ReadLimits limits;
+    limits.section_key = resolve;
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_file(path,limits));
+    check(!reader.validate_all() && !std::get<std::optional<DocumentReader>>(reader.section(7))->info().entry_count,
+          "authenticate published result");
+}
+
+void publication(const fs::path& dir) {
+    check(fs::create_directory(dir), "fresh test path");
+    const auto path = dir / "subset.ddm";
+    const auto merged = dir / "merged.ddm";
+    ExtractionOptions take;
+    take.relocation = policy;
+    take.limits.section_key = resolve;
+    MergeOptions combine;
+    combine.relocation = policy;
+    combine.limits.section_key = resolve;
+    if (!aes_gcm_available()) {
+        check(std::get<DocumentError>(publish_container_extraction(path,pair_bytes,roots,take)).code ==
+              Code::provider_unavailable &&
+              std::get<DocumentError>(publish_container_merge(merged,plain,single,combine)).code ==
+              Code::provider_unavailable && fs::remove(dir), "no output without provider");
+        return;
+    }
+    auto input = pair_bytes;
+    check(std::get<ExtractionPlan>(plan_container_extraction(input,roots,take)).output_bytes == 77 &&
+          std::get<MergePlan>(plan_container_merge(plain,single,combine)).output_bytes == 143 &&
+          fs::is_empty(dir), "preview without staging");
+    const auto deny = [&](Code reason) {
+        const auto result = publish_container_extraction(path,input,roots,take);
+        check(std::get<DocumentError>(result).code == reason && fs::is_empty(dir), "no subset residue");
+        if (const auto& ctx = take.limits.context)
+            check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes, "release subset charges");
+    };
+    input.back() ^= std::byte{1};
+    deny(Code::integrity_failure);
+    input = pair_bytes;
+    take.max_output_bytes = 76;
+    deny(Code::resource_limit);
+    take.max_output_bytes = 77;
+    take.limits.context = OperationContext::create({.max_live_allocated_bytes=1});
+    deny(Code::resource_limit);
+    take.limits.context = OperationContext::create({.max_temp_storage_bytes=76});
+    deny(Code::resource_limit);
+    const auto interrupted = OperationContext::create();
+    take.limits.context = interrupted;
+    take.limits.trace_read = [&](auto,auto) {
+        if (interrupted->usage().temp_storage_bytes) interrupted->cancel();
+    };
+    deny(Code::cancelled);
+    check(interrupted->usage().peak_temp_storage_bytes == 77, "canceled during staged validation");
+    take.limits.trace_read = {};
+    take.limits.context = OperationContext::create({.max_temp_storage_bytes=77});
+
+    const auto ctx = OperationContext::create({.max_temp_storage_bytes=143});
+    combine.limits.context = ctx;
+    combine.limits.section_key = [&](Id id) {
+        return ctx->usage().temp_storage_bytes ? std::optional<Aes256Key>{} : resolve(id);
+    };
+    check(std::get<DocumentError>(publish_container_merge(merged,plain,single,combine)).code ==
+          Code::key_unavailable && ctx->usage().peak_temp_storage_bytes == 143 &&
+          !ctx->usage().temp_storage_bytes && !ctx->usage().live_allocated_bytes && fs::is_empty(dir),
+          "key denied on staged reopen");
+    combine.limits.section_key = resolve;
+    check(std::get<MergePlan>(publish_container_merge(merged,plain,single,combine)).output_bytes == 143 &&
+          std::get<ExtractionPlan>(publish_container_extraction(path,input,roots,take)).output_bytes == 77 &&
+          input == pair_bytes, "fresh retry");
+    check(std::get<DocumentError>(publish_container_merge(path,plain,single,combine)).code ==
+          Code::destination_exists &&
+          std::get<DocumentError>(publish_container_extraction(merged,input,roots,take)).code ==
+          Code::destination_exists, "preserve both destinations");
+    verify_disk(path,single);
+    verify_disk(merged,pair_bytes);
+    check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes &&
+          !take.limits.context->usage().live_allocated_bytes && !take.limits.context->usage().temp_storage_bytes &&
+          fs::remove(path) && fs::remove(merged) && fs::remove(dir), "publication cleanup");
+}
 void baseline() {
     bool called = false;
     ReadLimits limits;
@@ -236,6 +319,8 @@ int main(int argc, char** argv) {
     baseline();
     relocation();
     rejections();
+    check(argc >= 2, "scratch path");
+    publication(argv[1]);
     if (aes_gcm_available()) {
         dependencies();
         scale(argc == 3 ? std::stoul(argv[2]) : 32ul);
