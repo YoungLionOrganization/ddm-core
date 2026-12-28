@@ -20,3 +20,7 @@ add_test(NAME installed_extraction COMMAND ddm-extraction-consumer "${CMAKE_CURR
 add_executable(ddm-merge-consumer ../merge.cpp)
 target_link_libraries(ddm-merge-consumer PRIVATE DDM::Core)
 add_test(NAME installed_merge COMMAND ddm-merge-consumer "${CMAKE_CURRENT_BINARY_DIR}/merge")
+
+add_executable(ddm-relocation-consumer ../relocation.cpp)
+target_link_libraries(ddm-relocation-consumer PRIVATE DDM::Core)
+add_test(NAME installed_relocation COMMAND ddm-relocation-consumer "${CMAKE_CURRENT_BINARY_DIR}/relocation")
