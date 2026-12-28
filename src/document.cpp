@@ -378,7 +378,28 @@ struct DocumentReader::ValidationBudget {
     }
 };
 
+// Attached only to private direct children opened for this validation.
+struct DocumentReader::ReferenceCollector {
+    SectionGraph graph;
+    std::size_t limit;
+
+    void record(std::uint64_t section, std::uint64_t target, std::uint64_t offset) {
+        auto& edges = graph.edges;
+        if (edges.size() >= limit) throw DocumentError{Code::resource_limit, offset, std::nullopt};
+        if (edges.size() == edges.capacity()) {
+            const auto next = edges.empty() ? 1 : edges.size() + std::min(edges.size(), limit - edges.size());
+            // Account for both buffers while reserve moves the edges.
+            detail::require_status(graph.allocation.add(next * sizeof(SectionEdge)), offset);
+            edges.reserve(next);
+            detail::require_status(graph.allocation.resize_to(edges.capacity() * sizeof(SectionEdge)), offset);
+        }
+        edges.push_back({section, target});
+    }
+};
+
 struct DocumentReader::State {
+    ReferenceCollector* references = nullptr;
+    std::uint64_t section_id = 0;
     explicit State(ReadLimits requested) : limits(std::move(requested)) {}
 
     ReadLimits limits;
@@ -2656,6 +2677,10 @@ struct DocumentReader::State {
         if (!known_profile(parent->sections[target->second].profile)) {
             fail(Code::unsupported_feature, offset);
         }
+        if (references) {
+            if (limits.context) detail::require_status(limits.context->charge_reference(), offset);
+            references->record(section_id, id, offset);
+        }
         return id;
     }
 
@@ -4429,7 +4454,7 @@ DocumentResult<std::optional<DocumentReader>> DocumentReader::section(std::uint6
 }
 
 DocumentResult<std::optional<DocumentReader>>
-DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
+DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget, ReferenceCollector* collector) const {
     using Result = DocumentResult<std::optional<DocumentReader>>;
     return detail::translate_document_result([&]() -> Result {
         state_->checkpoint(0);
@@ -4470,6 +4495,8 @@ DocumentReader::open_section(std::uint64_t id, ValidationBudget* budget) const {
         }
         auto child = std::make_shared<State>(state_->limits);
         child->parent = state_;
+        child->references = collector;
+        child->section_id = id;
         child->parent_offset = item->offset;
         child->depth = state_->depth + 1;
         child->size = item->length;
@@ -5644,6 +5671,30 @@ DocumentResult<std::optional<StoredDeltaEdit>> DocumentReader::delta_edit(std::u
     return result;
 }
 
+DocumentResult<SectionGraph> DocumentReader::section_dependencies(std::size_t max_references) const {
+    return detail::translate_document_result([&]() -> DocumentResult<SectionGraph> {
+        if (profile() != Profile::container) return DocumentError{Code::invalid_structure, 6, std::nullopt};
+        const auto& limits = state_->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                                limits.max_reader_allocation_bytes, limits.context);
+        ReferenceCollector collector{{}, max_references};
+        auto& graph = collector.graph;
+        collector.limit = std::min(collector.limit, graph.edges.max_size());
+        auto [status, lease] = OperationContext::AllocationLease::acquire(limits.context, 0);
+        detail::require_status(status);
+        graph.allocation = std::move(lease);
+        if (auto error = validate(budget, &collector)) return *error;
+        auto key = [&](SectionEdge edge) {
+            if (limits.context) detail::require_status(limits.context->charge_work(1));
+            return edge;
+        };
+        std::ranges::sort(graph.edges, {}, key);
+        auto duplicates = std::ranges::unique(graph.edges, {}, key);
+        graph.edges.erase(duplicates.begin(), duplicates.end());
+        return std::move(graph);
+    });
+}
+
 std::optional<DocumentError> DocumentReader::validate_all() const {
     auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         auto budget = ValidationBudget::create(
@@ -5657,7 +5708,7 @@ std::optional<DocumentError> DocumentReader::validate_all() const {
     return error;
 }
 
-std::optional<DocumentError> DocumentReader::validate(ValidationBudget& budget) const {
+std::optional<DocumentError> DocumentReader::validate(ValidationBudget& budget, ReferenceCollector* collector) const {
     auto error = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         budget.checkpoint(0);
         if (state_->profile == Profile::delta) {
@@ -5669,7 +5720,7 @@ std::optional<DocumentError> DocumentReader::validate(ValidationBudget& budget) 
             for (const auto& entry : state_->sections) {
                 budget.checkpoint(entry.offset);
                 budget.visit(entry.offset);
-                auto result = open_section(entry.id, &budget);
+                auto result = open_section(entry.id, &budget, collector);
                 if (const auto* err = std::get_if<DocumentError>(&result)) {
                     return *err;
                 }

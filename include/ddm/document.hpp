@@ -179,6 +179,16 @@ struct BlobSplicePlan {
     bool operator==(const BlobSplicePlan&) const = default;
 };
 
+struct SectionEdge {
+    std::uint64_t source, target;
+    auto operator<=>(const SectionEdge&) const = default;
+};
+
+struct SectionGraph {
+    OperationContext::AllocationLease allocation;
+    std::vector<SectionEdge> edges;
+};
+
 struct SectionInfo {
     std::uint64_t id;
     std::uint64_t profile;
@@ -263,6 +273,10 @@ public:
 
     // Directory order. The span borrows storage from this reader and its copies.
     [[nodiscard]] std::span<const SectionInfo> sections() const noexcept;
+    // Validate all children. Return sorted unique immediate section pairs.
+    // The cap counts decoded references before deduplication.
+    [[nodiscard]] DocumentResult<SectionGraph> section_dependencies(
+        std::size_t max_references = 1'000'000) const;
     // Directory order, one open child at a time. Unknown optional sections
     // have a null child. Copy the reader to retain it beyond the call.
     using SectionVisitor = std::function<bool(const SectionInfo&, const DocumentReader*)>;
@@ -431,6 +445,7 @@ public:
 private:
     struct State;
     struct ValidationBudget;
+    struct ReferenceCollector;
     friend class LazyReader;
     DocumentResult<std::optional<FieldValueView>>
     field_path_view(std::uint64_t id, std::span<const std::uint64_t> path) const;
@@ -438,8 +453,8 @@ private:
     std::size_t metadata_charge() const;
     DocumentResult<std::uint64_t> reference_target(const DocumentReader&, const FieldValue&) const;
     [[nodiscard]] DocumentResult<std::optional<DocumentReader>>
-    open_section(std::uint64_t id, ValidationBudget* budget) const;
-    [[nodiscard]] std::optional<DocumentError> validate(ValidationBudget& budget) const;
+    open_section(std::uint64_t id, ValidationBudget* budget, ReferenceCollector* collector = nullptr) const;
+    [[nodiscard]] std::optional<DocumentError> validate(ValidationBudget& budget, ReferenceCollector* collector = nullptr) const;
     [[nodiscard]] FieldValueView load_value_view(
         std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length,
         std::size_t depth = 0) const;

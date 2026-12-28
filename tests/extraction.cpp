@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // DDM-06, 4.3.5 and 4.3.6. Independent byte expectations.
 #include "ddm/document.hpp"
+#include "ddm/writer.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -45,7 +46,50 @@ const Bytes source = join({prefix, literal({3,7,1,1,33,25, 4,255,0,58,1, 9,1,1,5
                            link_child,literal({0xab}),target});
 const Bytes expected = join({prefix, literal({2,7,1,1,28,25, 9,1,1,53,61}),link_child,target});
 constexpr std::array<Id,1> roots{7};
+// Repeated nested 7 -> 265, self loop, back edge and a shared target.
+// Inner section 7 -> 9 belongs to a separate scope.
+Bytes cycles() {
+    const auto tuple = literal({3,21,2,9,1,21,2,9,1,21,2,7,0});
+    const auto back = literal({7,0});
+    const std::array tuple_def{FieldDefinition{1,"items",ValueType::tuple}};
+    const std::array ref_def{FieldDefinition{1,"next",ValueType::reference}};
+    const std::array items{FieldInput{1,tuple}};
+    const std::array next{FieldInput{1,back}};
+    constexpr MetadataWidths widths{1,1,1,2,1};
+    const std::array children{ContainerFieldSection{7,true,tuple_def,items,widths},
+                              ContainerFieldSection{265,false,ref_def,next,widths},
+                              ContainerFieldSection{8,true,ref_def,next,widths}};
+    const std::array nested{ContainerSection{9,20,true,expected}};
+    return std::get<Bytes>(encode_container_with_fields(nested,children));
+}
 
+void scopes() {
+    const auto bytes = cycles();
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    const auto all = std::get<SectionGraph>(reader.section_dependencies(5));
+    check(all.edges == std::vector<SectionEdge>{{7,7},{7,265},{8,7},{265,7}}, "scoped unique edges");
+    check(std::get<DocumentError>(reader.section_dependencies(4)).code == Code::resource_limit,
+          "cap before deduplication");
+    check(!reader.validate_all(), "ordinary validation after graph failure");
+    auto nested = std::get<std::optional<DocumentReader>>(reader.section(9)).value();
+    check(std::get<SectionGraph>(nested.section_dependencies()).edges ==
+          std::vector<SectionEdge>{{7,9}}, "separate inner graph");
+    for (auto id : {4,6}) {
+        auto bad = source;
+        bad[57] = static_cast<std::byte>(id);
+        auto invalid = std::get<DocumentReader>(DocumentReader::open_memory(bad));
+        const auto error = std::get<DocumentError>(invalid.section_dependencies());
+        check(error.code == (id == 4 ? Code::unsupported_feature : Code::invalid_structure) &&
+              error.path.section_chain == std::vector<Id>{7}, "unknown or missing target");
+    }
+}
+
+void graph() {
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(source));
+    auto graph = std::get<SectionGraph>(reader.section_dependencies());
+    check(graph.edges == std::vector<SectionEdge>{{7,9}}, "direct edge");
+    check(std::get<DocumentError>(reader.section_dependencies(0)).code == Code::resource_limit, "edge limit");
+}
 void baseline() {
     for (const auto* input : {&source,&expected}) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*input));
@@ -62,4 +106,4 @@ void baseline() {
           error->path.section_chain == std::vector<Id>{7}, "dangling without dependency");
 }
 }
-int main() { baseline(); }
+int main() { baseline(); graph(); scopes(); }
