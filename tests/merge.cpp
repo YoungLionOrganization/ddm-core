@@ -115,6 +115,25 @@ void widening() {
           std::vector<SectionEdge>{{1,1},{1,2},{2,1}}, "disjoint cyclic graph");
 }
 
+void profile_policy() {
+    const auto both = std::get<ContainerMerge>(merge_containers(incoming,incoming));
+    check(both.plan.dependencies.edges == std::vector<SectionEdge>{{1,2},{7,9}},
+          "identical graphs retain separate namespaces");
+    const std::array fields{SchemaFieldInput{1,ValueType::unsigned_integer,1}};
+    const auto schema = std::get<Bytes>(encode_schema_records(
+        {55,2},fields,{},SchemaLayout::presence,{1,1,1,1,1}));
+    const auto file = [&](Id id) {
+        const std::array list{ContainerSection{id,2,true,schema}};
+        return std::get<Bytes>(encode_container(list));
+    };
+    const auto conflict = merge_containers(incoming,file(9));
+    check(std::get<DocumentError>(conflict).code == Code::unsupported_feature,
+          "no implicit schema remap");
+    const auto clean = std::get<ContainerMerge>(merge_containers(incoming,file(3)));
+    check(std::ranges::equal(std::span{clean.bytes}.last(schema.size()),schema),
+          "unchanged disjoint schema");
+}
+
 void scopes() {
     const std::array nested{ContainerSection{9,20,true,incoming}};
     const auto right = std::get<Bytes>(encode_container(nested));
@@ -236,6 +255,7 @@ int main(int argc, char** argv) {
     identity();
     widening();
     scopes();
+    profile_policy();
     check(argc >= 2, "scratch path");
     publication(argv[1]);
     scale(argc==3 ? std::stoul(argv[2]) : 64ul);
