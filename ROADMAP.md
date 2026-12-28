@@ -330,7 +330,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
       - [x] 4.3.6.2.1 Merge immediate section IDs and rewrite incoming StandardDDM field references — [Architecture L1449–L1450](ARCHITECTURE.md#L1449-L1450)
     - [ ] 4.3.6.3 Implement dependency-aware extraction — [Architecture L1452–L1453](ARCHITECTURE.md#L1452-L1453)
       - [x] 4.3.6.3.1 Extract immediate section dependencies with local declarations — [Architecture L1455–L1456](ARCHITECTURE.md#L1455-L1456)
-    - [ ] 4.3.6.4 Handle authenticated relocation — [Architecture L1458–L1462](ARCHITECTURE.md#L1458-L1462)
+    - [ ] 4.3.6.4 Handle authenticated relocation — [Architecture L1458–L1459](ARCHITECTURE.md#L1458-L1459)
+      - [x] 4.3.6.4.1 Relocate verified 1.1 envelopes with unchanged identity in extraction and disjoint merge — [Architecture L1461–L1462](ARCHITECTURE.md#L1461-L1462)
   - [ ] 4.3.7 Define explicit external resource resolver contract — [Architecture L1465–L1469](ARCHITECTURE.md#L1465-L1469)
   - [ ] 4.3.8 Test movement, reference cycles, dangling targets, generation reuse and cross-container conversion — [Architecture L1471–L1475](ARCHITECTURE.md#L1471-L1475)
 

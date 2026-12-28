@@ -1456,10 +1456,10 @@ Carry required registries, schemas and referenced objects; reject unresolved dep
 [DDM-06 evidence](docs/CONTAINER-EXTRACTION.md) covers src/document.cpp, src/extraction.cpp and tests/extraction.cpp.
 
 ##### 4.3.6.4. Handle authenticated relocation
+Verify authenticated placement changes and require fresh encryption when authenticated metadata changes. Reject unsupported rewrites.
 
-AAD-bound placement changes require verification and possibly fresh encryption; never just copy invalid ciphertext tags.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.3.6.4.1. Relocate verified 1.1 envelopes with unchanged identity in extraction and disjoint merge
+[DDM-08 evidence](docs/AUTHENTICATED-RELOCATION.md) covers src/extraction.cpp, src/merge.cpp and tests/relocation.cpp.
 
 
 #### 4.3.7. Define explicit external resource resolver contract

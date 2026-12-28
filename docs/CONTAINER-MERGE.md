@@ -63,10 +63,11 @@ checks contiguous extents. The report exposes the resulting offsets.
 | Incoming with collisions | Re-encode StandardDDM field roots with built-in declarations and no feature envelopes. Reject opaque values. This applies to every incoming field root because a target elsewhere may have moved. |
 | Nested ContainerDDM | Copy the complete child. Inner references stay in their own namespace. |
 | Other incoming profiles with collisions | Return unsupported_feature, including schema and list roots. |
-| Unknown directory profiles, encrypted outer sections or parent features | Reject before emission. Key callbacks are disabled during the merge. |
+| Unknown directory profiles or parent features | Reject before emission. |
+| Encrypted direct entries | Reject by default. [DDM-08](AUTHENTICATED-RELOCATION.md) permits opt-in relocation for disjoint directories with stable IDs. |
 
 The versioned contract covers immediate section roots. General object
-identity, external resources, authenticated relocation and cross-container
+identity, external resources, authenticated ID changes and cross-container
 wire references remain open under WD-007, WD-008 and 4.3.6.4.
 
 ## Resource model

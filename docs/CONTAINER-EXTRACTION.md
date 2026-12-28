@@ -73,11 +73,10 @@ registries, defaults and inner directories travel as complete child bytes.
 
 Unknown optional sections may be selected as opaque bytes. No hidden
 dependencies can be inferred from them or from optional feature payloads.
-Unknown required sections fail. Extraction rejects encrypted directory
-entries at the outer level before key lookup and disables section keys
-during nested validation. It does not relocate authenticated objects or
-provide ID remapping, merge, external lookup or inheritance. WD-007 and
-WD-008 remain open.
+Unknown required sections fail. Encrypted direct entries are refused by
+default. [DDM-08](AUTHENTICATED-RELOCATION.md) adds opt-in relocation
+without changing identity. ID remapping, external lookup and inheritance
+remain outside extraction. WD-007 and WD-008 remain open.
 
 ## Limits
 
