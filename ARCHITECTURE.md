@@ -1426,10 +1426,10 @@ No automatic filesystem/network resolution; validate length and content identity
 
 
 #### 4.3.5. Define dangling, invalid, duplicate and cyclic references independently
+Validation checks identity without traversal; traversal uses visited set and explicit budget. General object identity remains open.
 
-Validation checks identity without traversal; traversal uses visited set and explicit budget.
-
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+##### 4.3.5.1. Validate section-root edges and traverse cycles under limits
+[DDM-06 evidence](docs/CONTAINER-EXTRACTION.md) covers src/document.cpp, src/extraction.cpp and tests/extraction.cpp.
 
 #### 4.3.6. Support reference graph enumeration, remapping and relocation tables
 
@@ -1438,10 +1438,10 @@ Reject deletes of live required targets unless explicit consistent rewrite; no h
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 ##### 4.3.6.1. Create relocation plan with old/new extents and identity
+Record affected references, widths and authenticated metadata updates before writes. Authenticated relocation remains open.
 
-Record affected references, widths and authenticated metadata updates before writes.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.3.6.1.1. Plan unchanged-ID section extents for subset exports
+[DDM-06 evidence](docs/CONTAINER-EXTRACTION.md) covers src/document.cpp, src/extraction.cpp and tests/extraction.cpp.
 
 ##### 4.3.6.2. Implement collision-safe container merging
 
@@ -1450,10 +1450,10 @@ Remap section and object ID conflicts and all affected references; reject opaque
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 ##### 4.3.6.3. Implement dependency-aware extraction
+Carry required registries, schemas and referenced objects; reject unresolved dependencies. Inherited and external dependencies remain open.
 
-Carry required registries, schemas and referenced objects; reject unresolved dependencies.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.3.6.3.1. Extract immediate section dependencies with local declarations
+[DDM-06 evidence](docs/CONTAINER-EXTRACTION.md) covers src/document.cpp, src/extraction.cpp and tests/extraction.cpp.
 
 ##### 4.3.6.4. Handle authenticated relocation
 
