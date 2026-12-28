@@ -202,6 +202,11 @@ struct SectionInfo {
     std::uint64_t length;
 };
 
+struct ScalarFieldInfo {
+    ValueType type;
+    std::uint64_t length;
+};
+
 struct FieldValue {
     ValueType type;
     // Integer payloads retain their full little-endian representation.
@@ -321,6 +326,17 @@ public:
     [[nodiscard]] DocumentResult<std::vector<FieldValue>>
     list_values(std::size_t max_materialized_bytes = 64 * 1024 * 1024) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
+    // Direct Standard fields only: STRING, BYTES, INT, UINT, BOOL and NULL.
+    // Stream the exact payload. An empty optional means absent. On failure
+    // discard any prefix. max_value_bytes bounds each transfer.
+    [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_field(
+        std::uint64_t id, std::ostream& output) const;
+    // Consume one known-size root, checking all framing and the selected value.
+    [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_field(
+        std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+        std::ostream& output, ReadLimits limits = {});
+    // Validate all stored direct scalars without materializing their contents.
+    [[nodiscard]] std::optional<DocumentError> validate_scalar_fields() const;
     // Stream a directly declared BYTES field in a Standard field root.
     // False means absent. On error discard any written prefix.
     [[nodiscard]] DocumentResult<bool> stream_bytes_field(std::uint64_t id, std::ostream& output) const;
@@ -451,6 +467,11 @@ private:
     struct ValidationBudget;
     struct ReferenceCollector;
     friend class LazyReader;
+    DocumentResult<std::optional<ScalarFieldInfo>> stream_field_impl(
+        std::uint64_t id, std::ostream& output, bool bytes_only) const;
+    static DocumentResult<std::optional<ScalarFieldInfo>> read_forward_field(
+        std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+        std::ostream& output, ReadLimits limits, bool bytes_only);
     DocumentResult<std::optional<FieldValueView>>
     field_path_view(std::uint64_t id, std::span<const std::uint64_t> path) const;
     bool cacheable_section(std::uint64_t id) const;

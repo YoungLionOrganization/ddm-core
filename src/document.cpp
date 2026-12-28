@@ -9,6 +9,7 @@
 #include "list_registry.hpp"
 #include "blob_codec.hpp"
 #include "stream_io.hpp"
+#include "scalar_stream.hpp"
 #include "header.hpp"
 #include "error_boundary.hpp"
 
@@ -41,47 +42,7 @@ using Byte = std::byte;
 }
 
 void validate_utf8(std::span<const Byte> bytes, std::uint64_t offset) {
-    for (std::size_t i = 0; i < bytes.size();) {
-        const auto lead = std::to_integer<unsigned>(bytes[i]);
-        if (lead < 0x80) {
-            ++i;
-            continue;
-        }
-
-        unsigned count;
-        unsigned scalar;
-        unsigned minimum;
-        if (lead >= 0xc2 && lead <= 0xdf) {
-            count = 2;
-            scalar = lead & 0x1f;
-            minimum = 0x80;
-        } else if (lead >= 0xe0 && lead <= 0xef) {
-            count = 3;
-            scalar = lead & 0x0f;
-            minimum = 0x800;
-        } else if (lead >= 0xf0 && lead <= 0xf4) {
-            count = 4;
-            scalar = lead & 0x07;
-            minimum = 0x10000;
-        } else {
-            fail(Code::invalid_utf8, offset + i);
-        }
-
-        if (count > bytes.size() - i) {
-            fail(Code::invalid_utf8, offset + i);
-        }
-        for (unsigned j = 1; j < count; ++j) {
-            const auto next = std::to_integer<unsigned>(bytes[i + j]);
-            if ((next & 0xc0) != 0x80) {
-                fail(Code::invalid_utf8, offset + i + j);
-            }
-            scalar = (scalar << 6) | (next & 0x3f);
-        }
-        if (scalar < minimum || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) {
-            fail(Code::invalid_utf8, offset + i);
-        }
-        i += count;
-    }
+    detail::Utf8State{}.consume(bytes, offset, bytes.size());
 }
 
 using detail::type_registry_feature;
@@ -579,7 +540,8 @@ struct DocumentReader::State {
         }
     }
 
-    void stream_extent(Extent entry, std::ostream* output) const {
+    void stream_extent(Extent entry, std::ostream* output, ValueType type = ValueType::bytes) const {
+        detail::Utf8State utf8;
         if (entry.length == 0) {
             return;
         }
@@ -604,6 +566,7 @@ struct DocumentReader::State {
             const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(chunk, entry.length - copied));
             auto bytes = std::span{buffer}.first(amount);
             read(offset, bytes);
+            detail::validate_chunk(utf8, type, bytes, offset, entry.length - copied);
             if (output) {
                 if (const auto error = detail::write_exact(*output, offset, bytes)) {
                     throw *error;
@@ -4688,9 +4651,12 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
     return result;
 }
 
-DocumentResult<bool> DocumentReader::read_streamed_bytes_field(
-    std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output, ReadLimits limits) {
-    return detail::translate_document_result([&]() -> DocumentResult<bool> {
+using ScalarResult = DocumentResult<std::optional<ScalarFieldInfo>>;
+
+ScalarResult DocumentReader::read_forward_field(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output,
+    ReadLimits limits, bool bytes_only) {
+    return detail::translate_document_result([&]() -> ScalarResult {
         detail::context_checkpoint(limits.context);
         // A single pass cannot revisit an index. Scan every frame instead.
         limits.index_fields = false;
@@ -4702,29 +4668,72 @@ DocumentResult<bool> DocumentReader::read_streamed_bytes_field(
         if (auto* error = std::get_if<DocumentError>(&opened)) {
             return std::move(*error);
         }
-        return std::get<DocumentReader>(opened).stream_bytes_field(id, output);
+        return std::get<DocumentReader>(opened).stream_field_impl(id, output, bytes_only);
     });
 }
 
-DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::ostream& output) const {
+ScalarResult DocumentReader::stream_field_impl(std::uint64_t id, std::ostream& output, bool bytes_only) const {
     const auto state = state_;
-    auto result = detail::translate_document_result([&]() -> DocumentResult<bool> {
+    auto result = detail::translate_document_result([&]() -> ScalarResult {
         state->checkpoint();
-        if (state->root != RootKind::fields || state->profile != Profile::standard) {
+        if (state->root != RootKind::fields || state->profile != Profile::standard)
             fail(Code::invalid_structure, 13);
-        }
-        const auto selected = state->scan(id, [&](auto, auto type, auto offset, auto length) {
-            if (type != static_cast<std::uint64_t>(ValueType::bytes)) {
+        return state->scan(id, [&](auto, auto raw, auto offset, auto length) {
+            if (bytes_only && raw != static_cast<std::uint64_t>(ValueType::bytes))
                 fail(Code::unsupported_feature, offset);
-            }
-            state->stream_extent({offset, length}, &output);
-            return true;
+            const auto type = detail::scalar_type(raw, length, offset);
+            if (!bytes_only && state->limits.context)
+                detail::require_status(state->limits.context->charge_work(length), offset);
+            state->stream_extent({offset, length}, &output, type);
+            return ScalarFieldInfo{type, length};
         });
-        return selected.has_value();
     });
-    if (auto* error = std::get_if<DocumentError>(&result)) {
-        state->annotate_error(*error);
-    }
+    if (auto* error = std::get_if<DocumentError>(&result)) state->annotate_error(*error);
+    return result;
+}
+
+ScalarResult DocumentReader::read_streamed_scalar_field(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output, ReadLimits limits) {
+    return read_forward_field(input, file_bytes, id, output, std::move(limits), false);
+}
+
+ScalarResult DocumentReader::stream_scalar_field(std::uint64_t id, std::ostream& output) const {
+    return stream_field_impl(id, output, false);
+}
+
+static DocumentResult<bool> bytes_present(ScalarResult result) {
+    if (auto* error = std::get_if<DocumentError>(&result)) return std::move(*error);
+    return std::get<std::optional<ScalarFieldInfo>>(result).has_value();
+}
+
+DocumentResult<bool> DocumentReader::read_streamed_bytes_field(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output, ReadLimits limits) {
+    return bytes_present(read_forward_field(input, file_bytes, id, output, std::move(limits), true));
+}
+
+DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::ostream& output) const {
+    return bytes_present(stream_field_impl(id, output, true));
+}
+
+std::optional<DocumentError> DocumentReader::validate_scalar_fields() const {
+    const auto state = state_;
+    auto result = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        state->checkpoint();
+        if (state->root != RootKind::fields || state->profile != Profile::standard)
+            fail(Code::invalid_structure, 13);
+        const auto& limits = state->limits;
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                                limits.max_reader_allocation_bytes, limits.context);
+        static_cast<void>(state->scan(std::nullopt, [&](auto, auto raw, auto offset, auto length) {
+            budget.visit(offset);
+            ValidationBudget::spend(budget.bytes, length, offset);
+            if (limits.context) detail::require_status(limits.context->charge_work(length), offset);
+            state->stream_extent({offset, length}, nullptr, detail::scalar_type(raw, length, offset));
+            return true;
+        }, &budget));
+        return state->descriptor_error;
+    });
+    if (result) state->annotate_error(*result);
     return result;
 }
 
