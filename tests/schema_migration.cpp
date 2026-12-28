@@ -85,9 +85,48 @@ void comparison() {
     check(std::get<DocumentError>(compare_schema_layouts(source, target, 4096, ctx)).code == Code::cancelled,
           "cancel comparison");
 }
+constexpr SchemaCatalogKey key{{7,2}, 8, 1};
+
+Bytes read_file(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    check(in.good(), "read published file");
+    const std::string data{std::istreambuf_iterator<char>(in), {}};
+    const auto bytes = std::as_bytes(std::span{data});
+    return {bytes.begin(), bytes.end()};
+}
+
+void transaction(const fs::path& dir) {
+    const auto src = dir / "old.ddm";
+    const auto dst = dir / "new.ddm";
+    check(!publish_snapshot(src, original), "stage literal source");
+    check(!publish_schema_layout(dir, key, descriptor()), "publish catalog layout");
+    const auto entry = dir / "schema-7-2-8-1.ddm";
+    const auto saved = read_file(entry);
+    SchemaMigrationOptions options;
+    const auto context = options.limits.context = OperationContext::create();
+    const auto preview = std::get<SchemaMigrationReport>(preview_schema_file(src, dir, key, options));
+    check(preview.source_bytes == 39 && preview.target_bytes == 44 && preview.rows == 2 &&
+          preview.retained_fields == 2 && preview.added_fields == 1 && preview.missing_cells == 3 &&
+          preview.explicit_nulls == 1 && preview.missing_with_default == 0 &&
+          !fs::exists(dst) && !context->usage().peak_temp_storage_bytes, "exact dry run");
+    const auto applied = std::get<SchemaMigrationReport>(migrate_schema_file(src, dir, key, dst, options));
+    check(applied.target_bytes == preview.target_bytes && read_file(dst) == expected &&
+          !context->usage().temp_storage_bytes && !context->usage().live_allocated_bytes, "fresh output");
+    for (const auto& target : {src, dst}) {
+        const auto duplicate = migrate_schema_file(src, dir, key, target, options);
+        check(std::get<DocumentError>(duplicate).code == Code::destination_exists, "no overwrite");
+    }
+    check(read_file(entry) == saved && read_file(src) == original && read_file(dst) == expected,
+          "source, output and catalog remain intact");
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     baseline();
     comparison();
+    check(argc == 2, "scratch path");
+    const fs::path dir(argv[1]);
+    check(fs::create_directory(dir), "fresh test directory");
+    transaction(dir);
+    fs::remove_all(dir);
 }

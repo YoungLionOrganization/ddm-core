@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-#include "ddm/schema.hpp"
+#include "schema_migration.hpp"
 #include "ddm/binary.hpp"
 #include "error_boundary.hpp"
 #include "reencode.hpp"
@@ -361,12 +361,11 @@ DocumentResult<std::vector<std::byte>> splice_schema_records(
     });
 }
 
-namespace {
-
-DocumentResult<std::vector<std::byte>> run_migration(
+DocumentResult<std::vector<std::byte>> detail::run_migration(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
-    std::shared_ptr<OperationContext> context, SchemaMigrationReport& report) {
+    std::shared_ptr<OperationContext> context, SchemaMigrationReport& report,
+    const VerifyMigration& verify) {
     if (!context) {
         context = source.operation_context();
     }
@@ -555,8 +554,14 @@ DocumentResult<std::vector<std::byte>> run_migration(
             input.push_back(std::span{encoded}.last(fields.size()));
         }
         active_row.reset();
-        return encode_schema_records(
+        auto output = encode_schema_records(
             target, fields, input, layout, widths, max_bytes, source.features(), std::move(context));
+        if (const auto* bytes = std::get_if<std::vector<std::byte>>(&output)) {
+            report.target_bytes = bytes->size();
+            report.added_fields = fields.size() - report.retained_fields;
+            if (verify) verify(*bytes, input);
+        }
+        return output;
     });
     if (auto* error = std::get_if<DocumentError>(&result)) {
         annotate_schema_error(source, *error, active_row);
@@ -564,14 +569,12 @@ DocumentResult<std::vector<std::byte>> run_migration(
     return result;
 }
 
-}  // namespace
-
 DocumentResult<std::vector<std::byte>> migrate_schema_records(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context) {
     SchemaMigrationReport report{};
-    return run_migration(source, target, fields, layout, widths, max_bytes, std::move(context), report);
+    return detail::run_migration(source, target, fields, layout, widths, max_bytes, std::move(context), report);
 }
 
 DocumentResult<SchemaMigrationReport> preview_schema_migration(
@@ -579,13 +582,10 @@ DocumentResult<SchemaMigrationReport> preview_schema_migration(
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context) {
     SchemaMigrationReport report{};
-    auto result = run_migration(source, target, fields, layout, widths, max_bytes, std::move(context), report);
+    auto result = detail::run_migration(source, target, fields, layout, widths, max_bytes, std::move(context), report);
     if (auto* error = std::get_if<DocumentError>(&result)) {
         return std::move(*error);
     }
-    report.target_bytes = std::get<std::vector<std::byte>>(result).size();
-    // Successful migration requires all original IDs in the target.
-    report.added_fields = fields.size() - report.retained_fields;
     return report;
 }
 

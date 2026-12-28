@@ -140,4 +140,29 @@ struct SchemaCatalogKey {
     const std::filesystem::path& directory, SchemaCatalogKey key,
     std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
 
+// Borrowed rule spans need only live for the duration of the call.
+// max_bytes also bounds the migration's intermediate row and cell tables.
+struct SchemaMigrationOptions {
+    ReadLimits limits{};
+    std::size_t max_bytes = 64 * 1024 * 1024;
+    std::size_t max_catalog_bytes = 4 * 1024 * 1024;
+    std::span<const SchemaFieldConstraint> constraints{};
+    std::span<const SchemaFieldRelation> relations{};
+    bool resolve_defaults = false;
+    bool durable = false;
+};
+
+// Both calls read the current catalog and input, convert and verify all rows.
+// A missing catalog key returns constraint_violation. Preview never stages.
+// Publication uses a fresh snapshot only. A durable directory-sync failure
+// can leave the candidate visible (durability_uncertain).
+[[nodiscard]] DocumentResult<SchemaMigrationReport> preview_schema_file(
+    const std::filesystem::path& source, const std::filesystem::path& catalog,
+    SchemaCatalogKey key, SchemaMigrationOptions options = {});
+
+[[nodiscard]] DocumentResult<SchemaMigrationReport> migrate_schema_file(
+    const std::filesystem::path& source, const std::filesystem::path& catalog,
+    SchemaCatalogKey key, const std::filesystem::path& destination,
+    SchemaMigrationOptions options = {});
+
 }  // namespace ddm
