@@ -24,3 +24,7 @@ add_test(NAME installed_merge COMMAND ddm-merge-consumer "${CMAKE_CURRENT_BINARY
 add_executable(ddm-relocation-consumer ../relocation.cpp)
 target_link_libraries(ddm-relocation-consumer PRIVATE DDM::Core)
 add_test(NAME installed_relocation COMMAND ddm-relocation-consumer "${CMAKE_CURRENT_BINARY_DIR}/relocation")
+
+add_executable(ddm-scalar-stream-consumer ../scalar_stream.cpp)
+target_link_libraries(ddm-scalar-stream-consumer PRIVATE DDM::Core)
+add_test(NAME installed_scalar_stream COMMAND ddm-scalar-stream-consumer "${CMAKE_CURRENT_BINARY_DIR}/scalar-stream")

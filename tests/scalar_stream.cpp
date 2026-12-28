@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <iostream>
 
 namespace {
 using namespace ddm;
@@ -69,6 +70,7 @@ void reading() {
     }
 }
 struct Forward final : std::stringbuf {
+    Forward() : std::stringbuf(std::ios::out) {}
     explicit Forward(const std::string& data) : std::stringbuf(data,std::ios::in) {}
     pos_type seekoff(off_type, std::ios_base::seekdir, std::ios_base::openmode) override { return pos_type(-1); }
     pos_type seekpos(pos_type, std::ios_base::openmode) override { return pos_type(-1); }
@@ -123,8 +125,9 @@ auto fields(std::istream& in) {
 void writing() {
     Forward source_bytes(payload+"!");
     std::istream in(&source_bytes);
-    std::ostringstream out;
-    check(!write_standard_scalar_fields(fields(in),out,68) && in.get()=='!' && out.str()==raw(mixed),
+    Forward destination;
+    std::ostream out(&destination);
+    check(!write_standard_scalar_fields(fields(in),out,68) && in.get()=='!' && destination.str()==raw(mixed),
           "exact mixed output");
     std::istringstream data(raw(literal({0,255,97,98,99})));
     const std::array bytes{StreamedScalarField{1,"data",Type::bytes,data,5},
@@ -229,6 +232,55 @@ void publication(const fs::path& dir) {
     saved.close();
     check(bytes.str()==raw(mixed) && fs::remove(dst) && fs::remove(dir), "exact published file and cleanup");
 }
+struct Generated final : std::streambuf {
+    std::streamsize largest{};
+    std::uint64_t count{};
+    std::streamsize xsgetn(char* data, std::streamsize n) override {
+        largest = std::max(largest,n);
+        count += static_cast<std::uint64_t>(n);
+        std::fill_n(data,n,'x');
+        return n;
+    }
+};
+
+struct CountingSink final : std::streambuf {
+    std::streamsize largest{};
+    std::uint64_t count{};
+    std::streamsize xsputn(const char* data, std::streamsize n) override {
+        largest = std::max(largest,n);
+        count += static_cast<std::uint64_t>(n);
+        return std::all_of(data,data+n,[](char c){ return c=='x'; }) ? n : 0;
+    }
+};
+
+void scale(const fs::path& dir, std::uint64_t size) {
+    check(fs::create_directory(dir), "scale directory");
+    const auto file = dir / "generated.ddm";
+    Generated source;
+    CountingSink sink;
+    std::istream input(&source);
+    std::ostream output(&sink);
+    const std::array items{StreamedScalarField{1,"large",Type::string,input,size}};
+    ReadLimits limits;
+    limits.max_value_bytes = 4096;
+    limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+    check(!publish_standard_scalar_fields(file,items,64*1024*1024,limits), "bounded publication");
+    {
+        auto reader = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
+        auto info = std::get<std::optional<ScalarFieldInfo>>(reader.stream_scalar_field(1,output));
+        check(info && info->length==size && info->type==Type::string, "generated extent");
+    }
+    const auto usage = limits.context->usage();
+    check(source.count==size && source.largest<=65536 && sink.count==size && sink.largest<=4096,
+          "bounded transfers");
+    check(!usage.live_allocated_bytes && !usage.temp_storage_bytes &&
+          usage.peak_temp_storage_bytes==fs::file_size(file), "bounded accounting");
+    std::cout << "payload=" << size << " encoded=" << fs::file_size(file)
+              << " inputChunk=" << source.largest << " outputChunk=" << sink.largest
+              << " materialized=" << usage.materialized_bytes << " peak=" << usage.peak_allocated_bytes << " work=" << usage.work << '\n';
+    check(fs::remove(file) && fs::remove(dir), "scale cleanup");
+}
+
 void baseline() {
     for (const auto* bytes : {&target,&byte_fields,&mixed}) {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*bytes));
@@ -248,4 +300,5 @@ int main(int argc, char** argv) {
     writing();
     check(argc >= 2, "scratch directory");
     publication(argv[1]);
+    scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
 }
