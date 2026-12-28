@@ -43,13 +43,13 @@ void step(const Context& ctx) {
     if (ctx) detail::require_status(ctx->charge_work(1));
 }
 
-DocumentReader open_input(Bytes input, const ReadLimits& limits) {
+DocumentReader open_input(Bytes input, const ReadLimits& limits, bool authenticated) {
     auto reader = checked(DocumentReader::open_memory(input, limits));
     if (reader.profile() != Profile::container) reject(Code::invalid_structure);
     if (!reader.features().empty()) reject(Code::unsupported_feature);
     for (const auto& section : reader.sections()) {
         step(limits.context);
-        if (section.encrypted || !detail::known_profile(section.profile))
+        if ((section.encrypted && !authenticated) || !detail::known_profile(section.profile))
             reject(Code::unsupported_feature, section.id);
     }
     return reader;
@@ -119,7 +119,7 @@ void verify(ContainerMerge& merge, std::span<const ContainerSection> staged, con
         step(options.limits.context);
         const auto& a = staged[i];
         const auto& b = reader.sections()[i];
-        if (a.id != b.id || a.profile != b.profile || a.required != b.required || b.encrypted ||
+        if (a.id != b.id || a.profile != b.profile || a.required != b.required || a.encrypted != b.encrypted ||
             b.length != a.document.size() ||
             !std::ranges::equal(a.document, std::span{merge.bytes}.subspan(b.offset,b.length)))
             reject(Code::invalid_structure, a.id);
@@ -134,17 +134,23 @@ DocumentResult<ContainerMerge> merge_containers(Bytes base, Bytes incoming, Merg
         auto& limits = options.limits;
         const auto& ctx = limits.context;
         detail::context_checkpoint(ctx);
-        limits.section_key = {};
+        const bool authenticated = options.relocation == SectionRelocationPolicy::preserve_authenticated;
+        if (!authenticated) limits.section_key = {};
         limits.blob_key = {};
-        const auto left = open_input(base, limits);
-        const auto right = open_input(incoming, limits);
+        const auto left = open_input(base, limits, authenticated);
+        const auto right = open_input(incoming, limits, authenticated);
         std::size_t count = 0;
         if (checked_add(left.sections().size(), right.sections().size(), count) != BinaryError::none ||
             count > limits.max_fields) reject(Code::resource_limit);
-        const auto a = checked(left.section_dependencies(options.max_references));
-        const auto b = checked(right.section_dependencies(options.max_references));
+        // Require disjoint IDs before consulting keys. The 1.1 AAD binds
+        // section identity, profile and flags, but excludes physical offsets.
+        if (std::ranges::any_of(left.sections(), &SectionInfo::encrypted) ||
+            std::ranges::any_of(right.sections(), &SectionInfo::encrypted))
+            options.reject_collisions = true;
         auto scratch = acquire(ctx);
         const auto changes = assign_ids(left, right, count, options, scratch);
+        const auto a = checked(left.section_dependencies(options.max_references));
+        const auto b = checked(right.section_dependencies(options.max_references));
         ContainerMerge result{};
         auto& plan = result.plan;
         plan.base_bytes = base.size();
@@ -175,7 +181,7 @@ DocumentResult<ContainerMerge> merge_containers(Bytes base, Bytes incoming, Merg
                     data = payload;
                 }
                 const auto id = second ? detail::renamed(changes,entry.id) : entry.id;
-                staged.push_back({id,static_cast<std::uint8_t>(entry.profile),entry.required,data});
+                staged.push_back({id,static_cast<std::uint8_t>(entry.profile),entry.required,data,entry.encrypted});
                 plan.sections.push_back({second,entry,{}});
             }
         }

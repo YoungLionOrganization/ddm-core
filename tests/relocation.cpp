@@ -40,6 +40,48 @@ std::optional<Aes256Key> resolve(Id id) {
     return id == 9 ? std::optional{Aes256Key{}} : std::nullopt;
 }
 
+constexpr auto policy = SectionRelocationPolicy::preserve_authenticated;
+
+void relocation() {
+    ExtractionOptions take;
+    take.relocation = policy;
+    MergeOptions combine;
+    combine.relocation = policy;
+    const auto missing = aes_gcm_available() ? Code::key_unavailable : Code::provider_unavailable;
+    check(std::get<DocumentError>(plan_container_extraction(pair_bytes,roots,take)).code == missing &&
+          std::get<DocumentError>(plan_container_merge(plain,single,combine)).code == missing,
+          "missing provider or key");
+    take.limits.section_key = resolve;
+    combine.limits.section_key = resolve;
+    auto unknown = single;
+    unknown[19] = std::byte{255};
+    unknown[20] = std::byte{2};
+    check(std::get<DocumentError>(extract_container(unknown,roots,take)).code == Code::unsupported_feature,
+          "no opaque encrypted relocation");
+    bool requested = false;
+    auto collision = combine;
+    collision.limits.section_key = [&](Id id) { requested = true; return resolve(id); };
+    check(std::get<DocumentError>(merge_containers(single,single,collision)).code == Code::conflict &&
+          !requested, "no encrypted rename");
+    if (!aes_gcm_available()) {
+        check(std::get<DocumentError>(merge_containers(plain,single,combine)).code == Code::provider_unavailable,
+              "provider gate with resolver");
+        return;
+    }
+    const auto extracted = std::get<ContainerExtraction>(extract_container(pair_bytes,roots,take));
+    check(extracted.bytes == single && extracted.plan.sections[0].original.offset == 89 &&
+          extracted.plan.sections[0].offset == 23, "exact independent extraction");
+    const auto merged = std::get<ContainerMerge>(merge_containers(plain,single,combine));
+    check(merged.bytes == pair_bytes && merged.plan.sections[1].original.offset == 23 &&
+          merged.plan.sections[1].result.offset == 89 && merged.plan.sections[1].result.encrypted,
+          "exact independent merge");
+    const auto reverse = std::get<ContainerMerge>(merge_containers(single,plain,combine));
+    check(reverse.bytes == join({prefix,literal({2,7,1,3,28,54,9,1,1,82,61}),envelope,target}),
+          "encrypted base preserved");
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(merged.bytes,combine.limits));
+    auto empty = std::get<std::optional<DocumentReader>>(reader.section(7));
+    check(empty && !empty->info().entry_count && !reader.validate_all(), "reopened authenticated child");
+}
 void baseline() {
     bool called = false;
     ReadLimits limits;
@@ -61,4 +103,4 @@ void baseline() {
     }
 }
 }
-int main() { baseline(); }
+int main() { baseline(); relocation(); }

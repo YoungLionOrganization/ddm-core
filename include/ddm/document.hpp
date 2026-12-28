@@ -189,6 +189,10 @@ struct SectionGraph {
     std::vector<SectionEdge> edges;
 };
 
+// Explicitly authorize section_key lookups during container relocation.
+// Authenticated identity and stored envelope must remain unchanged.
+enum class SectionRelocationPolicy { plaintext_only, preserve_authenticated };
+
 struct SectionInfo {
     std::uint64_t id;
     std::uint64_t profile;

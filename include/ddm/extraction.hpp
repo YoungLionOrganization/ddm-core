@@ -10,6 +10,7 @@ struct ExtractionOptions {
     std::size_t max_references = 1'000'000;
     std::size_t max_output_bytes = 64 * 1024 * 1024;
     bool require_complete = false;
+    SectionRelocationPolicy relocation = SectionRelocationPolicy::plaintext_only;
 };
 
 struct SectionRelocation {
@@ -34,7 +35,7 @@ struct ContainerExtraction {
 
 // Both calls validate the whole source and build a verified candidate.
 // IDs must be unique and nonempty. By default include transitive targets.
-// Unknown optional sections are opaque. Encrypted sections are unsupported.
+// Unknown optional sections are opaque. Authenticated moves require opt-in.
 [[nodiscard]] DocumentResult<ContainerExtraction> extract_container(
     std::span<const std::byte> source, std::span<const std::uint64_t> ids,
     ExtractionOptions options = {});

@@ -10,6 +10,7 @@ struct MergeOptions {
     std::size_t max_output_bytes = 64 * 1024 * 1024;
     std::size_t max_staging_bytes = 64 * 1024 * 1024;
     bool reject_collisions = false;
+    SectionRelocationPolicy relocation = SectionRelocationPolicy::plaintext_only;
 };
 
 struct MergedSection {
@@ -34,6 +35,7 @@ struct ContainerMerge {
 
 // Keep all base IDs. Assign free positive IDs in ascending order to
 // colliding incoming IDs. Preview performs the same verified rewrite.
+// With an encrypted direct section, opt-in requires disjoint directories.
 [[nodiscard]] DocumentResult<ContainerMerge> merge_containers(
     std::span<const std::byte> base, std::span<const std::byte> incoming, MergeOptions options = {});
 

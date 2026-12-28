@@ -4,6 +4,7 @@
 #include "ddm/writer.hpp"
 #include "ddm/binary.hpp"
 #include "error_boundary.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 
@@ -147,11 +148,14 @@ DocumentResult<ContainerExtraction> extract_container(
         const auto& context = limits.context;
         detail::context_checkpoint(context);
         if (ids.empty()) reject(Code::invalid_structure);
-        limits.section_key = {};
+        const bool authenticated = options.relocation == SectionRelocationPolicy::preserve_authenticated;
+        if (!authenticated) limits.section_key = {};
         const auto reader = checked(DocumentReader::open_memory(source, limits));
         if (reader.profile() != Profile::container) reject(Code::invalid_structure);
         for (const auto& section : reader.sections()) {
-            if (section.encrypted) reject(Code::unsupported_feature, section.id);
+            // Unknown optional profiles would be skipped during graph validation.
+            if (section.encrypted && (!authenticated || !detail::known_profile(section.profile)))
+                reject(Code::unsupported_feature, section.id);
         }
         ContainerExtraction result{};
         auto& plan = result.plan;
