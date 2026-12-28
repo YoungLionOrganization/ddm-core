@@ -118,6 +118,99 @@ void rejections() {
     check(std::get<DocumentError>(extract_container(single,roots,take)).code == Code::resource_limit,
           "bounded authenticated child");
 }
+
+std::optional<Aes256Key> chain_key(Id id) {
+    if (id != 11 && id != 12) return std::nullopt;
+    Aes256Key key{};
+    key.front() = static_cast<std::byte>(id);
+    return key;
+}
+
+Bytes seal(Id id, Id key_id, const Bytes& child) {
+    return std::get<Bytes>(encode_encrypted_section({id,1,true,child},key_id,chain_key(key_id).value()));
+}
+
+DocumentReader follow(const DocumentReader& child) {
+    auto ref = std::get<std::optional<FieldValue>>(child.field(1)).value();
+    return std::get<DocumentReader>(child.resolve_reference(ref));
+}
+
+void dependencies() {
+    auto link = link_child;
+    link.back() = std::byte{10};
+    const auto root = seal(7,11,link_child);
+    const auto next = seal(9,12,link);
+    const auto leaf = seal(10,11,target);
+    const std::array entries{ContainerSection{8,1,true,target},ContainerSection{7,1,true,root,true},
+                             ContainerSection{9,1,true,next,true},ContainerSection{10,1,true,leaf,true}};
+    ExtractionOptions take;
+    take.relocation = policy;
+    take.limits.section_key = chain_key;
+    const auto bytes = std::get<Bytes>(encode_container(entries,4096,take.limits));
+    take.require_complete = true;
+    const auto strict = std::get<DocumentError>(extract_container(bytes,roots,take));
+    check(strict.code == Code::constraint_violation && strict.path.section_chain == std::vector<Id>{9},
+          "strict selection after authentication");
+    take.require_complete = false;
+    take.max_references = 1;
+    check(std::get<DocumentError>(extract_container(bytes,roots,take)).code == Code::resource_limit,
+          "reference cap on decrypted edges");
+    take.max_references = 2;
+    const auto subset = std::get<ContainerExtraction>(extract_container(bytes,roots,take));
+    check(subset.plan.sections.size() == 3 && subset.plan.dependencies.edges ==
+          std::vector<SectionEdge>{{7,9},{9,10}}, "transitive encrypted graph");
+    for (const auto& item : subset.plan.sections) {
+        const auto& entry = item.original;
+        check(entry.encrypted && item.offset < entry.offset &&
+              std::ranges::equal(std::span{bytes}.subspan(entry.offset,entry.length),
+                                 std::span{subset.bytes}.subspan(item.offset,entry.length)),
+              "stored envelope preserved");
+    }
+    // With two 61-byte leading sections the final stored offset is 297.
+    const std::array left{ContainerSection{300,1,true,target},ContainerSection{301,1,true,target}};
+    const auto other = std::get<Bytes>(encode_container(left));
+    MergeOptions combine;
+    combine.relocation = policy;
+    combine.limits.section_key = chain_key;
+    const auto merged = std::get<ContainerMerge>(merge_containers(other,subset.bytes,combine));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(merged.bytes,combine.limits));
+    const auto first = std::get<std::optional<DocumentReader>>(reader.section(7)).value();
+    const auto last = follow(follow(first));
+    check(reader.info().id_width == 2 && reader.info().offset_width == 2 && reader.sections().back().offset == 297 &&
+          merged.plan.dependencies.edges == subset.plan.dependencies.edges &&
+          std::get<std::optional<FieldValue>>(last.field(2))->bytes == literal({20}),
+          "resolvable encrypted graph after growth");
+}
+
+void scale(std::size_t count) {
+    check(count && count <= 4096, "scale count");
+    std::vector<Bytes> payloads;
+    std::vector<ContainerSection> entries;
+    std::vector<Id> selected;
+    payloads.reserve(count);
+    entries.push_back({0,1,true,target});
+    for (std::size_t i=1; i<=count; ++i) {
+        auto& bytes = payloads.emplace_back(seal(i,11+i%2,target));
+        entries.push_back({i,1,true,bytes,true});
+        selected.push_back(i);
+    }
+    ExtractionOptions options;
+    options.relocation = policy;
+    options.limits.section_key = chain_key;
+    const auto input = std::get<Bytes>(encode_container(entries,1<<20,options.limits));
+    const auto ctx = OperationContext::create({.max_live_allocated_bytes=16<<20});
+    options.limits.context = ctx;
+    {
+        const auto result = std::get<ContainerExtraction>(extract_container(input,selected,options));
+        const auto usage = ctx->usage();
+        check(result.plan.sections.size() == count && result.bytes.size() < input.size() &&
+              usage.live_allocated_bytes >= result.bytes.size(), "charged encrypted output");
+        std::printf("sections=%zu input=%zu output=%zu peak=%zu work=%zu\n",count,input.size(),
+                    result.bytes.size(),static_cast<std::size_t>(usage.peak_allocated_bytes),
+                    static_cast<std::size_t>(usage.work));
+    }
+    check(!ctx->usage().live_allocated_bytes, "released authenticated allocations");
+}
 void baseline() {
     bool called = false;
     ReadLimits limits;
@@ -139,4 +232,12 @@ void baseline() {
     }
 }
 }
-int main() { baseline(); relocation(); rejections(); }
+int main(int argc, char** argv) {
+    baseline();
+    relocation();
+    rejections();
+    if (aes_gcm_available()) {
+        dependencies();
+        scale(argc == 3 ? std::stoul(argv[2]) : 32ul);
+    }
+}
