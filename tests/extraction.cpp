@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 // DDM-06, 4.3.5 and 4.3.6. Independent byte expectations.
 #include "ddm/document.hpp"
+#include "container_examples.hpp"
 #include "ddm/extraction.hpp"
 #include "ddm/writer.hpp"
 #include <algorithm>
@@ -12,7 +13,7 @@
 namespace {
 using namespace ddm;
 using Id = std::uint64_t;
-using Bytes = std::vector<std::byte>;
+using namespace container_examples;
 using Code = DocumentErrorCode;
 namespace fs = std::filesystem;
 
@@ -23,29 +24,6 @@ void check(bool ok, const char* what) {
     }
 }
 
-Bytes literal(std::initializer_list<unsigned char> values) {
-    Bytes result;
-    for (auto b : values) result.push_back(std::byte{b});
-    return result;
-}
-
-// ddm-conformance 8821845, standard-field.md, STD-FIELD-001.
-const Bytes target = literal({
-    0x44,0x44,0x4d,0,1,0,1,0,1,1,2,1,2,0,42,0,3,0,
-    1,5,4,0,110,97,109,101,2,3,3,0,97,103,101,3,5,5,0,115,99,111,112,101,
-    3,0,1,3,0,65,108,105,2,1,0,20,3,4,0,114,101,97,100});
-const Bytes link_child = literal({
-    0x44,0x44,0x4d,0,1,1,1,0,1,1,1,1,1,0,21,0,1,1,0x15,1,114,1,1,1,9});
-const Bytes prefix = literal({0x44,0x44,0x4d,0,1,1,0x14,0,1,1,1,1,1,0,17,0,0});
-
-Bytes join(std::initializer_list<Bytes> parts) {
-    Bytes out;
-    for (const auto& p : parts) out.insert(out.end(), p.begin(), p.end());
-    return out;
-}
-const Bytes source = join({prefix, literal({3,7,1,1,33,25, 4,255,0,58,1, 9,1,1,59,61}),
-                           link_child,literal({0xab}),target});
-const Bytes expected = join({prefix, literal({2,7,1,1,28,25, 9,1,1,53,61}),link_child,target});
 constexpr std::array<Id,1> roots{7};
 // Repeated nested 7 -> 265, self loop, back edge and a shared target.
 // Inner section 7 -> 9 belongs to a separate scope.
