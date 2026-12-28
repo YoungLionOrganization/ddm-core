@@ -150,6 +150,7 @@ void scopes() {
     check(std::get<DocumentError>(merge_containers(directory({1}),opaque)).code == Code::unsupported_feature,
           "opaque typed value during ID rewrite");
 }
+
 void verify(const Bytes& bytes) {
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
     check(!reader.validate_all() && field(child(reader,9),2).bytes == literal({21}), "base value");
@@ -157,9 +158,77 @@ void verify(const Bytes& bytes) {
     auto resolved = std::get<DocumentReader>(link.resolve_reference(field(link,1)));
     check(field(resolved,2).bytes == literal({20}), "reference stays in incoming namespace");
 }
+
+void publication(const fs::path& dir) {
+    const auto dst = dir / "result.ddm";
+    auto left = base, right = incoming;
+    check(fs::create_directory(dir), "fresh scratch");
+    check(std::get<MergePlan>(plan_container_merge(left,right)).output_bytes == 180 && fs::is_empty(dir),
+          "preview does not publish");
+    const auto deny = [&](MergeOptions options, Code code) {
+        const auto result = publish_container_merge(dst,left,right,options);
+        check(std::get<DocumentError>(result).code == code && fs::is_empty(dir), "clean rejection");
+        if (const auto& ctx = options.limits.context)
+            check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes, "release failure leases");
+    };
+    right[23] = std::byte{8};
+    deny({},Code::invalid_structure);
+    right = incoming;
+    deny({.reject_collisions=true},Code::conflict);
+    deny({.max_references=0},Code::resource_limit);
+    deny({.max_staging_bytes=1},Code::resource_limit);
+    deny({.max_output_bytes=179},Code::resource_limit);
+    deny({.limits={.context=OperationContext::create({.max_work=1})}},Code::resource_limit);
+    deny({.limits={.context=OperationContext::create({.max_reference_steps=1})}},Code::resource_limit);
+    deny({.limits={.context=OperationContext::create({.max_temp_storage_bytes=179})}},Code::resource_limit);
+    auto ctx = OperationContext::create();
+    MergeOptions cancellation;
+    cancellation.limits.context = ctx;
+    cancellation.limits.trace_read = [&](auto, auto) {
+        if (ctx->usage().temp_storage_bytes) ctx->cancel();
+    };
+    deny(cancellation,Code::cancelled);
+    check(ctx->usage().peak_temp_storage_bytes == 180, "cancel staged verification");
+    ctx = OperationContext::create({.max_temp_storage_bytes=180});
+    {
+        auto report = std::get<MergePlan>(publish_container_merge(
+            dst,left,right,{.limits={.context=ctx},.max_references=1,.max_output_bytes=180}));
+        check(ctx->usage().live_allocated_bytes >= 3*sizeof(MergedSection)+sizeof(SectionEdge) &&
+              report.output_bytes == merged.size(), "retained plan storage");
+    }
+    check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes, "report cleanup");
+    check(std::get<DocumentError>(publish_container_merge(dst,left,left)).code == Code::destination_exists,
+          "preserve existing destination");
+    std::ifstream in(dst,std::ios::binary);
+    Bytes stored(180);
+    check(in.read(reinterpret_cast<char*>(stored.data()),180) && in.peek()==EOF && stored==merged &&
+          left==base && right==incoming, "exact published bytes and immutable inputs");
+    in.close();
+    verify(stored);
+    check(fs::remove(dst) && fs::remove(dir), "no other files");
 }
 
-int main() {
+void scale(std::size_t n) {
+    check(n > 0 && n <= 8192, "range");
+    std::vector<Id> ids;
+    for (std::size_t i=0; i<n; ++i) ids.push_back(i+1);
+    const auto input = directory(ids);
+    auto ctx = OperationContext::create({.max_live_allocated_bytes=32<<20});
+    {
+        const auto result = std::get<ContainerMerge>(merge_containers(input,input,{.limits={.context=ctx}}));
+        const auto& plan = result.plan;
+        check(plan.collisions == n && plan.sections.size() == n*2 &&
+              plan.sections.back().result.id == n*2, "no coalescing identical inputs");
+        auto usage = ctx->usage();
+        std::printf("sections=%zu collisions=%zu each=%zu output=%zu peak=%zu work=%zu\n",
+                    plan.sections.size(),plan.collisions,input.size(),result.bytes.size(),
+                    static_cast<std::size_t>(usage.peak_allocated_bytes),static_cast<std::size_t>(usage.work));
+    }
+    check(!ctx->usage().live_allocated_bytes, "free large candidate");
+}
+}
+
+int main(int argc, char** argv) {
     verify(merged);
     auto result = std::get<ContainerMerge>(merge_containers(base,incoming));
     check(result.bytes == merged, "independent 180-byte export");
@@ -167,6 +236,9 @@ int main() {
     identity();
     widening();
     scopes();
+    check(argc >= 2, "scratch path");
+    publication(argv[1]);
+    scale(argc==3 ? std::stoul(argv[2]) : 64ul);
     auto wrong = merged;
     wrong[118] = std::byte{9};
     const auto reader = std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(wrong));

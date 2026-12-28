@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 #include "ddm/merge.hpp"
+#include "ddm/storage.hpp"
 #include "ddm/binary.hpp"
 #include "section_remap.hpp"
 #include "error_boundary.hpp"
 #include "header.hpp"
-
-#include <bit>
 
 namespace ddm {
 namespace {
@@ -108,7 +107,7 @@ std::size_t reference_width(Id section, const SectionGraph& graph, detail::Renam
     Id largest = 0;
     for (; it != graph.edges.end() && it->source == section; ++it)
         largest = std::max(largest, detail::renamed(changes, it->target));
-    return static_cast<std::size_t>((std::bit_width(largest) + 7) / 8);
+    return min_uint_width(largest);
 }
 
 void verify(ContainerMerge& merge, std::span<const ContainerSection> staged, const MergeOptions& options) {
@@ -193,4 +192,14 @@ DocumentResult<MergePlan> plan_container_merge(Bytes base, Bytes incoming, Merge
     if (auto* error = std::get_if<DocumentError>(&result)) return std::move(*error);
     return std::move(std::get<ContainerMerge>(result).plan);
 }
+
+DocumentResult<MergePlan> publish_container_merge(
+    const std::filesystem::path& path, Bytes base, Bytes incoming, MergeOptions options) {
+    return detail::translate_document_result([&]() -> DocumentResult<MergePlan> {
+        auto result = checked(merge_containers(base, incoming, options));
+        if (auto error = publish_snapshot(path, result.bytes, std::move(options.limits))) return *error;
+        return std::move(result.plan);
+    });
+}
+
 } // namespace ddm

@@ -40,4 +40,9 @@ struct ContainerMerge {
 [[nodiscard]] DocumentResult<MergePlan> plan_container_merge(
     std::span<const std::byte> base, std::span<const std::byte> incoming, MergeOptions options = {});
 
+// Regenerate and verify both inputs on every call. Never replace a file.
+[[nodiscard]] DocumentResult<MergePlan> publish_container_merge(
+    const std::filesystem::path& path, std::span<const std::byte> base,
+    std::span<const std::byte> incoming, MergeOptions options = {});
+
 } // namespace ddm
