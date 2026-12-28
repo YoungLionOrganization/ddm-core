@@ -2,6 +2,7 @@
 // DDM-07 · 4.3.6.2. No writer is involved in constructing this oracle.
 #include "container_examples.hpp"
 #include "ddm/writer.hpp"
+#include "ddm/merge.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,6 +55,9 @@ void verify(const Bytes& bytes) {
 
 int main() {
     verify(merged);
+    auto result = std::get<ContainerMerge>(merge_containers(base,incoming));
+    check(result.bytes == merged, "independent 180-byte export");
+    verify(result.bytes);
     auto wrong = merged;
     wrong[118] = std::byte{9};
     const auto reader = std::get<ddm::DocumentReader>(ddm::DocumentReader::open_memory(wrong));

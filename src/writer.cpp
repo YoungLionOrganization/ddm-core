@@ -344,7 +344,8 @@ namespace {
 
 DocumentResult<std::vector<std::byte>> reencode_standard_fields_reader(
     const DocumentReader& reader, std::span<const std::byte> source, MetadataWidths widths,
-    std::size_t max_output_bytes, const ReadLimits& limits, FieldValidation validation) {
+    std::size_t max_output_bytes, const ReadLimits& limits, FieldValidation validation,
+    detail::Renames changes = {}) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         using Code = DocumentErrorCode;
         detail::context_checkpoint(limits.context);
@@ -355,7 +356,7 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields_reader(
         if (const auto error = reader.validate_all()) {
             return *error;
         }
-        if (detail::same_widths(info, widths)) {
+        if (changes.empty() && detail::same_widths(info, widths)) {
             if (source.size() > max_output_bytes) {
                 return DocumentError{Code::resource_limit, 0, std::nullopt};
             }
@@ -416,7 +417,7 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields_reader(
             }
             const auto raw_type = reader.field_definition(id)->type_id;
             detail::ValueReencoder engine(reader, widths, std::min(remaining, limits.max_value_bytes),
-                                          limits.max_value_depth, limits.context);
+                                          limits.max_value_depth, limits.context, changes);
             auto result = engine.encode_raw(raw_type, value);
             if (const auto* error = std::get_if<DocumentError>(&result)) {
                 return DocumentError{error->code, offset, id};
@@ -438,6 +439,16 @@ DocumentResult<std::vector<std::byte>> reencode_standard_fields_reader(
 }
 
 }  // namespace
+
+DocumentResult<std::vector<std::byte>> detail::remap_field_child(
+    const DocumentReader& child, std::span<const std::byte> source, Renames changes,
+    std::size_t reference_width, std::size_t limit, const ReadLimits& limits) {
+    const auto info = child.info();
+    const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                std::max(info.ref_width, reference_width), info.offset_width};
+    return reencode_standard_fields_reader(child, source, widths, limit, limits,
+                                           FieldValidation::container_child, changes);
+}
 
 DocumentResult<std::vector<std::byte>> reencode_standard_fields(
     std::span<const std::byte> source, MetadataWidths widths, std::size_t max_output_bytes, ReadLimits limits) {

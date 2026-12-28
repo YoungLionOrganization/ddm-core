@@ -5,6 +5,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/writer.hpp"
 #include "error_boundary.hpp"
+#include "section_remap.hpp"
 #include "header.hpp"
 
 #include <algorithm>
@@ -18,9 +19,10 @@ namespace ddm::detail {
 class ValueReencoder {
 public:
     ValueReencoder(const DocumentReader& source, MetadataWidths widths, std::size_t limit,
-                   std::size_t max_depth, std::shared_ptr<OperationContext> context = {})
+                   std::size_t max_depth, std::shared_ptr<OperationContext> context = {},
+                   Renames changes = {})
         : source_(source), info_(source.info()), widths_(widths), limit_(limit),
-          max_depth_(std::min<std::size_t>(max_depth, 256)), context_(std::move(context)) {}
+          max_depth_(std::min<std::size_t>(max_depth, 256)), context_(std::move(context)), changes_(changes) {}
 
     [[nodiscard]] DocumentResult<std::vector<std::byte>> encode(
         ValueType type, std::span<const std::byte> input) {
@@ -231,10 +233,11 @@ private:
                 }
                 BinaryReader reader(input);
                 const auto ref_id = get(reader, info_.ref_width);
-                put(widths_.reference, ref_id);
+                if (context_ && !changes_.empty()) require_status(context_->charge_reference());
+                put(widths_.reference, renamed(changes_, ref_id));
                 return;
             }
-            if (type == ValueType::opaque && !same_widths(info_, widths_)) {
+            if (type == ValueType::opaque && (!changes_.empty() || !same_widths(info_, widths_))) {
                 fail(Code::unsupported_feature);
             }
             std::ranges::copy(input, append(input.size()).begin());
@@ -247,6 +250,7 @@ private:
     std::size_t limit_;
     std::size_t max_depth_;
     std::shared_ptr<OperationContext> context_;
+    Renames changes_;
     OperationContext::AllocationLease alloc_lease_;
     std::vector<std::byte> output_;
     std::span<const std::byte> replacement_payload_{};
