@@ -153,6 +153,108 @@ void publication(const fs::path& dir) {
     in.close();
     check(fs::remove(path) && fs::remove(dir), "clean test files");
 }
+void boundaries() {
+    constexpr std::array<Id,2> repeat{7,7};
+    constexpr std::array<Id,1> absent{17}, opaque{4}, last{9};
+    const auto invalid = [](const Bytes& bytes, std::span<const Id> ids, Code reason = Code::invalid_structure) {
+        check(std::get<DocumentError>(extract_container(bytes, ids)).code == reason, "invalid request");
+    };
+    invalid(source,{});
+    invalid(source,repeat);
+    invalid(source,absent);
+    invalid(target,roots);
+    auto bad = source;
+    bad[23] = std::byte{7};
+    invalid(bad,roots);
+    bad = source;
+    bad[26] = std::byte{57};
+    invalid(bad,roots);
+    bad = source;
+    bad[25] = std::byte{1};
+    invalid(bad,roots,Code::unsupported_feature);
+    bad = source;
+    bad[57] = std::byte{42};
+    invalid(bad,last);
+    bad = source;
+    bad[20] = std::byte{3};
+    invalid(bad,last); // Too short even for the encryption envelope.
+    // Independent container-encrypted.md fixture.
+    bad = literal({
+        0x44,0x44,0x4D,0x00,0x01,0x01,0x14,0x00,0x01,0x01,0x01,0x01,0x01,0x00,
+        0x11,0x00,0x00,0x01,0x07,0x01,0x03,0x17,0x36,0x09,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0xA3,0x55,0x7F,0x8E,0xA4,0xD3,0x05,0x28,0x3E,0x64,0x1E,0x38,0xE1,
+        0xD4,0xC8,0x14,0x8A,0xE3,0x0D,0x3D,0x4C,0x60,0x6A,0x6E,0x06,0x4F,0xC4,
+        0xD2,0xBB,0xF3,0x8C,0x18,0x72,0x60,
+    });
+    bool key_requested = false;
+    ExtractionOptions options;
+    options.limits.section_key = [&](Id) { key_requested = true; return Aes256Key{}; };
+    check(std::get<DocumentError>(extract_container(bad,roots,options)).code == Code::unsupported_feature &&
+          !key_requested, "reject encrypted directory without key lookup");
+    const auto raw = std::get<ContainerExtraction>(extract_container(source,opaque));
+    check(raw.bytes == join({prefix,literal({1,4,255,0,23,1,0xab})}) && raw.plan.dependencies.edges.empty(),
+          "opaque optional section");
+    const auto nested = cycles();
+    const auto copy = std::get<ContainerExtraction>(extract_container(nested,last));
+    check(copy.plan.sections.size() == 1 && copy.plan.dependencies.edges.empty() &&
+          std::ranges::equal(std::span{copy.bytes}.last(expected.size()),expected), "whole inner container");
+}
+
+void mixed() {
+    const auto age = literal({20});
+    const std::array fields{SchemaFieldInput{1,ValueType::unsigned_integer,1,true,false,
+                                             RecordValueInput{ValueType::unsigned_integer,age}}};
+    const std::array<std::optional<RecordValueInput>,1> missing{};
+    const std::array records{RecordInput{missing}};
+    const auto schema = std::get<Bytes>(encode_schema_records(
+        {55,2},fields,records,SchemaLayout::presence,{1,1,1,1,1}));
+    const std::array sections{ContainerSection{9,2,false,schema},ContainerSection{8,1,true,target},
+                              ContainerSection{7,1,true,link_child}};
+    const std::array features{FeatureEnvelope{610,false,literal({0,66,0})}};
+    const auto input = std::get<Bytes>(encode_container(sections,4096,{},features));
+    const auto result = std::get<ContainerExtraction>(extract_container(input,roots));
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(result.bytes));
+    check(reader.sections().size() == 2 && !reader.sections().front().required &&
+          reader.features().size() == 1 && reader.features()[0].payload == features[0].payload, "retain metadata");
+    auto child = std::get<std::optional<DocumentReader>>(reader.section(7)).value();
+    auto ref = std::get<std::optional<FieldValue>>(child.field(1)).value();
+    auto resolved = std::get<DocumentReader>(child.resolve_reference(ref));
+    check(resolved.profile() == Profile::schema &&
+          !std::get<std::optional<FieldValue>>(resolved.record_field(0,1)) &&
+          std::get<std::optional<FieldValue>>(resolved.resolved_record_field(0,1))->bytes == age,
+          "schema target with raw absence and default");
+}
+
+void chain(std::size_t count) {
+    check(count >= 2 && count <= 16384, "chain size");
+    const std::array defs{FieldDefinition{1,"next",ValueType::reference}};
+    std::vector<std::array<std::byte,2>> refs(count);
+    std::vector<FieldInput> values(count);
+    std::vector<ContainerFieldSection> children;
+    for (std::size_t i = 1; i < count; ++i) {
+        refs[i] = {static_cast<std::byte>((i+1)&255),static_cast<std::byte>((i+1)>>8)};
+        values[i] = FieldInput{1,refs[i]};
+        children.push_back({i,true,defs,std::span{values}.subspan(i,1),{1,1,1,2,1}});
+    }
+    const std::array leaves{ContainerSection{count,1,true,target}, ContainerSection{0,1,false,target}};
+    const auto bytes = std::get<Bytes>(encode_container_with_fields(leaves,children));
+    constexpr std::array<Id,1> start{1};
+    auto ctx = OperationContext::create({.max_live_allocated_bytes=32<<20});
+    {
+        const auto result = std::get<ContainerExtraction>(extract_container(
+            bytes,start,{.limits={.context=ctx},.max_references=count-1}));
+        const auto& plan = result.plan;
+        check(plan.sections.size() == count && plan.dependencies.edges.size() == count-1 &&
+              plan.sections.front().original.id == count && plan.sections[1].requested &&
+              plan.output_bytes < plan.source_bytes, "long transitive chain");
+        const auto usage = ctx->usage();
+        std::printf("sections=%zu edges=%zu source=%zu output=%zu work=%zu peak=%zu\n", count,
+                    plan.dependencies.edges.size(),bytes.size(),result.bytes.size(),
+                    static_cast<std::size_t>(usage.work),static_cast<std::size_t>(usage.peak_allocated_bytes));
+    }
+    check(!ctx->usage().live_allocated_bytes, "release chain allocation");
+}
 void graph() {
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(source));
     auto graph = std::get<SectionGraph>(reader.section_dependencies());
@@ -180,6 +282,9 @@ int main(int argc, char** argv) {
     graph();
     scopes();
     extraction();
+    boundaries();
+    mixed();
+    chain(argc == 3 ? std::stoul(argv[2]) : 128ul);
     check(argc >= 2, "test directory");
     publication(argv[1]);
 }
