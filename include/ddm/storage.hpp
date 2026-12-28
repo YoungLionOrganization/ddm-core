@@ -18,6 +18,14 @@ namespace ddm {
     const std::filesystem::path& target, std::span<const std::byte> bytes,
     ReadLimits limits = {});
 
+struct StreamedScalarField;
+
+// Stage a StandardDDM scalar root, validate every stored payload in chunks
+// and atomically create a new file. Failure may consume input streams.
+[[nodiscard]] std::optional<DocumentError> publish_standard_scalar_fields(
+    const std::filesystem::path& target, std::span<const StreamedScalarField> fields,
+    std::uint64_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 struct StreamedSection {
     std::uint64_t id;
     std::uint8_t profile;

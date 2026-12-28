@@ -3,7 +3,13 @@
 
 #include "ddm/document.hpp"
 
+namespace ddm { struct StreamedScalarField; }
+
 namespace ddm::detail {
+std::optional<DocumentError> stage_scalar_fields(
+    std::span<const StreamedScalarField> fields, std::ostream& output, std::uint64_t max_output_bytes,
+    const std::shared_ptr<OperationContext>& context, OperationContext::TempStorageLease& staging);
+
 
 // Count remaining field bytes separately from the current chunk. This
 // preserves the lead offset for a sequence truncated by the declared LEN.

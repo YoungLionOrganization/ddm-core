@@ -180,6 +180,55 @@ void writing() {
     sink.setstate(std::ios::badbit);
     check(write_standard_scalar_fields(fields(untouched),sink)->code==Code::io_error, "failed output");
 }
+
+void publication(const fs::path& dir) {
+    check(fs::create_directory(dir), "fresh path");
+    const auto dst = dir / "mixed.ddm";
+    ReadLimits limits;
+    limits.max_value_bytes = 1;
+    const auto deny = [&](std::string data, Code reason, bool before=false) {
+        std::istringstream in(data);
+        const auto e = publish_standard_scalar_fields(dst,fields(in),68,limits);
+        check(e && e->code==reason && fs::is_empty(dir) && (!before || in.tellg()==0), "private rejection");
+        const auto& ctx = limits.context;
+        if (ctx) check(!ctx->usage().live_allocated_bytes && !ctx->usage().temp_storage_bytes, "release leases");
+    };
+    limits.context = OperationContext::create({.max_temp_storage_bytes=67});
+    deny(payload,Code::resource_limit,true);
+    limits.context = OperationContext::create({.max_output_bytes=67});
+    deny(payload,Code::resource_limit,true);
+    limits.context = OperationContext::create();
+    deny(payload.substr(0,12),Code::truncated_input);
+    auto invalid = payload;
+    invalid[2] = 0;
+    deny(invalid,Code::invalid_utf8);
+    std::istringstream late(std::string(65536,'a')+"\xe2\x82");
+    const std::array bad{StreamedScalarField{8,"last",Type::string,late,65538}};
+    auto error = publish_standard_scalar_fields(dst,bad,70000,limits);
+    check(error && error->code==Code::invalid_utf8 && error->field_id==8 && fs::is_empty(dir),
+          "invalid final chunk");
+    limits.max_validation_bytes = 13;
+    deny(payload,Code::resource_limit);
+    limits.max_validation_bytes = 14;
+    const auto ctx = OperationContext::create();
+    limits.context = ctx;
+    limits.trace_read = [&](auto,auto) { if (ctx->usage().temp_storage_bytes) ctx->cancel(); };
+    deny(payload,Code::cancelled);
+    check(ctx->usage().peak_temp_storage_bytes == 68, "cancel while staged");
+    limits.trace_read = {};
+    limits.context = OperationContext::create({.max_output_bytes=68,.max_temp_storage_bytes=68});
+    std::istringstream retry(payload);
+    check(!publish_standard_scalar_fields(dst,fields(retry),68,limits), "corrected retry");
+    const auto usage = limits.context->usage();
+    check(!usage.live_allocated_bytes && !usage.temp_storage_bytes && usage.output_bytes==68, "one output charge");
+    std::istringstream other(std::string(14,'\0'));
+    check(publish_standard_scalar_fields(dst,fields(other),68)->code == Code::destination_exists, "no replacement");
+    std::ifstream saved(dst,std::ios::binary);
+    std::ostringstream bytes;
+    bytes << saved.rdbuf();
+    saved.close();
+    check(bytes.str()==raw(mixed) && fs::remove(dst) && fs::remove(dir), "exact published file and cleanup");
+}
 void baseline() {
     for (const auto* bytes : {&target,&byte_fields,&mixed}) {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*bytes));
@@ -192,4 +241,11 @@ void baseline() {
     check(std::get<bool>(reader.stream_bytes_field(2,out)) && out.str().empty(), "empty BYTES");
 }
 }
-int main() { baseline(); reading(); malformed(); writing(); }
+int main(int argc, char** argv) {
+    baseline();
+    reading();
+    malformed();
+    writing();
+    check(argc >= 2, "scratch directory");
+    publication(argv[1]);
+}

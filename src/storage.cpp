@@ -6,6 +6,8 @@
 #include "ddm/revisions.hpp"
 #include "error_boundary.hpp"
 #include "stream_io.hpp"
+#include "scalar_stream.hpp"
+#include "ddm/writer.hpp"
 #include "revision_buffer.hpp"
 #include "header.hpp"
 #include "width_plan.hpp"
@@ -318,6 +320,36 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
                                               std::span<const std::byte> bytes,
                                               ReadLimits limits) {
     return publish_impl(target, bytes, std::move(limits), true);
+}
+
+std::optional<DocumentError> publish_standard_scalar_fields(
+    const std::filesystem::path& target, std::span<const StreamedScalarField> fields,
+    std::uint64_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        const auto& context = limits.context;
+        detail::context_checkpoint(context);
+        if (!valid_destination(target)) return io_error();
+        if (fields.size() > limits.max_fields)
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        TemporaryFile staged;
+        if (auto error = write_temp(parent, {}, staged, context)) return error;
+        {
+            std::ostream output(&staged);
+            if (auto error = detail::stage_scalar_fields(fields, output,
+                    std::min(max_output_bytes, limits.max_file_bytes), context, staged.temp_lease))
+                return error;
+            if (!output || !staged.finish()) return io_error();
+        }
+        {
+            limits.index_fields = false;
+            const auto opened = DocumentReader::open_file(staged.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) return *error;
+            if (auto error = std::get<DocumentReader>(opened).validate_scalar_fields()) return error;
+        }
+        // The writer reserved the complete output before consuming any input.
+        return move_staged(staged, target, false, 0, context);
+    });
 }
 
 std::optional<DocumentError> publish_streamed_container(
