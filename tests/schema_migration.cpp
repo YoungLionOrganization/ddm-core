@@ -289,6 +289,10 @@ void nested(const fs::path& dir) {
     const auto old = std::get<Bytes>(encode_schema_records({45,1}, in, rows, SchemaLayout::presence, small));
     const auto desc = std::get<Bytes>(encode_schema_records(choice.logical, out, {}, SchemaLayout::hybrid_capacity, wide));
     check(!publish_snapshot(source, old) && !publish_schema_layout(dir, choice, desc), "nested fixtures");
+    const auto plan = std::get<SchemaMigrationPlan>(compare_schema_layouts(
+        std::get<DocumentReader>(DocumentReader::open_memory(old)),
+        std::get<DocumentReader>(DocumentReader::open_memory(desc))));
+    check(plan.fields[1].id == 6 && plan.fields[1].default_encoding_changed, "dynamic TYPE width changed");
     const std::array rules{SchemaFieldConstraint{6,true,false}};
     const auto raw = preview_schema_file(source, dir, choice, {.constraints=rules});
     check(std::get<DocumentError>(raw).code == Code::constraint_violation &&
@@ -299,7 +303,7 @@ void nested(const fs::path& dir) {
     check(report.missing_cells == 5 && report.missing_with_default == 2 && report.metadata_widths_changed &&
           report.target_layout == SchemaLayout::hybrid_capacity, "resolved hybrid conversion");
     const auto reader = std::get<DocumentReader>(DocumentReader::open_file(dest));
-    const auto cell = [&](auto row, auto id) {
+    const auto cell = [&](std::uint64_t row, std::uint64_t id) {
         return std::get<std::optional<FieldValue>>(reader.resolved_record_field(row, id)).value();
     };
     check(!std::get<std::optional<FieldValue>>(reader.record_field(0,5)) &&

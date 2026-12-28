@@ -81,7 +81,11 @@ DocumentResult<SchemaMigrationPlan> compare_schema_layouts(
                 changes.push_back({field.id, {}, shape(*b, i), field.default_value.has_value()});
             } else {
                 match->target = shape(*b, i);
-                match->default_encoding_changed = !same_default(a->fields[match->source->position], field);
+                const auto& prior = a->fields[match->source->position];
+                const auto dynamic = static_cast<unsigned>(ValueType::dynamic);
+                match->default_encoding_changed = !same_default(prior, field) ||
+                    (field.default_value && ((prior.type_id == dynamic) != (field.type_id == dynamic) ||
+                     (field.type_id == dynamic && plan.source_widths.type != plan.target_widths.type)));
             }
         }
         for (auto& change : changes) {
