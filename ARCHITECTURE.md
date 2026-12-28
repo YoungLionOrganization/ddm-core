@@ -1444,10 +1444,10 @@ Record affected references, widths and authenticated metadata updates before wri
 [DDM-06 evidence](docs/CONTAINER-EXTRACTION.md) covers src/document.cpp, src/extraction.cpp and tests/extraction.cpp.
 
 ##### 4.3.6.2. Implement collision-safe container merging
+Remap section and object ID conflicts and all affected references. Reject opaque data that cannot safely be remapped. General object remapping remains open.
 
-Remap section and object ID conflicts and all affected references; reject opaque data that cannot safely be remapped.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.3.6.2.1. Merge immediate section IDs and rewrite incoming StandardDDM field references
+[DDM-07 evidence](docs/CONTAINER-MERGE.md) covers src/merge.cpp, src/reencode.hpp, src/writer.cpp and tests/merge.cpp.
 
 ##### 4.3.6.3. Implement dependency-aware extraction
 Carry required registries, schemas and referenced objects; reject unresolved dependencies. Inherited and external dependencies remain open.
