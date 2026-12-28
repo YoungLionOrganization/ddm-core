@@ -87,6 +87,40 @@ struct SchemaMigrationReport {
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes = 64 * 1024 * 1024,
     std::shared_ptr<OperationContext> context = {});
 
+// A descriptor-only inventory, ordered by stable ID. A missing side means
+// addition or removal. Positions are zero-based. SchemaDDM carries no names.
+struct SchemaFieldShape {
+    std::size_t position;
+    std::uint64_t type_id;
+    std::uint64_t width;
+    bool optional;
+    bool nullable;
+    bool has_default;
+    bool allow_overflow;
+};
+
+struct SchemaFieldChange {
+    std::uint64_t id;
+    std::optional<SchemaFieldShape> source, target;
+    bool default_encoding_changed = false;
+};
+
+// Move-only. The lease covers the owned field vector for the plan lifetime.
+struct SchemaMigrationPlan {
+    SchemaInfo source, target;
+    std::uint64_t rows;
+    std::uint8_t source_mode, target_mode;
+    MetadataWidths source_widths, target_widths;
+    OperationContext::AllocationLease allocation;
+    std::vector<SchemaFieldChange> fields;
+};
+
+// Compare two descriptors even if the requested transition would lose data.
+// The target must be an empty 1.1 SchemaDDM. No row conversion is attempted.
+[[nodiscard]] DocumentResult<SchemaMigrationPlan> compare_schema_layouts(
+    const DocumentReader& source, const DocumentReader& descriptor,
+    std::size_t max_bytes = 4 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
+
 struct SchemaCatalogKey {
     SchemaInfo logical;
     std::uint64_t layout_id;

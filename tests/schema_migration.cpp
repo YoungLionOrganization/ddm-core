@@ -56,8 +56,38 @@ void baseline() {
     const auto target = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
     check(target.info().entry_count == 0 && !target.validate_all(), "literal zero-row descriptor");
 }
+void comparison() {
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(original));
+    const auto bytes = descriptor();
+    const auto target = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    auto ctx = OperationContext::create();
+    {
+        auto plan = std::get<SchemaMigrationPlan>(compare_schema_layouts(source, target, 4096, ctx));
+        check(plan.rows == 2 && plan.source_mode == 6 && plan.target_mode == 7 &&
+              plan.fields.size() == 3 && plan.fields[0].id == 4 &&
+              plan.fields[0].source->position == 0 && plan.fields[0].target->position == 1 &&
+              plan.fields[0].source->width == 2 && plan.fields[0].target->width == 3 &&
+              plan.fields[1].target->nullable && !plan.fields[2].source &&
+              plan.fields[2].target->optional && ctx->usage().live_allocated_bytes > 0, "owned ID plan");
+    }
+    check(!ctx->usage().live_allocated_bytes, "release comparison");
+    check(std::get<DocumentError>(compare_schema_layouts(source, target, 1)).code == Code::resource_limit,
+          "bound field plan");
+    check(std::get<DocumentError>(compare_schema_layouts(source, source)).code == Code::invalid_structure,
+          "reject populated target");
+    auto removed = bytes;
+    removed.resize(26);
+    removed[21] = std::byte{1};
+    auto reduced = std::get<DocumentReader>(DocumentReader::open_memory(removed));
+    auto loss = std::get<SchemaMigrationPlan>(compare_schema_layouts(source, reduced));
+    check(loss.fields[0].source && !loss.fields[0].target, "explain removed field");
+    ctx->cancel();
+    check(std::get<DocumentError>(compare_schema_layouts(source, target, 4096, ctx)).code == Code::cancelled,
+          "cancel comparison");
+}
 } // namespace
 
 int main() {
     baseline();
+    comparison();
 }
