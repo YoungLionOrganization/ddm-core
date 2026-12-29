@@ -488,6 +488,19 @@ ScalarError capture_spool(const std::filesystem::path& directory, TemporaryFile&
     return std::nullopt;
 }
 
+std::uint64_t minimum_payload(ValueType type, std::size_t width) {
+    switch (type) {
+        case ValueType::boolean:
+        case ValueType::integer:
+        case ValueType::unsigned_integer:
+        case ValueType::timestamp:
+        case ValueType::duration: return 1;
+        case ValueType::floating: return 4;
+        case ValueType::decimal: return width && width <= 8 ? 2 * (width + 1) : 0;
+        default: return 0;
+    }
+}
+
 template<class Emit>
 ScalarError spool_fields(const std::filesystem::path& directory, std::span<const EofScalarField> fields,
                          std::uint64_t cap, const ReadLimits& limits, Emit emit) {
@@ -506,9 +519,7 @@ ScalarError spool_fields(const std::filesystem::path& directory, std::span<const
     std::vector<StreamedScalarField> measured;
     measured.reserve(fields.size());
     for (const auto& field : fields) {
-        const bool nonempty = field.type == ValueType::boolean || field.type == ValueType::integer ||
-                              field.type == ValueType::unsigned_integer;
-        measured.push_back({field.id, field.name, field.type, replay, nonempty ? 1u : 0u});
+        measured.push_back({field.id, field.name, field.type, replay, minimum_payload(field.type,0)});
     }
     if (auto error = detail::check_scalar_plan(measured, cap, context)) return error;
     auto capture = [&](std::span<std::byte> buffer) -> ScalarError {
@@ -549,12 +560,8 @@ ScalarError spool_tree(const std::filesystem::path& directory, StreamedTree tree
             if (!sources.insert(node.input->rdbuf()).second)
                 return DocumentError{Code::invalid_structure,0,node.id};
         }
-        if (node.type==ValueType::boolean || node.type==ValueType::integer ||
-            node.type==ValueType::unsigned_integer || node.type==ValueType::timestamp ||
-            node.type==ValueType::duration) {
-            if (!node.input) return DocumentError{Code::invalid_structure,0,node.id};
-            node.length = 1;
-        }
+        node.length = minimum_payload(node.type,tree.widths.length);
+        if (node.length && !node.input) return DocumentError{Code::invalid_structure,0,node.id};
     }
     const StreamedTree plan{tree.registry,measured,tree.widths};
     if (auto error = detail::stage_tree(plan,nullptr,cap,limits,nullptr)) return error;

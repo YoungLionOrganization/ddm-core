@@ -3,6 +3,8 @@
 
 #include "ddm/document.hpp"
 
+#include <algorithm>
+
 namespace ddm { struct StreamedScalarField; struct StreamedTree; }
 
 namespace ddm::detail {
@@ -61,8 +63,11 @@ public:
     }
 };
 
-inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint64_t offset) {
-    if (type > static_cast<unsigned>(ValueType::bytes))
+inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint64_t offset,
+                             bool version11 = true) {
+    if (type > static_cast<unsigned>(ValueType::duration) ||
+        (!version11 && (type == static_cast<unsigned>(ValueType::floating) ||
+                        type >= static_cast<unsigned>(ValueType::decimal))))
         throw DocumentError{DocumentErrorCode::unsupported_feature, offset, std::nullopt};
     const auto value = static_cast<ValueType>(type);
     switch (value) {
@@ -70,6 +75,12 @@ inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint
         case ValueType::bytes: return value;
         case ValueType::boolean: if (length == 1) return value; break;
         case ValueType::null: if (!length) return value; break;
+        case ValueType::floating: if (length == 4 || length == 8) return value; break;
+        case ValueType::decimal:
+            if (!length) throw DocumentError{DocumentErrorCode::truncated_input, offset, std::nullopt};
+            return value;
+        case ValueType::timestamp:
+        case ValueType::duration:
         case ValueType::integer:
         case ValueType::unsigned_integer: if (length) return value; break;
         default: throw DocumentError{DocumentErrorCode::unsupported_feature, offset, std::nullopt};
@@ -78,10 +89,8 @@ inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint
 }
 
 inline ValueType identity_type(ValueType type, std::uint64_t length, std::uint64_t offset) {
-    if (type == ValueType::timestamp || type == ValueType::duration) {
-        if (!length) throw DocumentError{DocumentErrorCode::invalid_structure, offset, std::nullopt};
-        return type;
-    }
+    if (type == ValueType::floating || type == ValueType::decimal)
+        throw DocumentError{DocumentErrorCode::unsupported_feature, offset, std::nullopt};
     return detail::scalar_type(static_cast<unsigned>(type), length, offset);
 }
 
@@ -117,9 +126,49 @@ inline std::span<const std::byte> identity_bytes(
     return bytes;
 }
 
-inline void validate_chunk(Utf8State& utf8, ValueType type, std::span<const std::byte> bytes,
+// Each count can cross transfer boundaries. Consume integer payloads by
+// extent without assembling them or interpreting their signed values.
+struct ScalarState {
+    Utf8State utf8;
+    std::uint64_t length = 0;
+    std::size_t count_bytes = 0;
+    unsigned parts = 0;
+
+    void decimal(std::size_t width, std::span<const std::byte> bytes,
+                 std::uint64_t offset, std::uint64_t remaining) {
+        using Code = DocumentErrorCode;
+        if (!width || width > 8) throw DocumentError{Code::invalid_width,offset,std::nullopt};
+        while (!bytes.empty()) {
+            if (parts == 2) throw DocumentError{Code::invalid_structure,offset,std::nullopt};
+            if (count_bytes < width) {
+                if (remaining < width - count_bytes)
+                    throw DocumentError{Code::truncated_input,offset-count_bytes,std::nullopt};
+                length |= std::to_integer<std::uint64_t>(bytes.front()) << (8 * count_bytes);
+                bytes = bytes.subspan(1);
+                ++offset;
+                --remaining;
+                if (++count_bytes < width) continue;
+                if (!length) throw DocumentError{Code::invalid_structure,offset,std::nullopt};
+                if (length > remaining) throw DocumentError{Code::truncated_input,offset,std::nullopt};
+            }
+            const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(length,bytes.size()));
+            bytes = bytes.subspan(take);
+            offset += take;
+            remaining -= take;
+            length -= take;
+            if (!length) {
+                count_bytes = 0;
+                ++parts;
+            }
+        }
+        if (!remaining && parts != 2) throw DocumentError{Code::truncated_input,offset,std::nullopt};
+    }
+};
+
+inline void validate_chunk(ScalarState& state, ValueType type, std::size_t width, std::span<const std::byte> bytes,
                            std::uint64_t offset, std::uint64_t remaining) {
-    if (type == ValueType::string) utf8.consume(bytes, offset, remaining);
+    if (type == ValueType::decimal) state.decimal(width,bytes,offset,remaining);
+    if (type == ValueType::string) state.utf8.consume(bytes, offset, remaining);
     if (type == ValueType::boolean && !bytes.empty() && bytes.front() > std::byte{1})
         throw DocumentError{DocumentErrorCode::invalid_structure, offset, std::nullopt};
 }

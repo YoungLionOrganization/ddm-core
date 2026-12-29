@@ -543,7 +543,7 @@ struct DocumentReader::State {
 
     void stream_extent(Extent entry, std::ostream* output, ValueType type = ValueType::bytes,
                        std::span<Byte> retained = {}) const {
-        detail::Utf8State utf8;
+        detail::ScalarState scalar;
         if (entry.length == 0) {
             return;
         }
@@ -568,7 +568,7 @@ struct DocumentReader::State {
             const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(chunk, entry.length - copied));
             auto bytes = std::span{buffer}.first(amount);
             read(offset, bytes);
-            detail::validate_chunk(utf8, type, bytes, offset, entry.length - copied);
+            detail::validate_chunk(scalar, type, length_width, bytes, offset, entry.length - copied);
             if (!retained.empty()) {
                 std::ranges::copy(bytes, retained.data() + static_cast<std::size_t>(copied));
             }
@@ -4805,7 +4805,7 @@ ScalarResult DocumentReader::stream_field_impl(std::uint64_t id, std::ostream& o
         return state->scan(id, [&](auto, auto raw, auto offset, auto length) {
             if (bytes_only && raw != static_cast<std::uint64_t>(ValueType::bytes))
                 fail(Code::unsupported_feature, offset);
-            const auto type = detail::scalar_type(raw, length, offset);
+            const auto type = detail::scalar_type(raw, length, offset, state->version.minor != 0);
             if (!bytes_only && state->limits.context)
                 detail::require_status(state->limits.context->charge_work(length), offset);
             state->stream_extent({offset, length}, &output, type);
@@ -4876,7 +4876,7 @@ std::optional<DocumentError> DocumentReader::validate_fields_impl(bool nested) c
             }
             budget.visit(offset);
             if (limits.context) detail::require_status(limits.context->charge_work(length), offset);
-            state->stream_extent({offset, length}, nullptr, detail::scalar_type(raw, length, offset));
+            state->stream_extent({offset, length}, nullptr, detail::scalar_type(raw, length, offset, state->version.minor != 0));
             return true;
         }, &budget));
         return state->descriptor_error;

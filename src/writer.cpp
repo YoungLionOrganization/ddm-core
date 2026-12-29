@@ -206,8 +206,9 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
 static std::optional<DocumentError> transfer_scalar(
     std::istream& input, ValueType type, std::uint64_t length, std::uint64_t id,
     detail::StreamWriteCursor& writer, std::span<std::byte> scratch,
-    const std::shared_ptr<OperationContext>& context, std::span<std::byte> retained = {}) {
-    detail::Utf8State utf8;
+    const std::shared_ptr<OperationContext>& context, std::size_t width,
+    std::span<std::byte> retained = {}) {
+    detail::ScalarState scalar;
     for (std::uint64_t copied = 0; copied < length;) {
         detail::context_checkpoint(context, writer.position(), id);
         const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(length - copied, scratch.size()));
@@ -218,7 +219,7 @@ static std::optional<DocumentError> transfer_scalar(
             return error;
         }
         try {
-            detail::validate_chunk(utf8, type, bytes, writer.position(), length - copied);
+            detail::validate_chunk(scalar, type, width, bytes, writer.position(), length - copied);
         } catch (DocumentError& error) {
             error.field_id = error.path.field_id = id;
             throw;
@@ -436,14 +437,14 @@ std::optional<DocumentError> detail::stage_tree(
                 TreeIdentity key{*frame.identity_owner,node.type,{}};
                 key.bytes.resize(static_cast<std::size_t>(node.length));
                 if (node.length) {
-                    if (auto error = transfer_scalar(*node.input,node.type,node.length,frame.root,writer,buffer,ctx,key.bytes))
+                    if (auto error = transfer_scalar(*node.input,node.type,node.length,frame.root,writer,buffer,ctx,w.length,key.bytes))
                         return error;
                 }
                 key.bytes.resize(detail::identity_bytes(node.type,key.bytes,offset).size());
                 if (!identities.insert(std::move(key)).second)
                     return DocumentError{Code::invalid_structure,offset,frame.root};
             } else if (node.length) {
-                if (auto error = transfer_scalar(*node.input,node.type,node.length,frame.root,writer,buffer,ctx))
+                if (auto error = transfer_scalar(*node.input,node.type,node.length,frame.root,writer,buffer,ctx,w.length))
                     return error;
             }
         }
@@ -470,6 +471,9 @@ static std::optional<DocumentError> write_scalar_root(
         for (const auto& field : fields) {
             detail::context_checkpoint(context);
             try {
+                // Raw DECIMAL counts require an explicit document width.
+                if (field.type == ValueType::decimal)
+                    return DocumentError{Code::unsupported_feature,0,field.id};
                 detail::scalar_type(static_cast<std::uint64_t>(field.type), field.length, 0);
             } catch (DocumentError& error) {
                 error.field_id = error.path.field_id = field.id;
@@ -528,7 +532,7 @@ static std::optional<DocumentError> write_scalar_root(
             if (auto error = writer.write_uint_le(length, field.length)) {
                 return error;
             }
-            if (auto error = transfer_scalar(field.input,field.type,field.length,field.id,writer,scratch,context))
+            if (auto error = transfer_scalar(field.input,field.type,field.length,field.id,writer,scratch,context,length))
                 return error;
         }
         return std::nullopt;

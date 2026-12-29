@@ -496,6 +496,15 @@ void map_scale(const fs::path& dir,std::uint64_t size) {
     }
     check(fs::remove(dir),"map scale cleanup");
 }
+// ddm-conformance 8821845, scalar-values.md.
+const auto numbers = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,33,0,
+    4,1,4,1,'f',2,7,1,'d',3,8,1,'t',4,9,1,'n',
+    4,1,4,0,0,128,63,2,5,2,57,48,1,253,3,1,255,4,1,1});
+
+void numeric_fields() {
+    whole(numbers);
+}
+
 void whole_cases() {
     whole(list);
     whole(record);
@@ -1160,6 +1169,7 @@ int main(int argc, char** argv) {
     planning();
     dynamic_tree();
     malformed();
+    numeric_fields();
     whole_cases();
     collection_cases();
     identities();
