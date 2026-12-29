@@ -41,7 +41,8 @@ to consume exactly their declared lengths and permit shared sources.
 
 Composite nodes carry no stream. A missing scalar source denotes an
 empty value. NULL must be empty. STRING and BYTES may be empty. INT
-and UINT require a nonempty source. BOOL needs a single byte, 0 or 1.
+and UINT require a nonempty source, as do TIMESTAMP and DURATION
+[collection identities](STREAMED-COLLECTIONS.md). BOOL needs a single byte, 0 or 1.
 A DYNAMIC declaration takes a concrete node type. Field IDs and
 positional children follow the same rules as known-length trees.
 

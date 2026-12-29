@@ -48,8 +48,8 @@ known-size document on success. Use fresh input for another pass.
 MAP count is limited to max_fields / 2 before expansion. Each child
 costs a work unit, including skipped slots. Depth counts containers,
 not pairs. See [nested limits](NESTED-SCALAR-STREAMS.md#validation-and-cost)
-for output, work and cancellation. Streamed tree construction of
-MAP and SET remains open.
+for output, work and cancellation. See [streamed construction](STREAMED-COLLECTIONS.md)
+for the corresponding writer.
 
 ## Evidence
 

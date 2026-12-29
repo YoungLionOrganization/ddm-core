@@ -1866,7 +1866,7 @@ Skip untouched payload, support nonseekable sources where framing permits, no fu
 ##### 6.1.8.1. Define begin document/registry/field and finish lifecycle
 Declare count and byte length before emission or plan compatible staging; incomplete state is not publishable. **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 ##### 6.1.8.2. Implement chunked field payload write and bounded read
-Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Streamed MAP and SET construction remains open.
+Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Account for retained MAP keys and SET members.
 ###### 6.1.8.2.1. Stream direct StandardDDM scalar fields with known lengths
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.2.2. Stream scalar leaves through nested StandardDDM field paths
@@ -1879,8 +1879,10 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 [DDM-15 evidence](docs/MAP-SET-VALIDATION.md) covers src/document.cpp, src/storage.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.2.6. Project MAP keys, values and SET members by stored position
 [DDM-16 evidence](docs/MAP-SET-PATHS.md) covers src/document.cpp, include/ddm/document.hpp and tests/nested_stream.cpp.
+###### 6.1.8.2.7. Stream MAP pairs and SET members with typed duplicate checks
+[DDM-17 evidence](docs/STREAMED-COLLECTIONS.md) covers src/writer.cpp, src/storage.cpp, src/scalar_stream.hpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
-Nonseekable writer must not invent a trailer; verify output and clean temporary data. Staging newly constructed MAP and SET values remains open.
+Nonseekable writer must not invent a trailer; verify output and clean temporary data. Verify typed collection uniqueness before publication.
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.3.2. Stage EOF-delimited scalar sources for forward output and verified publication
@@ -1893,6 +1895,8 @@ Nonseekable writer must not invent a trailer; verify output and clean temporary 
 [DDM-14 evidence](docs/EOF-TREES.md) covers src/storage.cpp, src/writer.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.3.6. Verify MAP and SET before create-only import
 [DDM-15 evidence](docs/MAP-SET-VALIDATION.md) covers src/document.cpp, src/storage.cpp and tests/nested_stream.cpp.
+###### 6.1.8.3.7. Stage and verify MAP and SET trees from measured and EOF inputs
+[DDM-17 evidence](docs/STREAMED-COLLECTIONS.md) covers src/writer.cpp, src/storage.cpp, src/scalar_stream.hpp and tests/nested_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 Index validation against authoritative framing; fallback policy must not conceal corruption.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -1906,13 +1910,9 @@ TYPE per heterogeneous item only; homogeneous shared TYPE; LEN omitted only for 
 #### 6.2.2. Read/write adaptive mode 3 and offset/validity mode 4
 Positive block stride; count+1 monotone offsets; NULL differs from empty value.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 6.2.3. Read/write shared-schema mode 5 and mixed root
-
 Mixed root contains bounded field section 0 and list section 1.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 6.2.4. Add independent positive and malformed writer fixtures for each mode separately
 
 Mode 0/1/2/3/4/5, empty and single-item, null/empty, non-native widths and nested registries.

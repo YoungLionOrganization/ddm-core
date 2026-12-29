@@ -11,7 +11,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 | Area | Status | Verified implementation and remaining work |
 | --- | --- | --- |
-| StandardDDM | PARTIALLY_IMPLEMENTED | Enumerate document-local field declarations and resolve nested records from the required list-registry descriptor. Atomically declare IDs, rename declarations and update root payloads. Replace values along registered RECORD paths while preserving siblings, dynamic type tags, source widths and optional envelopes. Explicit metadata width changes rewrite nested framing with unchanged field identities. Required type registries persist namespaced scalar and compound definitions. List edits, automatic width growth in edits and streamed MAP/SET construction remain open. |
+| StandardDDM | PARTIALLY_IMPLEMENTED | Enumerate document-local field declarations and resolve nested records from the required list-registry descriptor. Atomically declare IDs, rename declarations and update root payloads. Replace values along registered RECORD paths while preserving siblings, dynamic type tags, source widths and optional envelopes. Explicit metadata width changes rewrite nested framing with unchanged field identities. Required type registries persist namespaced scalar and compound definitions. List edits and automatic width growth in edits remain open. |
 | SchemaDDM | PARTIALLY_IMPLEMENTED | Inspect physical mode and fields separately from the logical revision. Apply required, nullable, type, length, item-count and exact numeric constraints to selected records. Hybrid mode 12 combines presence and validity planes, bounded slots and overflow. Migration matches field IDs across revisions and preserves absent, explicit NULL and empty values. Independent fixtures cover both behaviors. Migrate built-in compound framing and its defaults across metadata widths. The file catalog persists independent physical layout IDs and revisions for zero-record descriptors. [DDM-05](SCHEMA-MIGRATION.md) verifies and publishes migrations to a fresh path. Catalog policy metadata, reference remapping and mixed physical layouts within one file remain open. |
 | PackedDDM | PARTIALLY_IMPLEMENTED | A pinned vector now asserts exact writer bytes for fixed sequences. General arbitrary-width packing, frame-of-reference encoding and workload-aware layout selection remain open. |
 | ContainerDDM | PARTIALLY_IMPLEMENTED | Insert, replace, remove and reorder stored sections by ID, preserving opaque payloads. Generated field children validate references in the finished parent. Independent vectors check directory writing and authentication. [DDM-06](CONTAINER-EXTRACTION.md) exports verified subsets with transitive section dependencies. [DDM-07](CONTAINER-MERGE.md) handles incoming section ID collisions for StandardDDM field roots. [DDM-08](AUTHENTICATED-RELOCATION.md) moves authenticated envelopes with stable IDs. Cross-container object identities and authenticated ID rewrites remain open. |
@@ -26,6 +26,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
+
+### DDM-17 streamed collections (6.1.8.2.7 and 6.1.8.3.7)
+
+At `2f90b84a813c4b252fef50e2ed6d0a4455de3b4e97fec35ea1694c677d616df0`,
+[MAP and SET construction](STREAMED-COLLECTIONS.md) supports measured
+and EOF sources, sequential output and verified create-only publication.
+The writer retains budgeted identities and streams ordinary values.
 
 ### DDM-16 collection projection (6.1.8.2.6)
 
@@ -46,29 +53,28 @@ vectors and measurements](MAP-SET-VALIDATION.md).
 [Nested EOF writes](EOF-TREES.md) at 13c6d31 measure independent
 leaf streams in a shared private file, then reuse DDM-13 construction
 and DDM-12 verification. An external sink or fresh file can receive
-the result. Explicit widths are required. MAP and SET remain open.
+the result. Explicit widths are required. DDM-17 adds MAP and SET.
 
 ### DDM-13 nested stream construction (6.1.8.2.4 and 6.1.8.3.4)
 
 [Tree writing and publication](STREAMED-TREES.md) at a5296ab accept
 explicit widths and known-length scalar leaves in RECORD, LIST, TUPLE
 and UNION, including DYNAMIC field declarations. The fresh file path
-runs DDM-12 validation before publication. MAP, SET and unknown-length
-nested inputs remain open.
+runs DDM-12 validation before publication. DDM-14 and DDM-17 extend input
+and collection support.
 
 ### DDM-12 bounded validation and import (6.1.8.2.3 and 6.1.8.3.3)
 
 [Full traversal and verified import](NESTED-FIELD-IMPORT.md) at f8c2c9c
 check every supported sibling on backed and forward readers. A fresh
-file retains the original bytes after staging and verification. Creating
-new nested trees from streaming sources remains open.
+file retains the original bytes after staging and verification. See DDM-13 for construction.
 
 ### DDM-11 nested scalar extraction (6.1.8.2.2)
 
 [Path reads](NESTED-SCALAR-STREAMS.md) at d520ab5 traverse RECORD, LIST,
 TUPLE and UNION with DYNAMIC resolution. Backed readers skip untouched
 payloads by extent. Forward readers drain the remaining frames through
-the declared document boundary. MAP, SET and nested writes remain open.
+the declared document boundary. See DDM-16 for collection paths.
 
 ### DDM-10 unknown-length scalar sources (6.1.8.3.2)
 

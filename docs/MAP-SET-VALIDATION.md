@@ -10,7 +10,7 @@ publishing to a new path. Successful forward validation leaves the next
 byte unread. Import preserves order, original widths and all encoded bytes.
 Retry failed imports with fresh input. An occupied destination stays intact.
 [Positional selection](MAP-SET-PATHS.md) skips duplicate checks.
-Construction with the streamed tree writer remains unsupported.
+See [streamed construction](STREAMED-COLLECTIONS.md) for new trees.
 
 Each MAP pair contributes two typed children. The pair count must fit
 `max_fields / 2` before expansion. Each SET member contributes one.
