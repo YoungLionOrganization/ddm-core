@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-19 opaque streams and dynamic scalars (6.1.8.2.9 and 6.1.8.3.9)
+
+At `bf32e335c0ddd8c074fa5ed6e33540b4bd7bd3da101e5b484457b50f1255c7c5`,
+[StandardDDM 1.1 field streams](OPAQUE-STREAMS.md) preserve OPAQUE
+payloads and resolve direct DYNAMIC scalars. OPAQUE remains outside
+canonicalization and collection identity rules.
+
 ### DDM-18 bounded numeric streams (6.1.8.2.8 and 6.1.8.3.8)
 
 At `9893bc180edd2113063bbf7ebec4e444518b06821bdab4bd09677e9689843b85`,

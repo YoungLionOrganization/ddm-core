@@ -1883,6 +1883,8 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 [DDM-17 evidence](docs/STREAMED-COLLECTIONS.md) covers src/writer.cpp, src/storage.cpp, src/scalar_stream.hpp and tests/nested_stream.cpp.
 ###### 6.1.8.2.8. Stream FLOAT, DECIMAL, TIMESTAMP and DURATION without conversion
 [DDM-18 evidence](docs/NUMERIC-STREAMS.md) covers src/scalar_stream.hpp, src/document.cpp, src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
+###### 6.1.8.2.9. Preserve opaque leaves and resolve dynamic scalar fields in streams
+[DDM-19 evidence](docs/OPAQUE-STREAMS.md) covers src/scalar_stream.hpp, src/document.cpp, src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
 Nonseekable writer must not invent a trailer; verify output and clean temporary data. Verify typed collection uniqueness before publication.
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
@@ -1901,6 +1903,8 @@ Nonseekable writer must not invent a trailer; verify output and clean temporary 
 [DDM-17 evidence](docs/STREAMED-COLLECTIONS.md) covers src/writer.cpp, src/storage.cpp, src/scalar_stream.hpp and tests/nested_stream.cpp.
 ###### 6.1.8.3.8. Verify numeric trees from measured and EOF sources before publication
 [DDM-18 evidence](docs/NUMERIC-STREAMS.md) covers src/scalar_stream.hpp, src/document.cpp, src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
+###### 6.1.8.3.9. Publish and import verified dynamic and opaque field roots
+[DDM-19 evidence](docs/OPAQUE-STREAMS.md) covers src/scalar_stream.hpp, src/document.cpp, src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 Index validation against authoritative framing; fallback policy must not conceal corruption.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -1922,13 +1926,9 @@ Mode 0/1/2/3/4/5, empty and single-item, null/empty, non-native widths and neste
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 #### 6.2.5. Improve variable list ordinal lookup and streaming cursor
 One-pass iteration; optional offsets/checkpoints for random access; measure access cost.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 6.2.6. Support nested composites and dynamic unions under consistent type rules
-
 Validate actual type from context; lengths recoverable; never inject TYPE into static field bodies.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 6.2.7. Enable mutation and conversion across list modes while preserving semantics

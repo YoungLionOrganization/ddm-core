@@ -53,6 +53,9 @@ validation as [direct streams](SCALAR-STREAMS.md).
 Use [numeric streams](NUMERIC-STREAMS.md) for raw 1.1 values. DECIMAL
 component counts must use the supplied length width.
 
+[OPAQUE and DYNAMIC](OPAQUE-STREAMS.md) shows how to mix a dynamic
+scalar with a static extension field without adding a second type tag.
+
 The planner measures each subtree and checks registry agreement,
 counts, width fit and total bytes before writing or consuming payloads.
 Insufficient widths fail without automatic growth. Short input, invalid

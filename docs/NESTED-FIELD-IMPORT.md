@@ -14,8 +14,8 @@ A successful projection says nothing about their contents. The older
 `validate_scalar_fields()` checks direct scalars only. Use `validate_all()`
 for general profile and value support within its materialization limits.
 
-The bounded traversal supports STRING, BYTES, BOOL, NULL, INT, UINT
-and [1.1 numeric payloads](NUMERIC-STREAMS.md)
+The bounded traversal supports STRING, BYTES, BOOL, NULL, INT, UINT,
+[1.1 numeric payloads](NUMERIC-STREAMS.md) and [OPAQUE](OPAQUE-STREAMS.md)
 through RECORD, LIST, TUPLE, UNION and DYNAMIC. [DDM-15](MAP-SET-VALIDATION.md)
 adds MAP and SET with bounded retention of keys and members. Custom
 types still cause an error. The implementation
