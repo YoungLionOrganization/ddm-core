@@ -35,7 +35,7 @@ still collects the integers and encodes the selected output.
 ## Reproducing the allocation check
 
 On Linux x86-64 with GCC 14.2 compare Release ddm-inspect at be7c621 and
-aab2dab1ef468fc4b9adff0f44f4f047962be60ce7f4ca2f872f92d0bbcbe6bb.
+f9f7d7d4aa13b2ce39fc432c8064074189095923767fab752cbd427396d04444.
 Save the 34 bytes from the compact fixture in tests/inspect.py to run.ddm.
 One RLE run expands to 99,999 copies of 42. Build this disposable
 allocation probe as probe.cpp for the two isolated test executables.
@@ -69,7 +69,7 @@ allocation size. It provides no process RSS or timing estimate.
 
 ## Regression evidence
 
-At the tested aab2dab revision, tests/inspect.py checks previews, source
+At the tested f9f7d7d revision, tests/inspect.py checks previews, source
 integrity, exact published bytes and refusal of a malformed dictionary.
 In tests/document.cpp, test_reader_plan compares automatic and forced
 plans with span estimates and encoded lengths across formats and count
@@ -100,3 +100,11 @@ test_reader_plan from tests/document.cpp with a main calling that test.
 Use GCC C++20, installed headers, libddm-core.a and pthread, adding zstd,
 crypto and z in the enabled build. Both passed. Changing only the expected
 bit-packed size from 26 to 25 failed both at `independent reader costs`.
+
+The initial 6104c88 delivery failed the Clang and sanitizer jobs in
+[CI](https://github.com/YoungLionOrganization/ddm-core/actions/runs/52608343574).
+Clang 19.1.7 locally rejected the two captureless arithmetic lambdas in
+the new function template because they referenced an automatic local
+constant. Giving that sentinel static storage allowed both writer.cpp
+and the document tests to compile with Clang. The results above include
+the repeated Release, strict Make and allocation checks after this fix.

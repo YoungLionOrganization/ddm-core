@@ -29,7 +29,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 ### DDM-28 Reader-based UINT planning (8.1.8.5)
 
-At `aab2dab1ef468fc4b9adff0f44f4f047962be60ce7f4ca2f872f92d0bbcbe6bb`,
+At `f9f7d7d4aa13b2ce39fc432c8064074189095923767fab752cbd427396d04444`,
 [plan_packed_uint_list](READER-UINT-PLANNING.md) powers both optimizer
 previews without collecting the logical values. Real file output retains
 the existing encoder and publication path.
