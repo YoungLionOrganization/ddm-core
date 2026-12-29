@@ -25,6 +25,14 @@ namespace ddm {
     const std::filesystem::path& target, std::istream& input, std::uint64_t file_bytes,
     ReadLimits limits = {});
 
+struct StreamedTree;
+
+// Construct a StandardDDM 1.1 tree privately and validate it in full
+// before creating the destination. See ddm/writer.hpp for node lifetimes.
+[[nodiscard]] std::optional<DocumentError> publish_standard_tree(
+    const std::filesystem::path& target, StreamedTree tree,
+    std::uint64_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 struct StreamedScalarField;
 
 // Stage a StandardDDM scalar root, validate every stored payload in chunks

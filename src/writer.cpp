@@ -320,7 +320,7 @@ struct TreePlan {
 };
 } // namespace
 
-static std::optional<DocumentError> write_tree(
+std::optional<DocumentError> detail::stage_tree(
     StreamedTree tree, std::ostream& output, std::uint64_t cap, const ReadLimits& limits,
     OperationContext::TempStorageLease* staging) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
@@ -403,7 +403,7 @@ static std::optional<DocumentError> write_tree(
 
 std::optional<DocumentError> write_standard_tree(
     StreamedTree tree, std::ostream& output, std::uint64_t cap, ReadLimits limits) {
-    return write_tree(tree,output,cap,limits,nullptr);
+    return detail::stage_tree(tree,output,cap,limits,nullptr);
 }
 
 template<class Field>

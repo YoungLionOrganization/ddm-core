@@ -477,6 +477,63 @@ void dynamic_tree() {
     whole(expected);
     expect_path(expected,1,{0},Type::string,"\xe2\x82\xac");
 }
+void publish_tree(const fs::path& dir) {
+    check(fs::create_directory(dir),"tree scratch");
+    const auto dst = dir/"tree.ddm";
+    ReadLimits limits;
+    const auto deny = [&](std::string text,Code reason,bool preflight=false) {
+        std::istringstream source(text);
+        const auto nodes = list_nodes(source);
+        auto error = publish_standard_tree(dst,{list_registry,nodes,narrow},34,limits);
+        check(error && error->code==reason && fs::is_empty(dir) && (!preflight || source.tellg()==0),
+              "tree publication rejection");
+        auto usage = limits.context->usage();
+        check(!usage.temp_storage_bytes && !usage.live_allocated_bytes, "tree release");
+    };
+    limits.context = OperationContext::create({.max_temp_storage_bytes=33});
+    deny("*A",Code::resource_limit,true);
+    limits.context = OperationContext::create({.max_output_bytes=33});
+    deny("*A",Code::resource_limit,true);
+    limits.context = OperationContext::create();
+    deny("*",Code::truncated_input);
+    deny("*\xe2",Code::invalid_utf8);
+    limits.max_validation_bytes = 9;
+    deny("*A",Code::resource_limit);
+    limits.max_validation_bytes = 10;
+    const auto ctx = OperationContext::create();
+    limits.context = ctx;
+    limits.trace_read = [&](auto offset,auto){ if (offset==27) ctx->cancel(); };
+    deny("*A",Code::cancelled);
+    limits.trace_read = {};
+    limits.context = OperationContext::create({.max_output_bytes=34,.max_temp_storage_bytes=34});
+    std::istringstream retry("*A!");
+    const auto nodes = list_nodes(retry);
+    check(!publish_standard_tree(dst,{list_registry,nodes,narrow},34,limits) && retry.get()=='!',
+          "tree retry");
+    const auto usage = limits.context->usage();
+    check(usage.output_bytes==34 && usage.peak_temp_storage_bytes==34 && !usage.temp_storage_bytes &&
+          !usage.live_allocated_bytes,"tree exact budgets");
+    std::istringstream other("ab");
+    auto changed = list_nodes(other);
+    check(publish_standard_tree(dst,{list_registry,changed,narrow})->code==Code::destination_exists,
+          "tree collision");
+    std::ifstream file(dst,std::ios::binary);
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    file.close();
+    check(bytes.str()==std::string(reinterpret_cast<const char*>(list.data()),list.size()) &&
+          fs::remove(dst) && fs::remove(dir),"tree destination preserved");
+    other.clear();
+    other.str("a\2");
+    changed[3].type = Type::boolean;
+    std::ostringstream output;
+    auto error = write_standard_tree({list_registry,changed,narrow},output);
+    check(error && error->code==Code::invalid_structure && error->offset==33 && error->field_id==1,
+          "nested BOOL diagnostic");
+    output.setstate(std::ios::badbit);
+    check(write_standard_tree({list_registry,changed,narrow},output)->code==Code::io_error,"bad tree sink");
+}
+
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -530,6 +587,7 @@ int main(int argc, char** argv) {
     whole_limits();
     budgets();
     check(argc>=2, "scratch directory");
+    publish_tree(argv[1]);
     imports(argv[1]);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     auto late = record;

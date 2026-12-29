@@ -375,34 +375,48 @@ std::optional<DocumentError> import_standard_fields(
     });
 }
 
-std::optional<DocumentError> publish_standard_scalar_fields(
-    const std::filesystem::path& target, std::span<const StreamedScalarField> fields,
-    std::uint64_t max_output_bytes, ReadLimits limits) {
+template<class Emit, class Validate>
+static std::optional<DocumentError> publish_fields(
+    const std::filesystem::path& target, ReadLimits& limits, std::size_t fields, Emit emit, Validate validate) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         const auto& context = limits.context;
         detail::context_checkpoint(context);
         if (!valid_destination(target)) return io_error();
-        if (fields.size() > limits.max_fields)
+        if (fields > limits.max_fields)
             return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
         const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
         TemporaryFile staged;
         if (auto error = write_temp(parent, {}, staged, context)) return error;
         {
             std::ostream output(&staged);
-            if (auto error = detail::stage_scalar_fields(fields, output,
-                    std::min(max_output_bytes, limits.max_file_bytes), context, staged.temp_lease))
-                return error;
+            if (auto error = emit(output, staged.temp_lease)) return error;
             if (!output || !staged.finish()) return io_error();
         }
         {
             limits.index_fields = false;
             const auto opened = DocumentReader::open_file(staged.path, limits);
             if (const auto* error = std::get_if<DocumentError>(&opened)) return *error;
-            if (auto error = std::get<DocumentReader>(opened).validate_scalar_fields()) return error;
+            if (auto error = (std::get<DocumentReader>(opened).*validate)()) return error;
         }
         // The writer reserved the complete output before consuming any input.
         return move_staged(staged, target, false, 0, context);
     });
+}
+
+std::optional<DocumentError> publish_standard_tree(
+    const std::filesystem::path& target, StreamedTree tree, std::uint64_t max_output_bytes, ReadLimits limits) {
+    return publish_fields(target, limits, tree.registry.size(), [&](std::ostream& output, auto& lease) {
+        return detail::stage_tree(tree, output, max_output_bytes, limits, &lease);
+    }, &DocumentReader::validate_nested_fields);
+}
+
+std::optional<DocumentError> publish_standard_scalar_fields(
+    const std::filesystem::path& target, std::span<const StreamedScalarField> fields,
+    std::uint64_t max_output_bytes, ReadLimits limits) {
+    return publish_fields(target, limits, fields.size(), [&](std::ostream& output, auto& lease) {
+        return detail::stage_scalar_fields(fields, output,
+            std::min(max_output_bytes, limits.max_file_bytes), limits.context, lease);
+    }, &DocumentReader::validate_scalar_fields);
 }
 
 namespace {

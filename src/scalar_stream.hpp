@@ -3,9 +3,13 @@
 
 #include "ddm/document.hpp"
 
-namespace ddm { struct StreamedScalarField; }
+namespace ddm { struct StreamedScalarField; struct StreamedTree; }
 
 namespace ddm::detail {
+std::optional<DocumentError> stage_tree(
+    StreamedTree tree, std::ostream& output, std::uint64_t cap, const ReadLimits& limits,
+    OperationContext::TempStorageLease* staging);
+
 std::optional<DocumentError> check_scalar_plan(
     std::span<const StreamedScalarField> fields, std::uint64_t max_output_bytes,
     const std::shared_ptr<OperationContext>& context);
