@@ -3994,7 +3994,7 @@ struct DocumentReader::State {
             if (raw == static_cast<unsigned>(ValueType::dynamic))
                 fail(Code::unsupported_feature, start);
         }
-        if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
+        if (!admitted_type_number(raw) || !supported_type(static_cast<ValueType>(raw)))
             fail(Code::unsupported_feature, start);
         return static_cast<ValueType>(raw);
     }
@@ -4004,8 +4004,8 @@ struct DocumentReader::State {
         const auto end = cursor + extent.length;
         const auto type = resolve_stream_type(raw,cursor,end);
         const auto length = end - cursor;
-        detail::scalar_type(type,length,cursor);
-        stream_extent({cursor,length},output,type);
+        const auto scalar = detail::scalar_type(base_type(type),length,cursor);
+        stream_extent({cursor,length},output,scalar);
         return {type,length};
     }
 
@@ -4028,7 +4028,12 @@ struct DocumentReader::State {
             if (!full) detail::require_status(limits.context->charge_nodes(1), cursor);
         }
         if (full) full->visit(cursor);
-        const auto type = resolve_stream_type(raw,cursor,end);
+        // The base governs framing only. Preserve the selected local ID
+        // and never admit a custom identity by reducing it to its base.
+        const auto declared = resolve_stream_type(raw,cursor,end);
+        if (identities && custom_type_id(static_cast<unsigned>(declared)))
+            fail(Code::unsupported_feature, cursor);
+        const auto type = base_type(declared);
         const auto payload_size = end - cursor;
         if (identities && full) {
             remember_identity(*identities, *full, detail::identity_type(type, payload_size, cursor), {cursor, payload_size});
@@ -4040,7 +4045,7 @@ struct DocumentReader::State {
                                            : detail::scalar_type(type, payload_size, cursor);
             if (limits.context) detail::require_status(limits.context->charge_work(payload_size), cursor);
             stream_extent({cursor, payload_size}, output, scalar);
-            return ScalarFieldInfo{scalar, payload_size};
+            return ScalarFieldInfo{declared, payload_size};
         }
         if (depth >= std::min<std::size_t>(limits.max_value_depth, 256))
             fail(Code::resource_limit, cursor);

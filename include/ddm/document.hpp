@@ -202,6 +202,8 @@ struct SectionInfo {
     std::uint64_t length;
 };
 
+// Registered scalars retain their document-local type ID. Resolve it
+// with the originating reader's type_definition() before interpreting bytes.
 struct ScalarFieldInfo {
     ValueType type;
     std::uint64_t length;
