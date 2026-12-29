@@ -17,8 +17,8 @@ for general profile and value support within its materialization limits.
 The bounded traversal supports STRING, BYTES, BOOL, NULL, INT, UINT,
 [1.1 numeric payloads](NUMERIC-STREAMS.md) and [OPAQUE](OPAQUE-STREAMS.md)
 through RECORD, LIST, TUPLE, UNION and DYNAMIC. [DDM-15](MAP-SET-VALIDATION.md)
-adds MAP and SET with bounded retention of keys and members. Custom
-types still cause an error. The implementation
+adds MAP and SET with bounded retention of keys and members. [Registered
+types](REGISTERED-STREAMS.md) use the current document’s base definitions. The implementation
 uses the field registry for RECORD IDs and consumes dynamic discriminators
 inside their enclosing length. Each composite ends exactly at its declared
 boundary. Value failures retain absolute offsets and the root field ID.

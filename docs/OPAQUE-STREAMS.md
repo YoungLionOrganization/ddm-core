@@ -47,8 +47,8 @@ occupied destination. Retry with fresh input.
 
 The BYTES-only operation requires a static BYTES declaration, even when
 a DYNAMIC field resolves to BYTES. OPAQUE has no canonical form and
-cannot be a MAP key or SET member. Custom dispatch and reference
-resolution remain outside these streaming operations. The 1.0 reader
+cannot be a MAP key or SET member. See [DDM-20](REGISTERED-STREAMS.md) for registered types.
+Reference resolution remains outside these streaming operations. The 1.0 reader
 does not admit the two 1.1 assignments.
 
 ## Evidence for 6.1.8.2.9 and 6.1.8.3.9

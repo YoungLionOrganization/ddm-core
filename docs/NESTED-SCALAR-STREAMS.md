@@ -50,8 +50,8 @@ skipped siblings. Use validate_all for whole-document validation.
 
 Descending through a scalar gives invalid_structure. Ending at a
 composite, a repeated dynamic discriminator or selecting an unsupported
-type gives unsupported_feature. Custom types, other profiles
-and nested writing remain outside this API.
+type gives unsupported_feature. [Registered types](REGISTERED-STREAMS.md)
+retain their local IDs. Other profiles and nested writing remain outside this API.
 
 Path length is bounded by max_value_depth and 256. Each visited
 composite observes max_fields. Its child frames spend one unit each
