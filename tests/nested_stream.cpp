@@ -594,6 +594,91 @@ void registry_fields() {
     }
 }
 
+// Local derivatives of count300. The definition's base is at 82.
+// The static field starts at 99, with payload at 101.
+Bytes registered(unsigned char base, const Bytes& payload, unsigned char declaration=0) {
+    auto doc = count300;
+    if (declaration) {
+        doc[18] = std::byte{declaration};
+        doc[19] = std::byte{0};
+    }
+    doc[82] = std::byte{base};
+    doc.resize(101);
+    check(payload.size()<256,"registered fixture size");
+    doc[100] = static_cast<std::byte>(payload.size());
+    return join({doc,payload});
+}
+
+void registry_cases() {
+    const auto local = static_cast<Type>(300);
+    const auto dynamic = registered(5,literal({44,1,226,130,172}),27);
+    whole(dynamic);
+    expect_path(dynamic,1,{},local,"\xe2\x82\xac");
+    const auto list_value = registered(3,literal({1,44,1,1,42}),17);
+    whole(list_value);
+    expect_path(list_value,1,{0},local,"*");
+    expect_path(list_value,1,{1},{},"");
+    const auto map_value = registered(5,literal({1,0,0,0,44,1,1,65}),18);
+    whole(map_value);
+    expect_path(map_value,1,{1},local,"A");
+    whole(registered(3,literal({1,44,1,1,42}),19),Code::unsupported_feature,105);
+    whole(registered(3,literal({1,44,1,1,42,0,0,0}),18),Code::unsupported_feature,105);
+    whole(registered(5,literal({255})),Code::invalid_utf8,101);
+    whole(registered(1,literal({2})),Code::invalid_structure,101);
+    whole(registered(4,literal({1,2,3})),Code::invalid_structure,101);
+    whole(registered(7,literal({1,1,0})),Code::invalid_structure,104);
+    const auto sequence = registered(17,literal({2,3,0,1,42,5,0,1,255}));
+    expect_path(sequence,1,{0},Type::unsigned_integer,"*");
+    whole(sequence,Code::invalid_utf8,109);
+    const auto choice = registered(25,literal({5,0,1,65}));
+    whole(choice);
+    expect_path(choice,1,{0},Type::string,"A");
+    auto object = registered(16,literal({1,2,1,42}));
+    object[14] = std::byte{103};
+    object[16] = std::byte{2};
+    const auto field = literal({2,3,0,1,'u'});
+    object.insert(object.begin()+22,field.begin(),field.end());
+    whole(object);
+    expect_path(object,1,{2},Type::unsigned_integer,"*");
+    auto absent = count300;
+    absent[18] = std::byte{45};
+    whole(absent,Code::unsupported_feature,101);
+    absent = count300;
+    absent[24] = std::byte{0};
+    whole(absent,Code::unsupported_feature,101);
+    whole(registered(3,literal({45,1,42}),27),Code::unsupported_feature,101);
+    auto wide = registered(3,literal({44,1,0,0,1,0,0,0,42}),27);
+    wide[9] = std::byte{8};
+    wide[14] = std::byte{104};
+    wide.insert(wide.begin()+20,6,std::byte{0});
+    whole(wide,Code::unsupported_feature,107);
+    const auto bytes = registered(6,literal({42}));
+    std::ostringstream sink;
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    check(std::get<DocumentError>(reader.stream_bytes_field(1,sink)).code==Code::unsupported_feature &&
+          sink.str().empty(),"custom bytes retain identity");
+    for (int i=0;i<5;++i) {
+        ReadLimits limits;
+        limits.max_value_depth = i==0 ? 0 : 1;
+        limits.max_canonical_work = i==1 ? 0 : 1;
+        limits.max_validation_nodes = i==2 ? 1 : 2;
+        limits.context = OperationContext::create({.max_output_bytes=0});
+        {
+            auto r = std::get<DocumentReader>(DocumentReader::open_memory(choice,limits));
+            if (i==3) limits.context->cancel();
+            auto error = r.validate_nested_fields();
+            if (i==4) {
+                check(!error,"exact registered bounds");
+                auto result = r.stream_scalar_path(1,Path{0},sink);
+                check(std::get<DocumentError>(result).code==Code::resource_limit && sink.str().empty(),
+                      "registered output cap");
+            } else check(error && error->code==(i==3 ? Code::cancelled : Code::resource_limit),
+                         "registered limits");
+        }
+        check(!limits.context->usage().live_allocated_bytes,"registry release");
+    }
+}
+
 void opaque_fields() {
     const auto opaque = raw_bytes(literal({170,187}));
     const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(tagged));
@@ -1654,6 +1739,7 @@ int main(int argc, char** argv) {
     dynamic_tree();
     malformed();
     registry_fields();
+    registry_cases();
     opaque_fields();
     numeric_fields();
     whole_cases();
