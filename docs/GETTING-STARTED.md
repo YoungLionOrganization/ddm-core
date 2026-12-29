@@ -83,7 +83,7 @@ rules. It maps zeros to positive zero and NaNs to 0x7ff8000000000000.
 
 ## Reading a list once
 
-For Standard list modes 0–4 and shared Packed modes 1–3, use
+For Standard list modes 0–4 and Packed modes 1–3 and [7–9](PACKED-VISITS.md), use
 `reader.visit_list(callback)` to process sequential items without retaining
 the full list. The callback takes a zero-based ordinal and a
 `const ddm::FieldValue&` valid only during that call. Copy any data you

@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-26 compressed list traversal (8.1.4.1)
+
+At `88bf644c9d256761a266558f2495b107af06db50e946f360596a915330c48d03`,
+[visit_list](PACKED-VISITS.md) traverses PackedDDM modes 7, 8 and 9.
+The UINT optimizer uses the visitor after checking packed input,
+including dictionary entries outside the logical sequence.
+
 ### DDM-25 bit-packed UINT conversion (6.2.7.5)
 
 At `91bfb1598b13ba5706126b9ca08f48aa65b070041d87dcb23c0c53006fe8d86a`,

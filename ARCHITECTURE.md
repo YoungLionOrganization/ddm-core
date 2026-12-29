@@ -2043,10 +2043,10 @@ Current audit confirms that narrow case, not complete writer conformance.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 8.1.4. Repack bounded sequences in one pass and expose UINT layout choice
-
 Avoid repeated ordinal scans; current optimization limited to supported machine-width UINT choices.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+##### 8.1.4.1. Visit RLE, bit-packed and dictionary lists with bounded temporary storage
+[DDM-26 evidence](docs/PACKED-VISITS.md) covers src/document.cpp, tools/ddm-inspect.cpp, tests/document.cpp and tests/inspect.py.
 
 #### 8.1.5. Implement arbitrary-precision signed and unsigned encoding and width planning
 
