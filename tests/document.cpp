@@ -3959,6 +3959,73 @@ void test_packed_visits(std::filesystem::path file) {
               "packed visit nodes");
         check(!reader.visit_list([](auto,const auto&) { return false; }),"packed visit stop");
     }
+    verify(packed({7,0,0,3,0,0}),Type::unsigned_integer,{});
+    verify(packed({8,0,0,3,1}),Type::unsigned_integer,{});
+    verify(packed({9,0,0,5,0,0}),Type::string,{});
+    verify(packed({8,2,0,3,64,0,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255}),
+           Type::unsigned_integer,{{B{0}},Bytes(8,B{255})});
+    auto late=[&](const Bytes& bytes,Code code,std::size_t ordinal) {
+        auto reader=std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+        std::size_t count=0;
+        check(!reader.visit_list([&](auto,const auto&) { return ++count<ordinal; }) && count==ordinal,
+              "packed stop before corrupt tail");
+        count=0;
+        auto error=reader.visit_list([&](auto,const auto&) { ++count; return true; });
+        check(error && error->code==code && error->path.logical_index==ordinal && count==ordinal,
+              "packed corrupt tail ordinal");
+    };
+    auto broken=dict;
+    broken.back()=B{2};
+    late(broken,Code::invalid_structure,2);
+    auto invalid=dict;
+    invalid[26]=B{255};
+    late(invalid,Code::invalid_utf8,1);
+    auto text=runs;
+    text[21]=B{5};
+    text.back()=B{255};
+    late(text,Code::invalid_utf8,3);
+    auto unused=invalid;
+    unused[32]=B{1};
+    auto reader=std::get<DocumentReader>(DocumentReader::open_memory(unused));
+    check(!reader.visit_list([](auto,const auto&) { return true; }) && reader.validate_all(),
+          "unused entry requires full validation");
+    for (const auto* bytes : {&runs,&bits,&dict}) {
+        ddm::ReadLimits limits;
+        limits.context=ddm::OperationContext::create();
+        auto active=std::get<DocumentReader>(DocumentReader::open_memory(*bytes,limits));
+        auto baseline=limits.context->usage().live_allocated_bytes;
+        auto error=active.visit_list([&](auto i,const auto&) {
+            check(i==0,"stop after cancellation");
+            limits.context->cancel();
+            return true;
+        });
+        check(error && error->code==Code::cancelled && error->path.logical_index==1 &&
+              limits.context->usage().live_allocated_bytes==baseline,"packed cancellation release");
+        const auto cap=bytes==&runs ? 3u : bytes==&bits ? 4u : 5u;
+        for (auto budget : {cap-1,cap}) {
+            auto limited=std::get<DocumentReader>(DocumentReader::open_memory(*bytes,
+                {.max_validation_bytes=budget}));
+            auto result=limited.visit_list([](auto,const auto&) { return true; });
+            check(budget==cap ? !result : result && result->code==Code::resource_limit,
+                  "packed cumulative bytes");
+        }
+    }
+    auto repeated=packed({7,255,255,3,1,0,255,255,2,0,42,0});
+    std::size_t reads=0, delivered=0;
+    ddm::ReadLimits limits;
+    limits.context=ddm::OperationContext::create({.max_live_allocated_bytes=16384});
+    limits.trace_read=[&](auto offset,auto size) { if (offset==28 && size==2) ++reads; };
+    auto large=std::get<DocumentReader>(DocumentReader::open_memory(repeated,limits));
+    const auto baseline=limits.context->usage().live_allocated_bytes;
+    const Bytes padded{B{42},B{0}};
+    reads=0;
+    auto error=large.visit_list([&](auto i,const auto& value) {
+        check(i==delivered++ && value.bytes==padded &&
+              limits.context->usage().live_allocated_bytes>=baseline+2,"live run value");
+        return true;
+    });
+    check(!error && reads==1 && delivered==65535 &&
+          limits.context->usage().live_allocated_bytes==baseline,"single run payload read");
 }
 
 void test_registered_sequence() {

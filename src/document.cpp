@@ -2497,11 +2497,11 @@ struct DocumentReader::State {
                     // validation. Repeats consume a node but no new payload.
                     budget.visit(offset);
                 }
+                detail::require_status(budget.scratch_lease.resize_to(0), offset);
             } catch (DocumentError& error) {
                 if (!error.path.logical_index) error.path.logical_index = ordinal;
                 throw;
             }
-            detail::require_status(budget.scratch_lease.resize_to(0));
         }
     }
 
