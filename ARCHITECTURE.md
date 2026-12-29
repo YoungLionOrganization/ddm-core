@@ -1947,6 +1947,10 @@ Reject representation-incompatible NULL, missing or opaque features before write
 [DDM-23 evidence](docs/ORDERED-LIST-EDITS.md) covers src/profile_writer.cpp and tests/document.cpp.
 ##### 6.2.7.2. Bound batch metadata and charge item shifts before list edits
 [DDM-23 evidence](docs/ORDERED-LIST-EDITS.md) covers src/profile_writer.cpp and tests/document.cpp.
+##### 6.2.7.3. Separate list expansion and wire output limits during editing and repacking
+[DDM-24 evidence](docs/SEQUENCE-BUDGETS.md) covers src/document.cpp, src/profile_writer.cpp and tests/document.cpp.
+##### 6.2.7.4. Bound comparison work and dictionary storage for compressed list output
+[DDM-24 evidence](docs/SEQUENCE-BUDGETS.md) covers src/document.cpp, src/profile_writer.cpp and tests/document.cpp.
 
 ## 7. SchemaDDM
 
@@ -1965,13 +1969,9 @@ Check monotone bounded offsets, exact variable extent and fixed prefix size.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 #### 7.1.4. Read/write bounded capacity/overflow mode 9
 Validate slot marker, capacity and overflow target before access.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 7.1.5. Read/write hybrid presence/capacity mode 12
-
 Separate presence, validity, capacity and overflow; independent fixture documented.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 7.1.6. Complete independently verified exact writer vectors for every physical layout
