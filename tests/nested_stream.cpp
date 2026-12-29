@@ -2,6 +2,7 @@
 // DDM-11 · 6.1.8.2. Independent nested field-root oracles.
 #include "container_examples.hpp"
 #include "ddm/document.hpp"
+#include "ddm/storage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -251,6 +252,68 @@ void whole_limits() {
     check(std::get<DocumentReader>(DocumentReader::open_memory(list)).validate_scalar_fields()->code==
           Code::unsupported_feature, "direct validation stays strict");
 }
+void imports(const fs::path& dir) {
+    check(fs::create_directory(dir), "fresh import directory");
+    const auto dst = dir / "fields.ddm";
+    ReadLimits limits;
+    limits.max_value_bytes = 1;
+    const auto reject = [&](const Bytes& bytes, Code reason, bool untouched=false) {
+        Forward source(bytes);
+        std::istream input(&source);
+        const auto error = import_standard_fields(dst,input,list.size(),limits);
+        check(error && error->code==reason && fs::is_empty(dir) && (!untouched || input.get()=='D'),
+              "rejected import");
+        const auto usage = limits.context->usage();
+        check(!usage.temp_storage_bytes && !usage.live_allocated_bytes, "import cleanup");
+    };
+    for (int test=0; test<4; ++test) {
+        OperationLimits cap;
+        if (test==0) cap.max_input_bytes = 67;
+        if (test==1) cap.max_output_bytes = 33;
+        if (test==2) cap.max_temp_storage_bytes = 33;
+        limits.max_file_bytes = test==3 ? 33 : 34;
+        limits.context = OperationContext::create(cap);
+        reject(list,Code::resource_limit,true);
+    }
+    limits.context = OperationContext::create();
+    limits.max_file_bytes = 34;
+    Forward original(list);
+    std::istream in(&original);
+    check(import_standard_fields(dir/".."/"bad",in,34,limits)->code==Code::io_error &&
+          in.get()=='D', "import path preflight");
+    auto bad = list;
+    bad.resize(30);
+    reject(bad,Code::truncated_input);
+    bad = list;
+    bad[33] = std::byte{255};
+    reject(bad,Code::invalid_utf8);
+    limits.max_validation_nodes = 3;
+    reject(list,Code::resource_limit);
+    limits.max_validation_nodes = 4;
+    auto ctx = OperationContext::create();
+    limits.context = ctx;
+    limits.trace_read = [&](auto,auto){ if (ctx->usage().temp_storage_bytes==34) ctx->cancel(); };
+    reject(list,Code::cancelled);
+    limits.trace_read = {};
+    limits.context = OperationContext::create({.max_input_bytes=68,.max_output_bytes=34,.max_temp_storage_bytes=34});
+    Forward fresh(list);
+    std::istream retry(&fresh);
+    check(!import_standard_fields(dst,retry,34,limits) && retry.get()=='!', "import exact limits");
+    const auto usage = limits.context->usage();
+    check(usage.peak_temp_storage_bytes==34 && usage.input_bytes==68 && usage.output_bytes==34 &&
+          !usage.live_allocated_bytes && !usage.temp_storage_bytes, "import charges");
+    Forward other(record);
+    std::istream collision(&other);
+    check(import_standard_fields(dst,collision,record.size())->code==Code::destination_exists,
+          "import collision");
+    std::ifstream file(dst,std::ios::binary);
+    std::ostringstream saved;
+    saved << file.rdbuf();
+    file.close();
+    check(saved.str()==std::string(reinterpret_cast<const char*>(list.data()),list.size()) &&
+          fs::remove(dst) && fs::remove(dir), "unchanged independent bytes");
+}
+
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -301,6 +364,7 @@ int main(int argc, char** argv) {
     whole_limits();
     budgets();
     check(argc>=2, "scratch directory");
+    imports(argv[1]);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     auto late = record;
     late[36] = std::byte{1};

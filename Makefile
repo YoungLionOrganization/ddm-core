@@ -52,7 +52,7 @@ test-blob-stream: $(call test_sources,$(DOCUMENT_SRCS) src/profile_writer.cpp sr
 test-revisions: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
 test-compression: $(call test_sources,src/compression.cpp src/transform.cpp) tests/compression.cpp
 test-numeric: $(call test_sources,$(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/semantic_delta.cpp src/writer.cpp src/profile_writer.cpp) tests/numeric.cpp
-test-nested-stream: $(call test_sources,$(DOCUMENT_SRCS)) tests/nested_stream.cpp
+test-nested-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/nested_stream.cpp
 test-scalar-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/scalar_stream.cpp
 test-relocation: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/extraction.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/relocation.cpp
 test-merge: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/merge.cpp

@@ -322,6 +322,59 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
     return publish_impl(target, bytes, std::move(limits), true);
 }
 
+std::optional<DocumentError> import_standard_fields(
+    const std::filesystem::path& target, std::istream& input, std::uint64_t file_bytes,
+    ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        const auto& context = limits.context;
+        detail::context_checkpoint(context);
+        if (!valid_destination(target)) return io_error();
+        if (file_bytes > limits.max_file_bytes)
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        if (file_bytes < detail::bootstrap_size)
+            return DocumentError{Code::truncated_input, 0, std::nullopt};
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(
+            {file_bytes, 64 * 1024, limits.max_reader_allocation_bytes, limits.max_value_bytes}));
+        // Opening the staged file charges a second input extent.
+        if (!chunk || (context && file_bytes > context->remaining().input_bytes / 2))
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        TemporaryFile staged;
+        if (auto error = write_temp(parent, {}, staged, context)) return error;
+        detail::require_status(staged.temp_lease.resize_to(file_bytes));
+        if (context) {
+            detail::require_status(context->charge_input(file_bytes));
+            detail::require_status(context->charge_output(file_bytes));
+            detail::require_status(context->charge_work(file_bytes));
+        }
+        {
+            auto [status, lease] = OperationContext::AllocationLease::acquire(context, chunk);
+            detail::require_status(status);
+            std::vector<std::byte> buffer(chunk);
+            std::ostream output(&staged);
+            for (std::uint64_t offset = 0; offset < file_bytes;) {
+                detail::context_checkpoint(context, offset);
+                const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(chunk, file_bytes - offset));
+                const auto bytes = std::span{buffer}.first(n);
+                if (auto error = detail::read_exact(input, offset, bytes)) return error;
+                detail::context_checkpoint(context, offset);
+                if (auto error = detail::write_exact(output, offset, bytes)) return error;
+                offset += n;
+            }
+            if (!output || !staged.finish()) return io_error(file_bytes);
+        }
+        {
+            limits.index_fields = false;
+            const auto opened = DocumentReader::open_file(staged.path, limits);
+            if (const auto* error = std::get_if<DocumentError>(&opened)) return *error;
+            if (auto error = std::get<DocumentReader>(opened).validate_nested_fields()) return error;
+        }
+        return move_staged(staged, target, false, 0, context);
+    });
+}
+
 std::optional<DocumentError> publish_standard_scalar_fields(
     const std::filesystem::path& target, std::span<const StreamedScalarField> fields,
     std::uint64_t max_output_bytes, ReadLimits limits) {

@@ -18,6 +18,13 @@ namespace ddm {
     const std::filesystem::path& target, std::span<const std::byte> bytes,
     ReadLimits limits = {});
 
+// Copy one known-size encoded StandardDDM field root into private staging.
+// Validate all nested fields before creating a fresh file. Failures may
+// consume input. The shared input budget covers both copy and reopening.
+[[nodiscard]] std::optional<DocumentError> import_standard_fields(
+    const std::filesystem::path& target, std::istream& input, std::uint64_t file_bytes,
+    ReadLimits limits = {});
+
 struct StreamedScalarField;
 
 // Stage a StandardDDM scalar root, validate every stored payload in chunks
