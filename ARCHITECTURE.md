@@ -1943,6 +1943,10 @@ Validate actual type from context; lengths recoverable; never inject TYPE into s
 #### 6.2.7. Enable mutation and conversion across list modes while preserving semantics
 Reject representation-incompatible NULL, missing or opaque features before write.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+##### 6.2.7.1. Preserve ordered feature envelopes through list edits and compatible width growth
+[DDM-23 evidence](docs/ORDERED-LIST-EDITS.md) covers src/profile_writer.cpp and tests/document.cpp.
+##### 6.2.7.2. Bound batch metadata and charge item shifts before list edits
+[DDM-23 evidence](docs/ORDERED-LIST-EDITS.md) covers src/profile_writer.cpp and tests/document.cpp.
 
 ## 7. SchemaDDM
 
@@ -1957,13 +1961,9 @@ Absent does not consume a value; present NULL distinct; resolved defaults do not
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 7.1.3. Read/write fixed prefix and offset tail mode 8
-
 Check monotone bounded offsets, exact variable extent and fixed prefix size.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 7.1.4. Read/write bounded capacity/overflow mode 9
-
 Validate slot marker, capacity and overflow target before access.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
