@@ -20,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <map>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -540,7 +541,8 @@ struct DocumentReader::State {
         }
     }
 
-    void stream_extent(Extent entry, std::ostream* output, ValueType type = ValueType::bytes) const {
+    void stream_extent(Extent entry, std::ostream* output, ValueType type = ValueType::bytes,
+                       std::span<Byte> retained = {}) const {
         detail::Utf8State utf8;
         if (entry.length == 0) {
             return;
@@ -567,6 +569,9 @@ struct DocumentReader::State {
             auto bytes = std::span{buffer}.first(amount);
             read(offset, bytes);
             detail::validate_chunk(utf8, type, bytes, offset, entry.length - copied);
+            if (!retained.empty()) {
+                std::ranges::copy(bytes, retained.data() + static_cast<std::size_t>(copied));
+            }
             if (output) {
                 if (const auto error = detail::write_exact(*output, offset, bytes)) {
                     throw *error;
@@ -3986,12 +3991,39 @@ struct DocumentReader::State {
         return DocumentReader::open(std::move(state));
     }
 
+    // Each key span refers to its mapped vector's stable allocation. Retain
+    // the original bytes only for the lifetime of this collection.
+    using IdentityIndex = std::map<ScalarIdentity, std::vector<Byte>>;
+
+    void remember_identity(IdentityIndex& index, ValidationBudget& budget,
+                           ValueType type, Extent extent) const {
+        const auto [offset, length] = extent;
+        if (type == ValueType::timestamp || type == ValueType::duration) {
+            if (!length) fail(Code::invalid_structure, offset);
+        } else {
+            detail::scalar_type(static_cast<unsigned>(type), length, offset);
+        }
+        budget.index_entry(offset);
+        budget.allocate(length, offset);
+        if (limits.context) {
+            detail::require_status(limits.context->charge_materialized(length), offset);
+            detail::require_status(limits.context->charge_work(length), offset);
+        }
+        if (length > std::vector<Byte>{}.max_size()) fail(Code::resource_limit, offset);
+        std::vector<Byte> bytes(static_cast<std::size_t>(length));
+        stream_extent(extent, nullptr, type, bytes);
+        checkpoint(offset);
+        const auto identity = scalar_identity({0, type, offset, bytes});
+        if (!index.emplace(identity, std::move(bytes)).second) fail(Code::invalid_structure, offset);
+    }
+
     // The parent scanner already checked the extent. Bound every child
     // header and payload to that extent, even when more file bytes follow.
     std::optional<ScalarFieldInfo> walk_field(
         std::uint64_t raw, Extent extent, std::span<const std::uint64_t> path,
         std::ostream* output, std::size_t depth, std::uint64_t& work,
-        std::uint64_t& index_bytes, ValidationBudget* full = nullptr) const {
+        std::uint64_t& index_bytes, ValidationBudget* full = nullptr,
+        IdentityIndex* identities = nullptr) const {
         auto cursor = extent.offset;
         const auto end = cursor + extent.length;
         auto next = [&](std::size_t width) {
@@ -4013,6 +4045,10 @@ struct DocumentReader::State {
         if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
             fail(Code::unsupported_feature, extent.offset);
         const auto type = static_cast<ValueType>(raw);
+        if (identities) {
+            remember_identity(*identities, *full, type, {cursor, end - cursor});
+            return std::nullopt;
+        }
         if (full ? !composite(type) : path.empty()) {
             const auto length = end - cursor;
             const auto scalar = detail::scalar_type(raw, length, cursor);
@@ -4024,9 +4060,12 @@ struct DocumentReader::State {
             fail(Code::resource_limit, cursor);
         const bool record = type == ValueType::record;
         if (!composite(type)) fail(Code::invalid_structure, cursor);
-        if (type == ValueType::map || type == ValueType::set) fail(Code::unsupported_feature, cursor);
-        const auto count = type == ValueType::union_value ? 1 : next(length_width);
-        if (count > limits.max_fields) fail(Code::resource_limit, cursor);
+        const bool pairs = type == ValueType::map;
+        if (!full && (pairs || type == ValueType::set)) fail(Code::unsupported_feature, cursor);
+        auto count = type == ValueType::union_value ? 1 : next(length_width);
+        if (count > limits.max_fields / (pairs ? 2 : 1)) fail(Code::resource_limit, cursor);
+        if (pairs) count *= 2;
+        IdentityIndex members;
         OperationContext::AllocationLease lease;
         if (record && limits.context) {
             auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
@@ -4055,8 +4094,9 @@ struct DocumentReader::State {
             if (length > end - cursor) fail(Code::truncated_input, cursor);
             if (!admitted_type_number(child)) fail(Code::unsupported_feature, cursor);
             if (full || key == path.front()) {
+                const bool identity = type == ValueType::set || (pairs && i % 2 == 0);
                 result = walk_field(child, {cursor, length}, full ? path : path.subspan(1),
-                                    output, depth + 1, work, index_bytes, full);
+                                    output, depth + 1, work, index_bytes, full, identity ? &members : nullptr);
             } else if (forward) {
                 stream_extent({cursor, length}, nullptr);
             }

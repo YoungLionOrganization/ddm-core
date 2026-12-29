@@ -244,6 +244,34 @@ void whole(const Bytes& bytes, std::optional<Code> expected = {}, std::uint64_t 
     }
 }
 
+// DDM-15. ddm-conformance 8821845, map-set.md.
+const auto collections = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,25,0,
+    2,1,18,1,'m',2,19,1,'s',2,1,7,1,3,1,1,5,1,65,2,8,2,3,1,1,3,2,0,1});
+
+void collection_cases() {
+    whole(collections);
+    auto duplicate = collections;
+    duplicate[43] = std::byte{1};
+    duplicate[44] = std::byte{0};
+    whole(duplicate,Code::invalid_structure,43,2);
+    auto pair = collections;
+    pair[27] = std::byte{13};
+    pair[28] = std::byte{2};
+    const auto extra = literal({3,1,2,5,1,66});
+    pair.insert(pair.begin()+35,extra.begin(),extra.end());
+    whole(pair);
+    pair[37] = std::byte{1};
+    whole(pair,Code::invalid_structure,37);
+    for (const auto* bytes : {&duplicate,&pair}) {
+        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*bytes));
+        check(reader.validate_all()->code==Code::invalid_structure,"ordinary duplicate");
+    }
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(collections));
+    check(!reader.validate_all(),"ordinary collections");
+    std::ostringstream out;
+    check(std::get<DocumentError>(reader.stream_scalar_path(1,Path{0},out)).code==Code::unsupported_feature,
+          "selective MAP remains unsupported");
+}
 void whole_cases() {
     whole(list);
     whole(record);
@@ -766,6 +794,7 @@ int main(int argc, char** argv) {
     dynamic_tree();
     malformed();
     whole_cases();
+    collection_cases();
     whole_limits();
     budgets();
     check(argc>=2, "scratch directory");
