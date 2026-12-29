@@ -272,6 +272,73 @@ void collection_cases() {
     check(std::get<DocumentError>(reader.stream_scalar_path(1,Path{0},out)).code==Code::unsupported_feature,
           "selective MAP remains unsupported");
 }
+Bytes collection(unsigned char type, const Bytes& payload) {
+    check(payload.size()<256,"collection fixture length");
+    return join({literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,1,1,type,1,'c',
+                          1,1,static_cast<unsigned char>(payload.size())}),payload});
+}
+
+void identities() {
+    // Member 2 begins at byte 28. Its payload starts at 30.
+    for (unsigned char type : std::array<unsigned char,3>{2,8,9}) {
+        for (unsigned char value : std::array<unsigned char,2>{0,255}) {
+            const auto bytes = collection(19,literal({2,type,1,value,type,2,value,value}));
+            whole(bytes,Code::invalid_structure,30);
+            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+            check(reader.validate_all()->offset==30,"ordinary sign extension");
+        }
+        whole(collection(19,literal({2,type,1,255,type,2,255,0})));
+    }
+    whole(collection(19,literal({2,3,1,0,3,10,0,0,0,0,0,0,0,0,0,0})),Code::invalid_structure,30);
+    whole(collection(19,literal({2,0,0,0,0})),Code::invalid_structure,29);
+    whole(collection(19,literal({2,5,1,65,5,1,65})),Code::invalid_structure,30);
+    whole(collection(19,literal({2,6,1,255,6,1,255})),Code::invalid_structure,30);
+    whole(collection(19,literal({1,1,1,2})),Code::invalid_structure,27);
+    whole(collection(19,literal({1,5,1,255})),Code::invalid_utf8,27);
+    whole(collection(19,literal({1,17,1,0})),Code::unsupported_feature,27);
+    whole(collection(18,literal({1,17,1,0,0,0})),Code::unsupported_feature,27);
+    whole(collection(18,literal({1,0,0})),Code::truncated_input,27);
+    whole(collection(18,literal({0,0})),Code::invalid_structure,25);
+    whole(collection(18,literal({1,0,0,5,1,255})),Code::invalid_utf8,29);
+    whole(collection(19,literal({8,0,0,1,1,0,2,1,0,3,1,0,8,1,0,9,1,0,5,1,0,6,1,0})));
+    whole(collection(19,literal({0})));
+    whole(collection(18,literal({0})));
+    // The repeated key belongs to a different collection.
+    whole(collection(27,literal({18,1,0,0,18,5,1,0,0,0,0})));
+    whole(collection(18,literal({1,0,0,16,1,0})));
+    whole(collection(18,literal({1,0,0,19,5,2,0,0,0,0})),Code::invalid_structure,34);
+}
+
+void collection_limits() {
+    for (int scenario=0; scenario<7; ++scenario) {
+        ReadLimits limits;
+        limits.max_validation_bytes = scenario==1 ? 14 : 15;
+        limits.max_validation_nodes = scenario==2 ? 5 : 6;
+        limits.max_canonical_work = scenario==3 ? 3 : 4;
+        limits.max_value_depth = scenario==4 ? 0 : 1;
+        limits.max_value_bytes = 1;
+        // Registry header 25 plus four bytes retained for the three identities.
+        limits.context = OperationContext::create({.max_materialized_bytes=scenario==5 ? 28u : 29u});
+        const auto ctx = limits.context;
+        if (scenario==6) limits.trace_read = [&](auto pos,auto){ if (pos==43) ctx->cancel(); };
+        {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(collections,limits));
+            auto before = ctx->usage().live_allocated_bytes;
+            auto error = reader.validate_nested_fields();
+            if (scenario==0)
+                check(!error && ctx->usage().materialized_bytes==29,"exact identity budget");
+            else check(error && error->code==(scenario==6 ? Code::cancelled : Code::resource_limit),
+                       "identity limit");
+            check(ctx->usage().live_allocated_bytes==before,"identity release");
+        }
+        check(!ctx->usage().live_allocated_bytes,"collection reader release");
+    }
+    ReadLimits limits;
+    limits.max_fields = 1;
+    const auto map = collection(18,literal({1,0,0,0,0}));
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(map,limits));
+    check(reader.validate_nested_fields()->code==Code::resource_limit,"pair count expansion");
+}
 void whole_cases() {
     whole(list);
     whole(record);
@@ -795,6 +862,8 @@ int main(int argc, char** argv) {
     malformed();
     whole_cases();
     collection_cases();
+    identities();
+    collection_limits();
     whole_limits();
     budgets();
     check(argc>=2, "scratch directory");
