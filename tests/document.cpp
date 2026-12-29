@@ -4126,6 +4126,10 @@ void test_reader_plan() {
         return bytes;
     };
     const auto bits = list({8,4,3,9,1,2,0,60,0});
+    // The raw packing API does not extend the DDM 1.1 mode 8 descriptor.
+    const auto wide = list({8,1,3,65,0,0,0,0,0,0,0,0,1});
+    check(std::get<DocumentError>(DocumentReader::open_memory(wide)).code == Code::invalid_width,
+          "reject 65-bit mode 8 even with a complete payload");
     const auto independent = std::get<Plan>(ddm::plan_packed_uint_list(open(bits)));
     check(independent.bit_packed_bytes == 26 && independent.fixed_bytes == 29 &&
           independent.variable_bytes == 29 && independent.run_length_bytes == 31,

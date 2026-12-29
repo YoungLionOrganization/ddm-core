@@ -2836,12 +2836,9 @@ DocumentResult<PackedUIntMeasurement> measure_uint_runs(
     const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
     const auto fixed_bytes = sum(descriptor + count_width, product(entries, byte_width));
     const auto packed_prefix = descriptor + 1;
-    const auto bit_count = product(entries, bits);
-    std::size_t packed_payload = overflow;
-    if (bit_count != overflow) {
-        static_cast<void>(checked_ceil_div<std::size_t>(bit_count, 8, packed_payload));
-    }
-    const auto packed_bytes = packed_payload == overflow ? overflow : sum(packed_prefix, packed_payload);
+    std::size_t packed_payload = 0;
+    const auto packed_bytes = packed_uint_size(entries, bits, packed_payload) == BinaryError::none
+        ? sum(packed_prefix, packed_payload) : overflow;
     PackedUIntPlan plan{PackedUIntLayout::fixed, fixed_bytes, rle_bytes, packed_bytes, variable_bytes};
     const auto consider = [&](PackedUIntLayout layout, std::size_t size) {
         if (requested ? *requested == layout : size < plan.selected_bytes()) {
