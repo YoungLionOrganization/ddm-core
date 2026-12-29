@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-12 bounded validation and import (6.1.8.2.3 and 6.1.8.3.3)
+
+[Full traversal and verified import](NESTED-FIELD-IMPORT.md) at f8c2c9c
+check every supported sibling on backed and forward readers. A fresh
+file retains the original bytes after staging and verification. Creating
+new nested trees from streaming sources remains open.
+
 ### DDM-11 nested scalar extraction (6.1.8.2.2)
 
 [Path reads](NESTED-SCALAR-STREAMS.md) at d520ab5 traverse RECORD, LIST,

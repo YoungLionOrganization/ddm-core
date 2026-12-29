@@ -1861,30 +1861,30 @@ Resolve field IDs, stable path and names unambiguously; reject invalid index or 
 
 
 #### 6.1.8. Add streaming field reader and writer with nested cursor
-
 Skip untouched payload, support nonseekable sources where framing permits, no full-file materialization for large fields.
 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 ##### 6.1.8.1. Define begin document/registry/field and finish lifecycle
-
 Declare count and byte length before emission or plan compatible staging; incomplete state is not publishable.
 
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
-
 ##### 6.1.8.2. Implement chunked field payload write and bounded read
 Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Nested writing remains open.
 ###### 6.1.8.2.1. Stream direct StandardDDM scalar fields with known lengths
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.2.2. Stream scalar leaves through nested StandardDDM field paths
 [DDM-11 evidence](docs/NESTED-SCALAR-STREAMS.md) covers src/document.cpp and tests/nested_stream.cpp.
+###### 6.1.8.2.3. Validate every supported nested field in bounded chunks
+[DDM-12 evidence](docs/NESTED-FIELD-IMPORT.md) covers src/document.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
-Nonseekable writer must not invent a trailer; verify output and clean temporary data. Nested staging remains open.
+Nonseekable writer must not invent a trailer; verify output and clean temporary data. Staging newly constructed nested trees remains open.
 
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.3.2. Stage EOF-delimited scalar sources for forward output and verified publication
 [DDM-10 evidence](docs/EOF-SCALAR-SOURCES.md) covers src/storage.cpp, src/writer.cpp and tests/scalar_stream.cpp.
+###### 6.1.8.3.3. Import one encoded nested field root after verified staging
+[DDM-12 evidence](docs/NESTED-FIELD-IMPORT.md) covers src/storage.cpp and tests/nested_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 
 Index validation against authoritative framing; fallback policy must not conceal corruption.
