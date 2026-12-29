@@ -1302,6 +1302,72 @@ void registered_construction() {
     }
 }
 
+void registered_shapes() {
+    using N = StreamedNode;
+    constexpr auto u = Type::unsigned_integer;
+    std::istringstream data;
+    const N leaf{{},count_type,0,&data,1}, number{{},u,0,&data,1}, key{{},Type::null};
+    auto compare = [&](Type declaration, Type base, std::vector<N> nodes, const Bytes& expected) {
+        const auto catalog = catalog_for(base);
+        std::vector<FieldDefinition> fields{{1,"c",declaration}};
+        if (base==Type::record) fields.push_back({2,"u",u});
+        data.clear();
+        data.str("*");
+        Pipe pipe;
+        std::ostream out(&pipe);
+        check(!write_standard_tree({fields,nodes,registered_widths,&catalog},out,expected.size()) &&
+              pipe.str()==raw_bytes(expected),"registered shape");
+        whole(expected);
+    };
+    compare(Type::dynamic,Type::string,{{1,count_type,0,&data,1}},registered(5,literal({44,1,42}),27));
+    compare(Type::list,Type::string,{{1,Type::list,1},leaf},registered(5,literal({1,44,1,1,42}),17));
+    compare(Type::map,u,{{1,Type::map,2},key,leaf},registered(3,literal({1,0,0,0,44,1,1,42}),18));
+    compare(count_type,Type::list,{{1,count_type,1},number},registered(17,literal({1,3,0,1,42})));
+    compare(count_type,Type::union_value,{{1,count_type,1},number},registered(25,literal({3,0,1,42})));
+    compare(count_type,Type::map,{{1,count_type,2},key,number},registered(18,literal({1,0,0,0,3,0,1,42})));
+    auto object = registered(16,literal({1,2,1,42}));
+    object[14] = std::byte{103};
+    object[16] = std::byte{2};
+    const auto field = literal({2,3,0,1,'u'});
+    object.insert(object.begin()+22,field.begin(),field.end());
+    compare(count_type,Type::record,{{1,count_type,1},{2,u,0,&data,1}},object);
+
+    for (int i=0;i<18;++i) {
+        data.clear();
+        data.str("**");
+        auto catalog = catalog_for(i==8 || i==9 ? Type::list : u);
+        std::array fields{FieldDefinition{1,"c",count_type}};
+        std::vector<N> nodes{{1,count_type,0,&data,2}};
+        auto widths = registered_widths;
+        ReadLimits limits;
+        limits.context = OperationContext::create();
+        switch (i) {
+            case 0: break; // no registry
+            case 1: catalog.required=false; break;
+            case 2: catalog.id=3; break;
+            case 3: catalog.payload.pop_back(); break;
+            case 4: widths.type=1; break;
+            case 5: nodes[0].type=u; break;
+            case 6: fields[0].type=Type::map; nodes={{1,Type::map,2},leaf,key}; break;
+            case 7: fields[0].type=Type::set; nodes={{1,Type::set,1},leaf}; break;
+            case 8: nodes={{1,count_type,1}}; break;
+            case 9: nodes={{1,count_type,1},number}; limits.max_value_depth=0; break;
+            case 10: limits.max_fields=0; break;
+            case 11: limits.max_header_bytes=97; break;
+            case 12: limits.max_validation_nodes=0; break;
+            case 13: limits.context->cancel(); break;
+            case 14: limits.context=OperationContext::create({.max_live_allocated_bytes=1}); break;
+            case 15: limits.context=OperationContext::create({.max_input_bytes=1}); break;
+            case 16: fields[0].type=Type::dynamic; nodes[0].type=static_cast<Type>(301); break;
+            case 17: break; // short output
+        }
+        std::ostringstream out;
+        auto error = write_standard_tree({fields,nodes,widths,i ? &catalog : nullptr},out,i==17 ? 102 : 256,limits);
+        check(error && out.str().empty() && data.tellg()==0 && !limits.context->usage().live_allocated_bytes,
+              "registered preflight");
+    }
+}
+
 void construction() {
     Forward source(literal({42,65}));
     std::istream input(&source);
@@ -1847,6 +1913,7 @@ void malformed() {
 int main(int argc, char** argv) {
     write_collections();
     collection_writes();
+    registered_shapes();
     registered_construction();
     construction();
     planning();
