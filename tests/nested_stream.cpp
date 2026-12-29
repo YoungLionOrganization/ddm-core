@@ -537,6 +537,93 @@ void decimal_widths() {
     }
 }
 
+void opaque_fields() {
+    const auto opaque = raw_bytes(literal({170,187}));
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(tagged));
+    check(!reader.validate_all() && !reader.validate_scalar_fields(),"direct dynamic validation");
+    const auto value = std::get<std::optional<FieldValue>>(reader.field(2));
+    check(value && value->type==Type::opaque && raw_bytes(value->bytes)==opaque &&
+          std::get<DocumentError>(reader.canonical_bytes(*value)).code==Code::unsupported_feature,
+          "ordinary opaque contract");
+    auto direct = [](const Bytes& doc, std::uint64_t id, std::optional<Type> type, std::string expected,
+                     std::optional<Code> code = {}, std::uint64_t offset = 0) {
+        for (int mode : {0,1,2}) {
+            ReadLimits limits;
+            limits.index_fields = mode!=0;
+            limits.max_value_bytes = 1;
+            Forward buffer(doc);
+            std::istream input(&buffer);
+            std::ostringstream sink;
+            auto result = mode==2
+                ? DocumentReader::read_streamed_scalar_field(input,doc.size(),id,sink,limits)
+                : std::get<DocumentReader>(DocumentReader::open_memory(doc,limits)).stream_scalar_field(id,sink);
+            if (code) {
+                const auto* error = std::get_if<DocumentError>(&result);
+                check(error && error->code==*code && error->offset==offset && error->field_id==id &&
+                      sink.str().empty(),"direct tag error");
+            } else {
+                const auto info = std::get<Info>(result);
+                check(info.has_value()==type.has_value() && (!info || (info->type==*type &&
+                      info->length==expected.size())) && sink.str()==expected &&
+                      (mode!=2 || input.get()=='!'),"direct opaque payload");
+            }
+        }
+    };
+    direct(tagged,1,Type::unsigned_integer,"*");
+    direct(tagged,2,Type::opaque,opaque);
+    expect_path(tagged,2,{},Type::opaque,opaque);
+    direct(collection(26,{}),1,Type::opaque,"");
+    direct(collection(27,literal({26})),1,Type::opaque,"");
+    direct(collection(27,literal({26})),2,{},"");
+    const auto wide = literal({68,68,77,0,1,1,1,0,1,2,1,1,1,0,22,0,
+                               1,1,27,0,1,'d',1,1,5,26,0,0,255,128});
+    whole(wide);
+    direct(wide,1,Type::opaque,std::string("\0\xff\x80",3));
+    auto bad = wide;
+    bad[24] = std::byte{1};
+    bad.resize(26);
+    direct(bad,1,{},"",Code::truncated_input,25);
+    whole(bad,Code::truncated_input,25);
+    bad = wide;
+    bad[26] = std::byte{1};
+    direct(bad,1,{},"",Code::unsupported_feature,25);
+    bad = tagged;
+    bad[28] = std::byte{27};
+    direct(bad,1,{},"",Code::unsupported_feature,28);
+    direct(collection(27,literal({1,2})),1,{},"",Code::invalid_structure,25);
+    direct(collection(27,literal({21,1})),1,{},"",Code::unsupported_feature,25);
+    const auto nested = collection(27,literal({17,1,26,2,170,187}));
+    whole(nested);
+    expect_path(nested,1,{0},Type::opaque,opaque);
+    direct(nested,1,{},"",Code::unsupported_feature,25);
+    check(std::get<DocumentReader>(DocumentReader::open_memory(nested)).validate_scalar_fields()->code==
+          Code::unsupported_feature,"direct composites denied");
+    whole(collection(19,literal({1,26,0})),Code::unsupported_feature,27);
+    whole(collection(18,literal({1,26,0,0,0})),Code::unsupported_feature,27);
+    auto legacy = collection(26,{});
+    legacy[5] = std::byte{0};
+    direct(legacy,1,{},"",Code::unsupported_feature,24);
+    for (const auto& doc : {collection(26,{}),collection(27,literal({6,1}))}) {
+        std::ostringstream out;
+        auto r = std::get<DocumentReader>(DocumentReader::open_memory(doc));
+        check(std::get<DocumentError>(r.stream_bytes_field(1,out)).code==Code::unsupported_feature &&
+              out.str().empty(),"strict byte-only lookup");
+    }
+    for (bool cancel : {false,true}) {
+        ReadLimits limits;
+        limits.context = OperationContext::create({.max_output_bytes=1});
+        {
+            auto r = std::get<DocumentReader>(DocumentReader::open_memory(wide,limits));
+            if (cancel) limits.context->cancel();
+            std::ostringstream out;
+            auto result = r.stream_scalar_field(1,out);
+            check(std::get<DocumentError>(result).code==(cancel ? Code::cancelled : Code::resource_limit) &&
+                  out.str().empty(),"opaque output limit");
+        }
+        check(!limits.context->usage().live_allocated_bytes,"opaque leases");
+    }
+}
+
 void numeric_fields() {
     decimal_widths();
     whole(numbers);
@@ -1397,6 +1484,7 @@ int main(int argc, char** argv) {
     planning();
     dynamic_tree();
     malformed();
+    opaque_fields();
     numeric_fields();
     whole_cases();
     collection_cases();
