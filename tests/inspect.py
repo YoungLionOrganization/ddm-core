@@ -272,6 +272,19 @@ def main():
                 assert not winner.exists()
         assert winner.read_bytes() == sparse
 
+        # One run of 99,999 values in a 34-byte document.
+        compact = bytes.fromhex("44 44 4d 00 01 01 03 00 01 01 03 01 01 01 13 00 00 00 00"
+                                " 07 9f 86 01 03 01 00 00 9f 86 01 01 00 00 2a")
+        path.write_bytes(compact)
+        output = path.with_name("one-run.ddm")
+        for option in ("--dry-run", "--explain", output):
+            report = run("optimize", path, option)
+            assert report.returncode == 0 and report.stdout.splitlines() == [
+                "Selected layout: rle", "Fixed bytes: 100026", "RLE bytes: 34",
+                "Bit-packed bytes: 75025", "Variable bytes: 400020", "Encoded bytes: 34"], report
+            assert path.read_bytes() == compact
+        assert output.read_bytes() == compact
+
         prefix = bit_input[:18]
         for suffix in ("07 04 00 03 04 00 01 00 01 00 01 01 00 01 00 02"
                        " 01 00 01 00 07 01 00 01 00 04",
@@ -281,6 +294,8 @@ def main():
             assert explain.returncode == 0 and explain.stdout == explanation.stdout, explain
         # The second UINT is empty and unreferenced. Optimization must validate it.
         path.write_bytes(prefix + bytes.fromhex("09 01 00 03 02 00 01 00 01 00 00 00"))
+        for flag in ("--explain", "--dry-run"):
+            assert run("optimize", path, flag).returncode == 1
         rejected = path.with_name("invalid-dict.ddm")
         assert run("optimize", path, rejected).returncode == 1 and not rejected.exists()
         path.write_bytes(bit_input)

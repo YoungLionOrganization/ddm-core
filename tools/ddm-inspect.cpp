@@ -263,13 +263,15 @@ ddm::DocumentResult<std::vector<std::uint64_t>> read_uint_list(const char* path)
 }
 
 ddm::DocumentResult<ddm::PackedUIntPlan> optimize_uint_file(const char* path, const char* target) {
+    const auto option = std::string_view(target);
+    if (option == "--dry-run" || option == "--explain") {
+        const auto opened = ddm::DocumentReader::open_file(path);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return *error;
+        return ddm::plan_packed_uint_list(std::get<ddm::DocumentReader>(opened));
+    }
     const auto input = read_uint_list(path);
     if (const auto* failure = std::get_if<ddm::DocumentError>(&input)) return *failure;
     const auto& integers = std::get<std::vector<std::uint64_t>>(input);
-    const auto option = std::string_view(target);
-    if (option == "--dry-run" || option == "--explain") {
-        return ddm::plan_packed_uint(integers);
-    }
     const auto result = ddm::encode_packed_uint(integers);
     if (const auto* failure = std::get_if<ddm::DocumentError>(&result)) return *failure;
     const auto& optimized = std::get<ddm::EncodedPackedUInt>(result);
