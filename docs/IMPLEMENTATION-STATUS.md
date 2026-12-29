@@ -11,7 +11,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 | Area | Status | Verified implementation and remaining work |
 | --- | --- | --- |
-| StandardDDM | PARTIALLY_IMPLEMENTED | Enumerate document-local field declarations and resolve nested records from the required list-registry descriptor. Atomically declare IDs, rename declarations and update root payloads. Replace values along registered RECORD paths while preserving siblings, dynamic type tags, source widths and optional envelopes. Explicit metadata width changes rewrite nested framing with unchanged field identities. Required type registries persist namespaced scalar and compound definitions. List edits, automatic width growth in edits and MAP/SET streaming remain open. |
+| StandardDDM | PARTIALLY_IMPLEMENTED | Enumerate document-local field declarations and resolve nested records from the required list-registry descriptor. Atomically declare IDs, rename declarations and update root payloads. Replace values along registered RECORD paths while preserving siblings, dynamic type tags, source widths and optional envelopes. Explicit metadata width changes rewrite nested framing with unchanged field identities. Required type registries persist namespaced scalar and compound definitions. List edits, automatic width growth in edits and streamed MAP/SET construction and path selection remain open. |
 | SchemaDDM | PARTIALLY_IMPLEMENTED | Inspect physical mode and fields separately from the logical revision. Apply required, nullable, type, length, item-count and exact numeric constraints to selected records. Hybrid mode 12 combines presence and validity planes, bounded slots and overflow. Migration matches field IDs across revisions and preserves absent, explicit NULL and empty values. Independent fixtures cover both behaviors. Migrate built-in compound framing and its defaults across metadata widths. The file catalog persists independent physical layout IDs and revisions for zero-record descriptors. [DDM-05](SCHEMA-MIGRATION.md) verifies and publishes migrations to a fresh path. Catalog policy metadata, reference remapping and mixed physical layouts within one file remain open. |
 | PackedDDM | PARTIALLY_IMPLEMENTED | A pinned vector now asserts exact writer bytes for fixed sequences. General arbitrary-width packing, frame-of-reference encoding and workload-aware layout selection remain open. |
 | ContainerDDM | PARTIALLY_IMPLEMENTED | Insert, replace, remove and reorder stored sections by ID, preserving opaque payloads. Generated field children validate references in the finished parent. Independent vectors check directory writing and authentication. [DDM-06](CONTAINER-EXTRACTION.md) exports verified subsets with transitive section dependencies. [DDM-07](CONTAINER-MERGE.md) handles incoming section ID collisions for StandardDDM field roots. [DDM-08](AUTHENTICATED-RELOCATION.md) moves authenticated envelopes with stable IDs. Cross-container object identities and authenticated ID rewrites remain open. |
@@ -26,6 +26,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
+
+### DDM-15 MAP and SET validation (6.1.8.2.5 and 6.1.8.3.6)
+
+At `3f1939a4fb4df95550afdd192706b8d712df6f3b6604b0aa51dd0e97427b7c57`,
+whole-field validation and verified import check typed uniqueness within
+each collection. Keys and members require bounded identity storage.
+MAP values stream through the nested validator. See [limits, independent
+vectors and measurements](MAP-SET-VALIDATION.md).
 
 ### DDM-14 nested EOF sources (6.1.8.3.5)
 

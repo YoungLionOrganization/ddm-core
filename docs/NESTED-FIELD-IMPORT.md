@@ -3,7 +3,7 @@
 ## Choosing a reader
 
 Use `reader.validate_nested_fields()` on a StandardDDM field root to
-check every stored value without assembling payloads. This includes
+check every stored value without assembling entire collections. This includes
 unselected siblings and all root frames even on an indexed reader.
 The forward entry point consumes one known-size document on success.
 It leaves the following byte unread. Both return an empty optional
@@ -15,8 +15,9 @@ A successful projection says nothing about their contents. The older
 for general profile and value support within its materialization limits.
 
 The bounded traversal supports STRING, BYTES, BOOL, NULL, INT and UINT
-through RECORD, LIST, TUPLE, UNION and DYNAMIC. Unsupported stored types,
-including MAP, SET and custom types, cause an error. The implementation
+through RECORD, LIST, TUPLE, UNION and DYNAMIC. [DDM-15](MAP-SET-VALIDATION.md)
+adds MAP and SET with bounded retention of keys and members. Custom
+types still cause an error. The implementation
 uses the field registry for RECORD IDs and consumes dynamic discriminators
 inside their enclosing length. Each composite ends exactly at its declared
 boundary. Value failures retain absolute offsets and the root field ID.

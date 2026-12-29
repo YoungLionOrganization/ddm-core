@@ -1866,7 +1866,7 @@ Skip untouched payload, support nonseekable sources where framing permits, no fu
 ##### 6.1.8.1. Define begin document/registry/field and finish lifecycle
 Declare count and byte length before emission or plan compatible staging; incomplete state is not publishable. **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 ##### 6.1.8.2. Implement chunked field payload write and bounded read
-Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. MAP and SET streaming remain open.
+Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. MAP and SET construction and path selection remain open.
 ###### 6.1.8.2.1. Stream direct StandardDDM scalar fields with known lengths
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.2.2. Stream scalar leaves through nested StandardDDM field paths
@@ -1875,8 +1875,10 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 [DDM-12 evidence](docs/NESTED-FIELD-IMPORT.md) covers src/document.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.2.4. Stream nested trees from known-length leaves with explicit widths
 [DDM-13 evidence](docs/STREAMED-TREES.md) covers src/writer.cpp and tests/nested_stream.cpp.
+###### 6.1.8.2.5. Validate bounded MAP and SET identities across complete field roots
+[DDM-15 evidence](docs/MAP-SET-VALIDATION.md) covers src/document.cpp, src/storage.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
-Nonseekable writer must not invent a trailer; verify output and clean temporary data. MAP and SET staging remain open.
+Nonseekable writer must not invent a trailer; verify output and clean temporary data. Staging newly constructed MAP and SET values remains open.
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.3.2. Stage EOF-delimited scalar sources for forward output and verified publication
@@ -1887,6 +1889,8 @@ Nonseekable writer must not invent a trailer; verify output and clean temporary 
 [DDM-13 evidence](docs/STREAMED-TREES.md) covers src/storage.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.3.5. Stage nested trees with independent EOF-delimited leaves
 [DDM-14 evidence](docs/EOF-TREES.md) covers src/storage.cpp, src/writer.cpp and tests/nested_stream.cpp.
+###### 6.1.8.3.6. Verify MAP and SET before create-only import
+[DDM-15 evidence](docs/MAP-SET-VALIDATION.md) covers src/document.cpp, src/storage.cpp and tests/nested_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 Index validation against authoritative framing; fallback policy must not conceal corruption.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -1894,13 +1898,9 @@ Index validation against authoritative framing; fallback policy must not conceal
 ### 6.2. StandardDDM — lists, mixed roots and nested layouts
 
 **Implementation/evidence surface:** src/profile_writer.cpp; src/document.cpp; tests/document.cpp.
-
 #### 6.2.1. Read heterogeneous mode 0, homogeneous inline 1 and fixed 2
-
 TYPE per heterogeneous item only; homogeneous shared TYPE; LEN omitted only for known stride.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 6.2.2. Read/write adaptive mode 3 and offset/validity mode 4
 
 Positive block stride; count+1 monotone offsets; NULL differs from empty value.
