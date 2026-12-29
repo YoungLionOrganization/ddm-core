@@ -332,6 +332,70 @@ void eof_sources(const fs::path& dir) {
     check(fs::remove(dir), "EOF spool removed");
 }
 
+struct ThrowingSource final : std::streambuf {
+    std::streamsize xsgetn(char*, std::streamsize) override { throw std::ios_base::failure("input"); }
+};
+
+void eof_publication(const fs::path& dir) {
+    check(fs::create_directory(dir), "EOF publication directory");
+    const auto dst = dir / "mixed.ddm";
+    ReadLimits limits;
+    const auto attempt = [&](std::string last = {}) {
+        std::istringstream s(payload.substr(0,3)), b, i(payload.substr(3,9)),
+                           u(payload.substr(12,1)), f(payload.substr(13)), n(last);
+        const std::array items{EofScalarField{1,"s",Type::string,s},EofScalarField{2,"b",Type::bytes,b},
+            EofScalarField{3,"i",Type::integer,i},EofScalarField{4,"u",Type::unsigned_integer,u},
+            EofScalarField{5,"f",Type::boolean,f},EofScalarField{6,"n",Type::null,n}};
+        auto error = publish_standard_eof_fields(dst,items,68,limits);
+        auto usage = limits.context->usage();
+        check(!usage.temp_storage_bytes && !usage.live_allocated_bytes, "EOF release");
+        return error;
+    };
+    limits.context = OperationContext::create({.max_temp_storage_bytes=81});
+    check(attempt()->code==Code::resource_limit && fs::is_empty(dir), "combined scratch denial");
+    limits.context = OperationContext::create({.max_output_bytes=67});
+    check(attempt()->code==Code::resource_limit && fs::is_empty(dir), "encoded limit");
+    limits.context = OperationContext::create();
+    auto error = attempt("x");
+    check(error && error->code==Code::invalid_structure && error->field_id==6 && fs::is_empty(dir),
+          "nonempty final NULL");
+    limits.trace_read = [&](auto,auto){ limits.context->cancel(); };
+    check(attempt()->code==Code::cancelled && fs::is_empty(dir), "EOF verification cancelled");
+    limits.trace_read = {};
+    limits.context = OperationContext::create();
+    ThrowingSource broken;
+    std::istream source(&broken);
+    source.exceptions(std::ios::badbit);
+    const std::array items{EofScalarField{7,"bad",Type::bytes,source}};
+    error = publish_standard_eof_fields(dst,items,128,limits);
+    check(error && error->code==Code::io_error && error->field_id==7 && fs::is_empty(dir) &&
+          !limits.context->usage().temp_storage_bytes, "throwing source");
+    for (const auto& data : {std::string("a\xe2\x82"),std::string("\xff")}) {
+        std::istringstream in(data);
+        const std::array bad{EofScalarField{8,"text",Type::string,in}};
+        check(publish_standard_eof_fields(dst,bad,128,limits)->code==Code::invalid_utf8 &&
+              fs::is_empty(dir), "EOF invalid final text");
+    }
+    std::istringstream over("abcdef");
+    const std::array more{EofScalarField{8,"text",Type::string,over}};
+    check(publish_standard_eof_fields(dir/".."/"bad",more)->code==Code::io_error &&
+          over.tellg()==0, "invalid path");
+    limits.context = OperationContext::create({.max_temp_storage_bytes=5});
+    check(publish_standard_eof_fields(dst,more,128,limits)->code==Code::resource_limit &&
+          over.get()=='f' && fs::is_empty(dir) && !limits.context->usage().temp_storage_bytes,
+          "scratch bound leaves next byte");
+    limits.context = OperationContext::create({.max_output_bytes=68,.max_temp_storage_bytes=82});
+    check(!attempt() && limits.context->usage().peak_temp_storage_bytes==82 &&
+          limits.context->usage().output_bytes==68, "exact combined limits");
+    limits.context = OperationContext::create();
+    check(publish_standard_eof_fields(dst,more,128,limits).has_value(), "EOF collision");
+    std::ifstream file(dst,std::ios::binary);
+    std::ostringstream actual;
+    actual << file.rdbuf();
+    file.close();
+    check(actual.str()==raw(mixed) && fs::remove(dst) && fs::remove(dir), "EOF mixed bytes");
+}
+
 void baseline() {
     for (const auto* bytes : {&target,&byte_fields,&mixed}) {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*bytes));
@@ -351,6 +415,7 @@ int main(int argc, char** argv) {
     writing();
     check(argc >= 2, "scratch directory");
     eof_sources(argv[1]);
+    eof_publication(argv[1]);
     publication(argv[1]);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
 }

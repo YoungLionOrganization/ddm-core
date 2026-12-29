@@ -400,8 +400,9 @@ ScalarError capture_value(const EofScalarField& field, TemporaryFile& spool,
     return std::nullopt;
 }
 
+template<class Emit>
 ScalarError spool_fields(const std::filesystem::path& directory, std::span<const EofScalarField> fields,
-                         std::ostream& output, std::uint64_t cap, const ReadLimits& limits) {
+                         std::uint64_t cap, const ReadLimits& limits, Emit emit) {
     const auto& context = limits.context;
     detail::context_checkpoint(context);
     cap = std::min(cap, limits.max_file_bytes);
@@ -439,7 +440,7 @@ ScalarError spool_fields(const std::filesystem::path& directory, std::span<const
     if (!spool.finish()) return io_error();
     replay.open(spool.path, std::ios::binary);
     if (!replay) return io_error();
-    return write_standard_scalar_fields(measured, output, cap, context);
+    return emit(measured, cap);
 }
 } // namespace
 
@@ -447,7 +448,21 @@ std::optional<DocumentError> write_standard_eof_fields(
     const std::filesystem::path& directory, std::span<const EofScalarField> fields,
     std::ostream& output, std::uint64_t max_output_bytes, ReadLimits limits) {
     return detail::translate_optional_error([&]() {
-        return spool_fields(directory, fields, output, max_output_bytes, limits);
+        return spool_fields(directory, fields, max_output_bytes, limits, [&](const auto& measured, auto cap) {
+            return write_standard_scalar_fields(measured, output, cap, limits.context);
+        });
+    });
+}
+
+std::optional<DocumentError> publish_standard_eof_fields(
+    const std::filesystem::path& target, std::span<const EofScalarField> fields,
+    std::uint64_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> ScalarError {
+        if (!valid_destination(target)) return io_error();
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        return spool_fields(parent, fields, max_output_bytes, limits, [&](const auto& measured, auto cap) {
+            return publish_standard_scalar_fields(target, measured, cap, limits);
+        });
     });
 }
 
