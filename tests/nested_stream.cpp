@@ -3,6 +3,7 @@
 #include "container_examples.hpp"
 #include "ddm/document.hpp"
 #include "ddm/storage.hpp"
+#include "ddm/writer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -369,6 +370,113 @@ void imports(const fs::path& dir) {
           fs::remove(dst) && fs::remove(dir), "unchanged independent bytes");
 }
 
+struct Pipe final : std::stringbuf {
+    pos_type seekoff(off_type, std::ios_base::seekdir, std::ios_base::openmode) override { return pos_type(-1); }
+    pos_type seekpos(pos_type, std::ios_base::openmode) override { return pos_type(-1); }
+};
+
+constexpr MetadataWidths narrow{1,1,1,1,1};
+const std::array list_registry{FieldDefinition{1,"x",Type::list}};
+auto list_nodes(std::istream& input) {
+    return std::array{StreamedNode{1,Type::list,2},
+                      StreamedNode{{},Type::unsigned_integer,0,&input,1},
+                      StreamedNode{{},Type::tuple,1},
+                      StreamedNode{{},Type::string,0,&input,1}};
+}
+
+void construction() {
+    Forward source(literal({42,65}));
+    std::istream input(&source);
+    const auto nodes = list_nodes(input);
+    Pipe sink;
+    std::ostream out(&sink);
+    check(!write_standard_tree({list_registry,nodes,narrow},out,34) && input.get()=='!' &&
+          sink.str()==std::string(reinterpret_cast<const char*>(list.data()),list.size()), "exact streamed list");
+    const std::array registry{FieldDefinition{1,"r",Type::record},FieldDefinition{2,"u",Type::unsigned_integer},
+                              FieldDefinition{3,"v",Type::union_value}};
+    std::istringstream data("\t\1");
+    const std::array values{StreamedNode{1,Type::record,1},StreamedNode{2,Type::unsigned_integer,0,&data,1},
+                            StreamedNode{3,Type::union_value,1},StreamedNode{{},Type::boolean,0,&data,1}};
+    std::ostringstream other;
+    check(!write_standard_tree({registry,values,narrow},other) &&
+          other.str()==std::string(reinterpret_cast<const char*>(record.data()),record.size()), "exact streamed record");
+}
+void planning() {
+    std::istringstream source("unused");
+    auto nodes = list_nodes(source);
+    auto registry = list_registry;
+    StreamedTree tree{registry,nodes,narrow};
+    const auto reject = [&](Code reason, ReadLimits limits = {}, std::uint64_t cap = 1000) {
+        std::ostringstream sink;
+        auto error = write_standard_tree(tree,sink,cap,limits);
+        check(error && error->code==reason && source.tellg()==0 && sink.str().empty(),"tree preflight");
+        if (limits.context) check(!limits.context->usage().live_allocated_bytes,"plan release");
+    };
+    reject(Code::resource_limit,{},33);
+    ReadLimits limits;
+    limits.max_value_depth = 1;
+    reject(Code::resource_limit,limits);
+    limits.max_value_depth = 2;
+    limits.max_validation_nodes = 3;
+    reject(Code::resource_limit,limits);
+    limits.max_validation_nodes = 4;
+    limits.context = OperationContext::create({.max_live_allocated_bytes=100});
+    reject(Code::resource_limit,limits);
+    nodes[1].length = 250; // Leaf fits, enclosing list does not.
+    reject(Code::invalid_width);
+    nodes[1].length = UINT64_MAX;
+    tree.widths.length = 8;
+    reject(Code::resource_limit,{},UINT64_MAX);
+    tree.widths = narrow;
+    nodes[1].length = 1;
+    nodes[2].type = Type::union_value;
+    nodes[2].children = 0;
+    reject(Code::invalid_structure);
+    nodes[2].children = 2;
+    reject(Code::invalid_structure);
+    nodes[2].children = 1;
+    nodes[3].type = Type::map;
+    reject(Code::unsupported_feature);
+    nodes[3].type = Type::boolean;
+    nodes[3].length = 2;
+    reject(Code::invalid_structure);
+    nodes[3].length = 1;
+    nodes[1].id = 1;
+    reject(Code::invalid_structure);
+    nodes[1].id.reset();
+    nodes[0].id = 3;
+    reject(Code::invalid_structure);
+    nodes[0].id = 1;
+    registry[0].type = Type::record;
+    reject(Code::invalid_structure);
+    registry[0].type = Type::list;
+    registry[0].name = "\xff";
+    reject(Code::invalid_utf8);
+    const std::array defs{FieldDefinition{1,"r",Type::record},FieldDefinition{2,"s",Type::string}};
+    const std::array repeated{StreamedNode{1,Type::record,2},StreamedNode{2,Type::string,0,&source,1},
+                              StreamedNode{2,Type::string,0,&source,1}};
+    tree = {defs,repeated,narrow};
+    reject(Code::invalid_structure);
+    const std::array duplicates{defs[0],defs[0]};
+    tree.registry = duplicates;
+    reject(Code::invalid_structure);
+}
+
+void dynamic_tree() {
+    const std::array defs{FieldDefinition{1,"d",Type::dynamic}};
+    std::istringstream in("\xe2\x82\xac");
+    const std::array nodes{StreamedNode{1,Type::list,1},StreamedNode{{},Type::string,0,&in,3}};
+    const auto expected = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
+                                 1,1,27,1,'d',1,1,7,17,1,5,3,226,130,172});
+    ReadLimits limits;
+    limits.max_value_bytes = 1;
+    std::ostringstream out;
+    check(!write_standard_tree({defs,nodes,narrow},out,31,limits) &&
+          out.str()==std::string(reinterpret_cast<const char*>(expected.data()),expected.size()),
+          "exact nested dynamic");
+    whole(expected);
+    expect_path(expected,1,{0},Type::string,"\xe2\x82\xac");
+}
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -414,6 +522,9 @@ void malformed() {
 }
 
 int main(int argc, char** argv) {
+    construction();
+    planning();
+    dynamic_tree();
     malformed();
     whole_cases();
     whole_limits();

@@ -85,6 +85,29 @@ struct FieldDefinition {
     ValueType type;
 };
 
+// Preorder, with one ID per root or RECORD field and none for positional
+// children. Supply the concrete type even for a DYNAMIC declaration.
+// Composites specify immediate children only. Scalar lengths are bytes.
+struct StreamedNode {
+    std::optional<std::uint64_t> id;
+    ValueType type;
+    std::uint64_t children = 0;
+    std::istream* input = nullptr;
+    std::uint64_t length = 0;
+};
+
+struct StreamedTree {
+    std::span<const FieldDefinition> registry;
+    std::span<const StreamedNode> nodes;
+    MetadataWidths widths;
+};
+
+// All spans, names and streams are borrowed for this call. Shared sources
+// advance in preorder. On any error discard the external output.
+[[nodiscard]] std::optional<DocumentError> write_standard_tree(
+    StreamedTree tree, std::ostream& output, std::uint64_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 struct FieldInput {
     std::uint64_t id;
     std::span<const std::byte> bytes;

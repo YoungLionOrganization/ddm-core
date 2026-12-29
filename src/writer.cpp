@@ -15,6 +15,8 @@
 #include <bit>
 #include <limits>
 #include <memory>
+#include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -201,6 +203,209 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
                          FieldValidation::standalone, context);
 }
 
+static std::optional<DocumentError> transfer_scalar(
+    std::istream& input, ValueType type, std::uint64_t length, std::uint64_t id,
+    detail::StreamWriteCursor& writer, std::span<std::byte> scratch,
+    const std::shared_ptr<OperationContext>& context) {
+    detail::Utf8State utf8;
+    for (std::uint64_t copied = 0; copied < length;) {
+        detail::context_checkpoint(context, writer.position(), id);
+        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(length - copied, scratch.size()));
+        auto bytes = std::span{scratch}.first(n);
+        if (auto error = detail::read_exact(input, writer.position(), bytes)) {
+            error->field_id = id;
+            error->path.field_id = id;
+            return error;
+        }
+        try {
+            detail::validate_chunk(utf8, type, bytes, writer.position(), length - copied);
+        } catch (DocumentError& error) {
+            error.field_id = error.path.field_id = id;
+            throw;
+        }
+        detail::context_checkpoint(context, writer.position(), id);
+        if (auto error = writer.write_bytes(bytes)) {
+            error->field_id = error->path.field_id = id;
+            return error;
+        }
+        copied += n;
+    }
+    return std::nullopt;
+}
+
+namespace {
+struct TreeFrame {
+    StreamedNode node;
+    std::uint64_t root;
+    std::uint64_t payload;
+    bool dynamic;
+};
+
+bool branch_type(ValueType type) {
+    return type == ValueType::record || type == ValueType::list ||
+           type == ValueType::tuple || type == ValueType::union_value;
+}
+
+// Walk the flat description once. Each frame retains its measured LEN so
+// emission can proceed linearly without rereading metadata or seeking.
+struct TreePlan {
+    using Code = DocumentErrorCode;
+    const StreamedTree& tree;
+    const ReadLimits& limits;
+    std::uint64_t cap;
+    std::map<std::uint64_t,ValueType> registry;
+    std::vector<TreeFrame> frames;
+    std::uint64_t input = 0, largest = 0, roots = 0;
+
+    [[noreturn]] void reject(Code code, std::optional<std::uint64_t> id) const {
+        throw DocumentError{code, 0, id};
+    }
+
+    void add(std::uint64_t& total, std::uint64_t amount, std::uint64_t root) const {
+        if (amount > cap - total) reject(Code::resource_limit, root);
+        total += amount;
+    }
+
+    std::uint64_t measure(std::size_t depth, std::uint64_t root, std::set<std::uint64_t>* ids) {
+        const auto& w = tree.widths;
+        const auto& ctx = limits.context;
+        detail::context_checkpoint(ctx, 0, root);
+        if (ctx) detail::require_status(ctx->check_recursion(depth), 0, root);
+        const auto index = frames.size();
+        if (index == tree.nodes.size()) reject(Code::invalid_structure, root);
+        const auto node = tree.nodes[index];
+        if (node.id.has_value() != (ids != nullptr)) reject(Code::invalid_structure, root);
+        bool dynamic = false;
+        if (ids) {
+            const auto def = registry.find(*node.id);
+            if (def == registry.end() || !ids->insert(*node.id).second) reject(Code::invalid_structure, root);
+            dynamic = def->second == ValueType::dynamic;
+            if (!dynamic && def->second != node.type) reject(Code::invalid_structure, root);
+        }
+        frames.push_back({node,root,0,dynamic});
+        std::uint64_t payload = 0;
+        if (dynamic) add(payload, w.type, root);
+        if (branch_type(node.type)) {
+            if (depth >= std::min<std::size_t>(limits.max_value_depth,256) ||
+                node.children > limits.max_fields) reject(Code::resource_limit, root);
+            if (node.input || node.length || node.children > tree.nodes.size()-frames.size())
+                reject(Code::invalid_structure, root);
+            if (node.type == ValueType::union_value) {
+                if (node.children != 1) reject(Code::invalid_structure, root);
+            } else {
+                if (min_uint_width(node.children) > w.length) reject(Code::invalid_width, root);
+                add(payload, w.length, root);
+            }
+            std::set<std::uint64_t> seen;
+            for (std::uint64_t i = 0; i < node.children; ++i) {
+                const auto child = measure(depth+1, root, node.type == ValueType::record ? &seen : nullptr);
+                add(payload, child, root);
+            }
+        } else {
+            if (node.children || (node.length && !node.input)) reject(Code::invalid_structure, root);
+            try {
+                detail::scalar_type(static_cast<std::uint64_t>(node.type), node.length, 0);
+            } catch (const DocumentError& error) {
+                reject(error.code, root);
+            }
+            add(payload, node.length, root);
+            add(input, node.length, root);
+            largest = std::max(largest,node.length);
+        }
+        if (min_uint_width(payload) > w.length) reject(Code::invalid_width, root);
+        frames[index].payload = payload;
+        add(payload, (ids ? w.id : w.type) + w.length, root);
+        return payload;
+    }
+};
+} // namespace
+
+static std::optional<DocumentError> write_tree(
+    StreamedTree tree, std::ostream& output, std::uint64_t cap, const ReadLimits& limits,
+    OperationContext::TempStorageLease* staging) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        using Code = DocumentErrorCode;
+        const auto& ctx = limits.context;
+        const auto& w = tree.widths;
+        detail::context_checkpoint(ctx);
+        cap = std::min(cap, limits.max_file_bytes);
+        if (tree.registry.size() > limits.max_fields || tree.nodes.size() > limits.max_validation_nodes)
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        OperationContext::AllocationLease prefix_lease;
+        auto encoded = encode_fields(tree.registry, std::span<const FieldInput>{}, {}, 1,
+            static_cast<std::size_t>(std::min<std::uint64_t>(cap,65535+8)), w,
+            FieldValidation::standalone, ctx, &prefix_lease);
+        if (auto* error = std::get_if<DocumentError>(&encoded)) return *error;
+        auto& prefix = std::get<std::vector<std::byte>>(encoded);
+        if (prefix.size()-w.length > limits.max_header_bytes)
+            return DocumentError{Code::resource_limit, 14, std::nullopt};
+
+        // Allow 128 bytes per declaration and per possible duplicate-index entry.
+        const auto base = tree.registry.size()*std::uint64_t{128};
+        constexpr auto per = sizeof(TreeFrame)+128;
+        if (tree.nodes.size() > (UINT64_MAX-base)/per)
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        auto [status, metadata] = OperationContext::AllocationLease::acquire(ctx,base+tree.nodes.size()*per);
+        detail::require_status(status);
+        if (ctx) {
+            detail::require_status(ctx->charge_nodes(tree.nodes.size()));
+            detail::require_status(ctx->charge_work(tree.nodes.size()));
+        }
+        TreePlan plan{tree,limits,cap,{},{}};
+        for (const auto& def : tree.registry) plan.registry.emplace(def.id,def.type);
+        plan.frames.reserve(tree.nodes.size());
+        std::set<std::uint64_t> seen;
+        std::uint64_t total = prefix.size();
+        while (plan.frames.size() < tree.nodes.size()) {
+            const auto id = tree.nodes[plan.frames.size()].id;
+            if (!id) plan.reject(Code::invalid_structure, {});
+            if (++plan.roots > limits.max_fields) plan.reject(Code::resource_limit, id);
+            plan.add(total, plan.measure(0,*id,&seen), *id);
+        }
+        BinaryWriter count(std::span{prefix}.last(w.length));
+        if (count.write_uint_le(w.length,plan.roots) != BinaryError::none)
+            return DocumentError{Code::invalid_width, prefix.size()-w.length, std::nullopt};
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(
+            {plan.largest, 64*1024, limits.max_value_bytes, limits.max_reader_allocation_bytes}));
+        if (plan.largest && !chunk) plan.reject(Code::resource_limit, {});
+        auto [allocated, buffer_lease] = OperationContext::AllocationLease::acquire(ctx,chunk);
+        detail::require_status(allocated);
+        if (ctx) {
+            detail::require_status(ctx->charge_input(plan.input));
+            detail::require_status(ctx->charge_work(plan.input));
+            detail::require_status(ctx->charge_output(total));
+        }
+        if (staging) detail::require_status(staging->resize_to(total));
+        std::vector<std::byte> buffer(chunk);
+        detail::StreamWriteCursor writer(output);
+        if (auto error = writer.write_bytes(prefix)) return error;
+        for (const auto& frame : plan.frames) {
+            const auto& node = frame.node;
+            detail::context_checkpoint(ctx,writer.position(),frame.root);
+            const auto type = static_cast<unsigned>(node.type);
+            if (auto error = writer.write_uint_le(node.id ? w.id : w.type,node.id.value_or(type))) return error;
+            if (auto error = writer.write_uint_le(w.length,frame.payload)) return error;
+            if (frame.dynamic) {
+                if (auto error = writer.write_uint_le(w.type,type)) return error;
+            }
+            if (branch_type(node.type)) {
+                if (node.type != ValueType::union_value) {
+                    if (auto error = writer.write_uint_le(w.length,node.children)) return error;
+                }
+            } else if (node.length) {
+                if (auto error = transfer_scalar(*node.input,node.type,node.length,frame.root,writer,buffer,ctx))
+                    return error;
+            }
+        }
+        return std::nullopt;
+    });
+}
+
+std::optional<DocumentError> write_standard_tree(
+    StreamedTree tree, std::ostream& output, std::uint64_t cap, ReadLimits limits) {
+    return write_tree(tree,output,cap,limits,nullptr);
+}
+
 template<class Field>
 static std::optional<DocumentError> write_scalar_root(
     std::span<const Field> fields, std::ostream* output,
@@ -273,29 +478,8 @@ static std::optional<DocumentError> write_scalar_root(
             if (auto error = writer.write_uint_le(length, field.length)) {
                 return error;
             }
-            detail::Utf8State utf8;
-            for (std::uint64_t copied = 0; copied < field.length;) {
-                detail::context_checkpoint(context, writer.position(), field.id);
-                const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(field.length - copied, chunk));
-                auto bytes = std::span{scratch}.first(n);
-                if (auto error = detail::read_exact(field.input, writer.position(), bytes)) {
-                    error->field_id = field.id;
-                    error->path.field_id = field.id;
-                    return error;
-                }
-                try {
-                    detail::validate_chunk(utf8, field.type, bytes, writer.position(), field.length - copied);
-                } catch (DocumentError& error) {
-                    error.field_id = error.path.field_id = field.id;
-                    throw;
-                }
-                detail::context_checkpoint(context, writer.position(), field.id);
-                if (auto error = writer.write_bytes(bytes)) {
-                    error->field_id = error->path.field_id = field.id;
-                    return error;
-                }
-                copied += n;
-            }
+            if (auto error = transfer_scalar(field.input,field.type,field.length,field.id,writer,scratch,context))
+                return error;
         }
         return std::nullopt;
     });
