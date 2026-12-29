@@ -5,6 +5,7 @@
 #include "error_boundary.hpp"
 #include "reencode.hpp"
 #include "list_registry.hpp"
+#include "packed_bits.hpp"
 #include "header.hpp"
 #include "width_plan.hpp"
 #include "stream_io.hpp"
@@ -2916,9 +2917,7 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
                 std::size_t position = 0;
                 for (auto value : values) {
                     detail::context_checkpoint(context, writer.position());
-                    for (std::size_t i = 0; i < bits; ++i, ++position, value >>= 1) {
-                        data[position / 8] |= static_cast<std::byte>((value & 1) << (position % 8));
-                    }
+                    detail::append_uint_bits(data, position, value, bits);
                 }
                 break;
             }

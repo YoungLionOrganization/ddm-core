@@ -3765,6 +3765,83 @@ void test_compressed_work() {
     }
 }
 
+// 6.2.7.5. Independent ddm-conformance/fixtures/packed-bits.md.
+void test_sequence_bits() {
+    using Bytes = std::vector<B>;
+    using Type = ddm::ValueType;
+    using Layout = ddm::SequenceLayout;
+    using Profile = ddm::Profile;
+    using Item = ddm::RecordValueInput;
+    constexpr auto mode = Layout::bit_packed;
+    constexpr auto uint_type = Type::unsigned_integer;
+    const Bytes golden{B{68},B{68},B{77},B{0},B{1},B{1},B{3},B{0},B{1},B{1},
+        B{2},B{1},B{2},B{1},B{18},B{0},B{0},B{0},B{8},B{4},B{0},B{3},B{3},B{209},B{9}};
+    const Bytes one{B{1}}, two{B{2}}, seven{B{7}}, four{B{4}};
+    const std::array values{Item{uint_type,one},Item{uint_type,two},Item{uint_type,seven},Item{uint_type,four}};
+    const ddm::MetadataWidths widths{1,1,2,1,2};
+    auto direct=ddm::encode_sequence(Profile::packed,mode,uint_type,values,widths,golden.size());
+    check(std::holds_alternative<Bytes>(direct) && std::get<Bytes>(direct)==golden,"independent mode 8 target");
+}
+void test_packed_widths() {
+    using Bytes = std::vector<B>;
+    using Type = ddm::ValueType;
+    using Item = ddm::RecordValueInput;
+    using Code = DocumentErrorCode;
+    constexpr auto mode=ddm::SequenceLayout::bit_packed;
+    constexpr auto profile=ddm::Profile::packed;
+    constexpr auto u=Type::unsigned_integer;
+    constexpr ddm::MetadataWidths narrow{1,1,1,1,1};
+    for (unsigned bits=1;bits<=64;++bits) {
+        const auto maximum=UINT64_MAX >> (64-bits);
+        const std::array<std::uint64_t,5> numbers{maximum,0,1,maximum>>1,maximum};
+        std::array<Bytes,5> storage;
+        std::array<Item,5> values{};
+        for (std::size_t i=0;i<numbers.size();++i) {
+            auto value=numbers[i];
+            do {
+                storage[i].push_back(static_cast<B>(value & 255));
+                value>>=8;
+            } while (value);
+            values[i]={u,storage[i]};
+        }
+        auto encoded=std::get<Bytes>(ddm::encode_sequence(profile,mode,u,values,narrow));
+        const auto dedicated=std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint(
+            numbers,1024,{},{},ddm::PackedUIntLayout::bit_packed));
+        check(encoded==dedicated.bytes && encoded[20]==static_cast<B>(bits) &&
+              encoded.size()==21+(5*bits+7)/8,"all packed widths");
+        auto reader=std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+        for (std::size_t i=0;i<values.size();++i) {
+            auto item=std::get<std::optional<ddm::FieldValue>>(reader.at(i));
+            check(item && item->type==u && item->bytes==storage[i],"packed minimal UINT");
+        }
+    }
+    const Bytes zeros(17,B{0});
+    const Item zero{u,zeros};
+    std::vector<Item> many(255,zero);
+    auto packed=std::get<Bytes>(ddm::encode_sequence(profile,mode,u,many,narrow));
+    check(packed[20]==B{1} && packed.size()==53 && packed.back()==B{0},"padded zero");
+    many.push_back(zero);
+    check(std::get<DocumentError>(ddm::encode_sequence(profile,mode,u,many,narrow)).code==
+          Code::invalid_width,"no implicit count growth");
+    auto wide=std::get<Bytes>(ddm::encode_sequence(profile,mode,u,many,{3,3,3,3,3}));
+    auto reader=std::get<DocumentReader>(DocumentReader::open_memory(wide));
+    check(!reader.validate_all() && wide.size()==59 && wide[26]==B{1} &&
+          std::get<std::optional<ddm::FieldValue>>(reader.at(255))->bytes==Bytes{B{0}},
+          "non-native count and type");
+    auto empty=std::get<Bytes>(ddm::encode_sequence(profile,mode,u,{},narrow));
+    check(empty.size()==21 && empty.back()==B{1},"typed empty bits");
+    Bytes excess(9,B{0});
+    excess.back()=B{1};
+    for (auto item : {Item{u,excess},Item{u,{}},Item{Type::null,{}},Item{Type::integer,zeros}}) {
+        check(std::holds_alternative<DocumentError>(ddm::encode_sequence(
+              profile,mode,u,std::array{zero,item},narrow)),"incompatible packed value");
+    }
+    check(std::holds_alternative<DocumentError>(ddm::encode_sequence(
+          profile,mode,Type::string,{},narrow)) &&
+          std::holds_alternative<DocumentError>(ddm::encode_sequence(
+          ddm::Profile::standard,mode,u,{},narrow)),"unsupported packed target");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -4392,6 +4469,8 @@ int main(int argc, char** argv) {
     test_list_edit_budgets();
     test_sequence_budgets();
     test_compressed_work();
+    test_sequence_bits();
+    test_packed_widths();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();

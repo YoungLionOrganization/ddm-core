@@ -8,6 +8,7 @@
 #include "error_boundary.hpp"
 #include "section_transform.hpp"
 #include "list_registry.hpp"
+#include "packed_bits.hpp"
 #include "list_scratch.hpp"
 #include "blob_codec.hpp"
 #include "header.hpp"
@@ -65,7 +66,7 @@ public:
         bytes_.insert(bytes_.end(), data.begin(), data.end());
     }
 
-    void zeroes(std::size_t count) {
+    std::span<std::byte> zeroes(std::size_t count) {
         checkpoint();
         if (count > remaining()) {
             fail(DocumentErrorCode::resource_limit);
@@ -74,6 +75,7 @@ public:
             detail::require_status(alloc_lease_.add(count), position());
         }
         bytes_.resize(position() + count);
+        return std::span{bytes_}.last(count);
     }
 
     void number(std::size_t width, std::uint64_t value) {
@@ -929,7 +931,7 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                            layout == SequenceLayout::adaptive;
         if (!((profile == Profile::standard && (plain || heterogeneous || offsets)) ||
               (profile == Profile::packed && (plain || layout == SequenceLayout::run_length ||
-                                               layout == SequenceLayout::dictionary)))) {
+                                               layout == SequenceLayout::bit_packed || layout == SequenceLayout::dictionary)))) {
             output.fail(DocumentErrorCode::unsupported_feature);
         }
 
@@ -1069,6 +1071,37 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                 for (const auto& value : values) {
                     output.work(1);
                     output.append(value.bytes);
+                }
+                break;
+            }
+            case SequenceLayout::bit_packed: {
+                if (element_type != ValueType::unsigned_integer) {
+                    output.fail(DocumentErrorCode::invalid_structure);
+                }
+                const auto read_uint = [&](const RecordValueInput& item) {
+                    output.work(item.bytes.size());
+                    std::uint64_t value = 0;
+                    if (narrow_uint_le(item.bytes, value) != BinaryError::none) {
+                        output.fail(DocumentErrorCode::invalid_width);
+                    }
+                    return value;
+                };
+                std::uint64_t largest = 0;
+                for (const auto& item : values) {
+                    largest = std::max(largest, read_uint(item));
+                }
+                const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
+                std::size_t extent = 0, bytes = 0;
+                if (checked_mul(values.size(), bits, extent) != BinaryError::none ||
+                    checked_ceil_div<std::size_t>(extent, 8, bytes) != BinaryError::none) {
+                    output.fail(DocumentErrorCode::resource_limit);
+                }
+                output.number(1, bits);
+                output.work(extent);
+                auto packed = output.zeroes(bytes);
+                std::size_t position = 0;
+                for (const auto& item : values) {
+                    detail::append_uint_bits(packed, position, read_uint(item), bits);
                 }
                 break;
             }

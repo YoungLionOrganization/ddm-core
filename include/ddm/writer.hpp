@@ -455,7 +455,7 @@ enum class SchemaLayout {
 
 enum class SequenceLayout {
     heterogeneous = 0, variable = 1, fixed = 2, adaptive = 3, offsets = 4,
-    run_length = 7, dictionary = 9,
+    run_length = 7, bit_packed = 8, dictionary = 9,
 };
 
 [[nodiscard]] DocumentResult<std::vector<std::byte>> encode_sequence(
