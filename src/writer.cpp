@@ -2803,7 +2803,7 @@ DocumentResult<PackedUIntMeasurement> measure_uint_runs(
     if (context) {
         detail::require_status(context->charge_work(entries));
     }
-    constexpr auto overflow = std::numeric_limits<std::size_t>::max();
+    static constexpr auto overflow = std::numeric_limits<std::size_t>::max();
     const auto sum = [](std::size_t left, std::size_t right) {
         std::size_t result = overflow;
         return checked_add(left, right, result) == BinaryError::none ? result : overflow;
