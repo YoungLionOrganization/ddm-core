@@ -380,25 +380,45 @@ std::optional<DocumentError> detail::stage_tree(
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         OperationContext::AllocationLease prefix_lease;
         std::optional<DocumentReader> catalog;
-        std::span<const FeatureEnvelope> features;
-        OperationContext::AllocationLease catalog_lease;
+        auto features = tree.features;
         if (const auto* feature = tree.type_registry) {
+            if (!features.empty()) return DocumentError{Code::invalid_structure,0,std::nullopt};
             if (feature->id != detail::type_registry_feature || !feature->required)
                 return DocumentError{Code::unsupported_feature,0,std::nullopt};
-            if (feature->payload.size() > std::min<std::uint64_t>(limits.max_header_bytes,65535))
-                return DocumentError{Code::resource_limit,0,std::nullopt};
-            // Every definition needs at least 29 descriptor bytes. Reserve
-            // capacity for the parser's growing vector and identity index.
-            const auto entries = feature->payload.size()/29;
-            auto [status, lease] = OperationContext::AllocationLease::acquire(ctx,
-                entries*(2*sizeof(TypeDefinition)+128));
-            detail::require_status(status);
-            catalog_lease = std::move(lease);
             features = {feature,1};
+        }
+        // Bound even empty envelopes before the header builder indexes IDs.
+        OperationContext::AllocationLease feature_lease;
+        bool has_catalog = false;
+        if (!features.empty()) {
+            const auto ceiling = std::min<std::uint64_t>({limits.max_header_bytes,cap,65535});
+            auto room = ceiling;
+            std::uint64_t entries = 0;
+            for (const auto& feature : features) {
+                detail::context_checkpoint(ctx);
+                if (room < feature_envelope_header_size ||
+                    feature.payload.size() > room-feature_envelope_header_size)
+                    return DocumentError{Code::resource_limit,14,std::nullopt};
+                room -= feature_envelope_header_size + feature.payload.size();
+                if (feature.required) {
+                    if (feature.id != detail::type_registry_feature)
+                        return DocumentError{Code::unsupported_feature,0,std::nullopt};
+                    has_catalog = true;
+                    entries += feature.payload.size()/29;
+                }
+            }
+            // Parser payload copies, growing feature vector and ID index.
+            // Each type definition needs at least 29 descriptor bytes.
+            const auto bytes = ceiling-room + features.size()*(2*sizeof(FeatureEnvelope)+128)
+                + entries*(2*sizeof(TypeDefinition)+128);
+            auto [status, lease] = OperationContext::AllocationLease::acquire(ctx,bytes);
+            detail::require_status(status);
+            feature_lease = std::move(lease);
+            if (ctx) detail::require_status(ctx->charge_work(ceiling-room));
         }
         auto encoded = encode_fields(tree.registry, std::span<const FieldInput>{}, features, 1,
             static_cast<std::size_t>(std::min<std::uint64_t>(cap,65535+8)), w,
-            FieldValidation::standalone, ctx, &prefix_lease, tree.type_registry ? &catalog : nullptr);
+            FieldValidation::standalone, ctx, &prefix_lease, has_catalog ? &catalog : nullptr);
         if (auto* error = std::get_if<DocumentError>(&encoded)) return *error;
         auto& prefix = std::get<std::vector<std::byte>>(encoded);
         if (prefix.size()-w.length > limits.max_header_bytes)

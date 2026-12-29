@@ -1302,6 +1302,29 @@ void registered_construction() {
     }
 }
 
+// DDM-22, 6.1.8.2.12. Independent header-negotiation.md block 2.
+const auto optional_document = literal({
+    68,68,77,0,1,1,1,0,1,1,1,1,1,0,37,0,1,1,3,1,97,
+    1,128,0,1,0,0,0,85,2,128,0,1,0,0,0,102,1,1,1,42});
+const std::array optional_fields{FieldDefinition{1,"a",Type::unsigned_integer}};
+
+void ordered_headers() {
+    const std::array options{FeatureEnvelope{0x8001,false,literal({85})},
+                             FeatureEnvelope{0x8002,false,literal({102})}};
+    std::istringstream input("*");
+    const std::array nodes{StreamedNode{1,Type::unsigned_integer,0,&input,1}};
+    std::ostringstream output;
+    check(!write_standard_tree({optional_fields,nodes,narrow,nullptr,options},output,41) &&
+          output.str()==raw_bytes(optional_document),"optional header bytes");
+
+    // feature-envelopes.md block 1.
+    const auto empty = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,26,0,0,1,2,0,2,0,0,0,170,187,0});
+    const std::array one{FeatureEnvelope{513,false,literal({170,187})}};
+    std::ostringstream out;
+    check(!write_standard_tree({{},{},narrow,nullptr,one},out,27) &&
+          out.str()==raw_bytes(empty),"empty optional tree");
+}
+
 void registered_shapes() {
     using N = StreamedNode;
     constexpr auto u = Type::unsigned_integer;
@@ -1957,6 +1980,7 @@ void malformed() {
 int main(int argc, char** argv) {
     write_collections();
     collection_writes();
+    ordered_headers();
     registered_shapes();
     registered_construction();
     construction();

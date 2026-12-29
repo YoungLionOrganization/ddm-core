@@ -548,7 +548,7 @@ ScalarError spool_tree(const std::filesystem::path& directory, StreamedTree tree
                 return DocumentError{Code::invalid_structure,0,node.id};
         }
     }
-    const StreamedTree plan{tree.registry,measured,tree.widths,tree.type_registry};
+    const StreamedTree plan{tree.registry,measured,tree.widths,tree.type_registry,tree.features};
     if (auto error = detail::stage_tree(plan,nullptr,cap,limits,nullptr)) return error;
 
     TemporaryFile spool;

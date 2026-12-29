@@ -106,6 +106,9 @@ struct StreamedTree {
     // Optional borrowed required 0x0002 envelope from encode_type_registry.
     // Use local IDs on nodes and declarations, never their base in place of the ID.
     const FeatureEnvelope* type_registry = nullptr;
+    // Alternatively borrow the full ordered header sequence, e.g. reader.features().
+    // Leave type_registry null. Only 0x0002 may be required on a field root.
+    std::span<const FeatureEnvelope> features{};
 };
 
 // All spans, names and streams are borrowed for this call. Shared sources
