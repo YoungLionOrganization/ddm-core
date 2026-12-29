@@ -345,8 +345,8 @@ public:
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_field(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
         std::ostream& output, ReadLimits limits = {});
-    // Check all stored scalar leaves through LIST, TUPLE, RECORD, UNION and
-    // DYNAMIC in a StandardDDM field root. Unsupported values fail closed.
+    // Check supported leaves through LIST, TUPLE, RECORD, UNION, MAP, SET and
+    // DYNAMIC. MAP keys and SET members require budgeted identity storage.
     [[nodiscard]] std::optional<DocumentError> validate_nested_fields() const;
     // Consume exactly one known-size root on success. No seeks or lookahead.
     [[nodiscard]] static std::optional<DocumentError> validate_streamed_fields(

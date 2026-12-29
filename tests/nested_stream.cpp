@@ -339,6 +339,77 @@ void collection_limits() {
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(map,limits));
     check(reader.validate_nested_fields()->code==Code::resource_limit,"pair count expansion");
 }
+void collection_import(const fs::path& dir) {
+    check(fs::create_directory(dir),"collection directory");
+    const auto dst = dir/"map.ddm";
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    auto attempt = [&](const Bytes& bytes) {
+        Forward source(bytes);
+        std::istream in(&source);
+        auto error = import_standard_fields(dst,in,bytes.size(),limits);
+        auto usage = limits.context->usage();
+        check(!usage.temp_storage_bytes && !usage.live_allocated_bytes,"collection stage release");
+        return error;
+    };
+    auto bad = collections;
+    bad[43] = std::byte{1};
+    bad[44] = std::byte{0};
+    check(attempt(bad)->code==Code::invalid_structure && fs::is_empty(dir),"duplicate import");
+    bad = collections;
+    bad[34] = std::byte{255};
+    check(attempt(bad)->code==Code::invalid_utf8 && fs::is_empty(dir),"invalid map value");
+    limits.trace_read = [&](auto offset,auto){ if (offset==43) limits.context->cancel(); };
+    check(attempt(collections)->code==Code::cancelled && fs::is_empty(dir),"cancelled map import");
+    limits.trace_read = {};
+    limits.context = OperationContext::create();
+    check(!attempt(collections),"collection retry");
+    check(attempt(target)->code==Code::destination_exists,"collection collision");
+    std::ifstream file(dst,std::ios::binary);
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    file.close();
+    check(bytes.str()==std::string(reinterpret_cast<const char*>(collections.data()),collections.size()) &&
+          fs::remove(dst) && fs::remove(dir),"exact collection import");
+}
+
+void map_scale(const fs::path& dir,std::uint64_t size) {
+    check(size>4096 && size<=UINT32_MAX-15 && fs::create_directory(dir),"map scale");
+    const auto file = dir/"large.ddm";
+    for (bool large_key : {false,true}) {
+        std::ofstream out(file,std::ios::binary);
+        const auto prefix = literal({68,68,77,0,1,1,1,0,1,1,4,1,4,0,27,0,
+            1,0,0,0,1,18,1,0,0,0,'m',1,0,0,0,1});
+        out.write(reinterpret_cast<const char*>(prefix.data()),static_cast<std::streamsize>(prefix.size()));
+        auto put = [&](std::uint64_t n) {
+            for (unsigned i=0;i<4;++i) out.put(static_cast<char>((n>>(8*i))&255));
+        };
+        put(15+size);
+        put(1);
+        for (bool key : {true,false}) {
+            out.put(6);
+            const auto length = key==large_key ? size : 1;
+            put(length);
+            const std::string block(4096,key ? 'k' : 'v');
+            for (std::uint64_t pos=0;pos<length;pos+=4096)
+                out.write(block.data(),static_cast<std::streamsize>(std::min<std::uint64_t>(length-pos,4096)));
+        }
+        out.close();
+        check(out.good() && fs::file_size(file)==size+51,"map size");
+        if (!large_key) {
+            scale_whole(file,size+51);
+        } else {
+            ReadLimits limits;
+            limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+            limits.trace_read = [](auto pos,auto){ check(pos<45,"oversized key read"); };
+            auto reader = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
+            auto error = reader.validate_nested_fields();
+            check(error && error->code==Code::resource_limit && error->offset==45,"oversized identity");
+        }
+        check(fs::remove(file),"map file cleanup");
+    }
+    check(fs::remove(dir),"map scale cleanup");
+}
 void whole_cases() {
     whole(list);
     whole(record);
@@ -864,9 +935,11 @@ int main(int argc, char** argv) {
     collection_cases();
     identities();
     collection_limits();
+    check(argc>=2,"collection scratch");
+    collection_import(argv[1]);
+    map_scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     whole_limits();
     budgets();
-    check(argc>=2, "scratch directory");
     eof_tree(argv[1]);
     eof_publish(argv[1]);
     publish_tree(argv[1]);
