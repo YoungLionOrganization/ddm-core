@@ -284,6 +284,10 @@ def main():
                 "Bit-packed bytes: 75025", "Variable bytes: 400020", "Encoded bytes: 34"], report
             assert path.read_bytes() == compact
         assert output.read_bytes() == compact
+        for existing in (winner, path):
+            refused = run("optimize", path, existing)
+            assert refused.returncode == 1 and "destination_exists" in refused.stderr, refused
+            assert winner.read_bytes() == sparse and path.read_bytes() == compact
 
         prefix = bit_input[:18]
         for suffix in ("07 04 00 03 04 00 01 00 01 00 01 01 00 01 00 02"

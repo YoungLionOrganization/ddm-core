@@ -355,6 +355,11 @@ ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
 
+Use `ddm-inspect optimize values.ddm optimized.ddm` with a fresh path.
+Starting with DDM-29, an existing destination (including the input path)
+returns `destination_exists` and keeps its original bytes. Both previews
+use the same layout planner as the two-pass reader encoder.
+
 `list_element_type()` reports the shared type of a homogeneous sequence
 even if it has no values. Repacking into another homogeneous layout
 retains the type for empty sequences. All-NULL typed offset lists require

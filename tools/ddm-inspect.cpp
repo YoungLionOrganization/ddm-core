@@ -234,7 +234,7 @@ ddm::DocumentResult<ddm::PackedUIntPlan> optimize_uint_file(const char* path, co
     const auto result = ddm::encode_packed_uint_list(reader);
     if (const auto* failure = std::get_if<ddm::DocumentError>(&result)) return *failure;
     const auto& optimized = std::get<ddm::EncodedPackedUInt>(result);
-    if (const auto failure = ddm::publish_document(target, optimized.bytes)) return *failure;
+    if (const auto failure = ddm::publish_snapshot(target, optimized.bytes)) return *failure;
     return optimized.plan;
 }
 
