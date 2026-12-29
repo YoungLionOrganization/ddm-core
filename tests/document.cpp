@@ -3913,6 +3913,54 @@ void test_packed_widths() {
           ddm::Profile::standard,mode,u,{},narrow)),"unsupported packed target");
 }
 
+// 8.1.4.1. Independent packed-rle.md, packed-bits.md and packed-dictionary.md.
+void test_packed_visits(std::filesystem::path file) {
+    using Bytes = std::vector<B>;
+    using Type = ddm::ValueType;
+    using Code = DocumentErrorCode;
+    auto packed=[](std::initializer_list<unsigned> body) {
+        Bytes bytes{B{68},B{68},B{77},B{0},B{1},B{1},B{3},B{0},B{1},B{1},B{2},B{1},B{2},B{1},B{18},B{0},B{0},B{0}};
+        for (auto n : body) bytes.push_back(static_cast<B>(n));
+        return bytes;
+    };
+    const auto runs=packed({7,5,0,3,2,0,3,0,1,0,42,2,0,2,0,0,1});
+    const auto bits=packed({8,4,0,3,3,209,9});
+    const auto dict=packed({9,3,0,5,2,0,1,0,65,2,0,66,67,1,0,1});
+    file += ".packed-visits";
+    auto verify=[&](const Bytes& bytes,Type type,const std::vector<Bytes>& expected) {
+        {
+            std::ofstream out(file,std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+            check(out.good(),"packed visit file");
+        }
+        for (bool disk : {false,true}) {
+            auto reader=std::get<DocumentReader>(disk ? DocumentReader::open_file(file) :
+                                                       DocumentReader::open_memory(bytes));
+            std::size_t count=0;
+            auto error=reader.visit_list([&](auto i,const auto& value) {
+                check(i==count && i<expected.size() && value.type==type && value.bytes==expected[count],
+                      "packed visit ordinal");
+                ++count;
+                return true;
+            });
+            check(!error && count==expected.size(),"packed visit count");
+        }
+        check(std::filesystem::remove(file),"packed visit cleanup");
+    };
+    const Bytes a{B{42}}, b{B{0},B{1}};
+    verify(runs,Type::unsigned_integer,{a,a,a,b,b});
+    verify(bits,Type::unsigned_integer,{{B{1}},{B{2}},{B{7}},{B{4}}});
+    verify(dict,Type::string,{{B{66},B{67}},{B{65}},{B{66},B{67}}});
+    for (const auto* bytes : {&runs,&bits,&dict}) {
+        auto reader=std::get<DocumentReader>(DocumentReader::open_memory(*bytes,{.max_validation_nodes=1}));
+        std::size_t count=0;
+        auto error=reader.visit_list([&](auto,const auto&) { ++count; return true; });
+        check(error && error->code==Code::resource_limit && error->path.logical_index==1 && count==1,
+              "packed visit nodes");
+        check(!reader.visit_list([](auto,const auto&) { return false; }),"packed visit stop");
+    }
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -4552,6 +4600,7 @@ int main(int argc, char** argv) {
     test_width_planning_and_boundaries();
     check(argc == 2, "test requires a temporary file path");
     const std::filesystem::path path(argv[1]);
+    test_packed_visits(path);
     test_atomic_publication(path);
     test_durable_publication(path);
     test_automatic_width_growth(path);

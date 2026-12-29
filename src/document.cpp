@@ -2460,6 +2460,51 @@ struct DocumentReader::State {
         }
     }
 
+    // Logical traversal only. Full validation separately checks unused
+    // dictionary entries. A run owns one value until its last callback.
+    void visit_compressed(ValidationBudget& budget, const ListVisitor& visitor) const {
+        std::uint64_t ordinal = 0;
+        std::size_t run_index = 0;
+        while (ordinal < field_count) {
+            try {
+                auto end = ordinal + 1;
+                auto offset = body;
+                const auto value = [&]() -> FieldValue {
+                    if (mode == 7) {
+                        const auto& run = runs[run_index++];
+                        end = run_index == runs.size() ? field_count : runs[run_index].first;
+                        offset = run.offset;
+                        return read_value(common_type, offset, run.stride, &budget);
+                    }
+                    if (mode == 8) {
+                        offset += ordinal * bit_width / 8;
+                        budget.visit(offset);
+                        auto item = bit_value(ordinal, static_cast<std::size_t>(
+                            std::min<std::uint64_t>(budget.bytes, limits.max_value_bytes)), &budget);
+                        budget.materialize(item.bytes.size(), offset);
+                        return item;
+                    }
+                    checkpoint(body + ordinal * id_width);
+                    const auto& entry = dictionary[dictionary_index(ordinal)];
+                    offset = entry.offset;
+                    return read_value(common_type, offset, entry.length, &budget);
+                }();
+                for (;;) {
+                    checkpoint(offset);
+                    if (!visitor(ordinal, value)) return;
+                    if (++ordinal == end) break;
+                    // read_value charged the first ordinal and any nested
+                    // validation. Repeats consume a node but no new payload.
+                    budget.visit(offset);
+                }
+            } catch (DocumentError& error) {
+                if (!error.path.logical_index) error.path.logical_index = ordinal;
+                throw;
+            }
+            detail::require_status(budget.scratch_lease.resize_to(0));
+        }
+    }
+
     std::optional<FieldValue> scan_runs(std::optional<std::uint64_t> index,
                                          ValidationBudget* budget = nullptr) const {
         if (index) {
@@ -5313,13 +5358,19 @@ std::optional<DocumentError> DocumentReader::visit_list(const ListVisitor& visit
             }
             return result;
         }
-        if (state->root != RootKind::list || state->mode > 4 ||
+        const bool compressed = state->profile == Profile::packed &&
+                                (state->mode == 7 || state->mode == 8 || state->mode == 9);
+        if (state->root != RootKind::list || (state->mode > 4 && !compressed) ||
             (state->profile != Profile::standard && state->profile != Profile::packed)) {
             fail(Code::unsupported_feature, 13);
         }
         const auto& limits = state->limits;
         auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
                                                limits.max_reader_allocation_bytes, limits.context);
+        if (compressed) {
+            state->visit_compressed(budget, visitor);
+            return std::nullopt;
+        }
         const ListVisitor deliver = [&](std::uint64_t ordinal, const FieldValue& value) {
             const bool more = visitor(ordinal, value);
             // The owned element goes out of scope before the next read. Release

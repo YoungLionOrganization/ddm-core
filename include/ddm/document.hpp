@@ -319,7 +319,8 @@ public:
     // Return false to leave the remaining frames unchecked.
     using FieldVisitor = std::function<bool(std::uint64_t, const FieldValue&)>;
     [[nodiscard]] std::optional<DocumentError> visit_fields(const FieldVisitor& visitor) const;
-    // One pass over modes 0–4. The callback receives a temporary owning value.
+    // Logical order for modes 0–4 and PackedDDM 7–9. Copy values to retain
+    // them beyond a callback. Use validate_all for unused dictionary entries.
     // Returning false stops before the next frame, leaving its bytes unchecked.
     using ListVisitor = std::function<bool(std::uint64_t, const FieldValue&)>;
     [[nodiscard]] std::optional<DocumentError> visit_list(const ListVisitor& visitor) const;
