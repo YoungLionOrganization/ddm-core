@@ -103,6 +103,9 @@ struct StreamedTree {
     std::span<const FieldDefinition> registry;
     std::span<const StreamedNode> nodes;
     MetadataWidths widths;
+    // Optional borrowed required 0x0002 envelope from encode_type_registry.
+    // Use local IDs on nodes and declarations, never their base in place of the ID.
+    const FeatureEnvelope* type_registry = nullptr;
 };
 
 // All spans, names and streams are borrowed for this call. Shared sources

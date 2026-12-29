@@ -1269,6 +1269,39 @@ void write_opaque(const fs::path& dir) {
     check(fs::remove(dir),"opaque cleanup");
 }
 
+// DDM-21, 6.1.8.2.11. Build the descriptor independently of fixture bytes.
+FeatureEnvelope catalog_for(Type base, std::uint16_t id=300, std::string_view ns="org.test") {
+    TypeRegistryIdentity registry{{},7};
+    TypeDefinition def{id,{},3,base,ns,id==300 ? "Count" : "Total"};
+    for (unsigned i=0;i<16;++i) {
+        registry.id[i] = static_cast<std::byte>(16+i);
+        def.stable_id[i] = static_cast<std::byte>(i);
+    }
+    return std::get<FeatureEnvelope>(encode_type_registry(registry,{&def,1}));
+}
+
+constexpr MetadataWidths registered_widths{1,2,1,1,1};
+constexpr auto count_type = static_cast<Type>(300);
+
+void registered_construction() {
+    for (const auto* doc : {&count300,&total400,&other300}) {
+        const auto id = static_cast<std::uint16_t>(doc==&total400 ? 400 : 300);
+        const auto type = static_cast<Type>(id);
+        const auto catalog = catalog_for(Type::unsigned_integer,id,doc==&other300 ? "org.other" : "org.test");
+        const std::array defs{FieldDefinition{1,"c",type}};
+        const auto length = doc==&count300 ? 2u : 1u;
+        Forward source(literal({42,0}));
+        std::istream data(&source);
+        const std::array values{StreamedNode{1,type,0,&data,length}};
+        std::ostringstream output;
+        ReadLimits limits;
+        limits.max_value_bytes = 1;
+        auto error = write_standard_tree({defs,values,registered_widths,&catalog},output,doc->size(),limits);
+        check(!error && output.str()==raw_bytes(*doc) && data.get()==(length==2 ? '!' : 0),
+              "registered construction");
+    }
+}
+
 void construction() {
     Forward source(literal({42,65}));
     std::istream input(&source);
@@ -1814,6 +1847,7 @@ void malformed() {
 int main(int argc, char** argv) {
     write_collections();
     collection_writes();
+    registered_construction();
     construction();
     planning();
     dynamic_tree();

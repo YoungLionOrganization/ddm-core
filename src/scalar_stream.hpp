@@ -63,6 +63,19 @@ public:
     }
 };
 
+inline std::uint64_t minimum_payload(ValueType type, std::size_t width) {
+    switch (type) {
+        case ValueType::boolean:
+        case ValueType::integer:
+        case ValueType::unsigned_integer:
+        case ValueType::timestamp:
+        case ValueType::duration: return 1;
+        case ValueType::floating: return 4;
+        case ValueType::decimal: return width && width <= 8 ? 2 * (width + 1) : 0;
+        default: return 0;
+    }
+}
+
 inline ValueType scalar_type(ValueType value, std::uint64_t length, std::uint64_t offset) {
     switch (value) {
         case ValueType::opaque:

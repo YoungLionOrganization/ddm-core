@@ -32,7 +32,8 @@ DocumentResult<std::vector<std::byte>> encode_fields(
     unsigned minor, std::size_t max_output_bytes, std::optional<MetadataWidths> requested = std::nullopt,
     FieldValidation validation = FieldValidation::standalone,
     const std::shared_ptr<OperationContext>& context = {},
-    OperationContext::AllocationLease* prefix_lease = nullptr) {
+    OperationContext::AllocationLease* prefix_lease = nullptr,
+    std::optional<DocumentReader>* catalog = nullptr) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(context);
         std::uint64_t max_id = 0;
@@ -162,7 +163,7 @@ DocumentResult<std::vector<std::byte>> encode_fields(
         limits.max_fields = std::max<std::uint64_t>({limits.max_fields, fields.size(), registry.size()});
         limits.max_value_bytes = max_output_bytes;
         detail::context_checkpoint(context);
-        const auto opened = DocumentReader::open_memory(output, limits);
+        auto opened = DocumentReader::open_memory(output, limits);
         if (const auto* error = std::get_if<DocumentError>(&opened)) {
             return *error;
         }
@@ -170,6 +171,8 @@ DocumentResult<std::vector<std::byte>> encode_fields(
             return *error;
         }
         detail::context_checkpoint(context);
+        // The validated reader borrows the prefix vector until planning ends.
+        if (catalog) catalog->emplace(std::get<DocumentReader>(std::move(opened)));
         if (prefix_lease) {
             *prefix_lease = std::move(alloc_lease);
         } else if (context) {
@@ -238,7 +241,8 @@ static std::optional<DocumentError> transfer_scalar(
 
 namespace {
 struct TreeFrame {
-    StreamedNode node;
+    StreamedNode node; // resolved base for framing and transfer
+    ValueType wire_type;
     std::uint64_t root;
     std::uint64_t payload;
     bool dynamic;
@@ -277,6 +281,8 @@ struct TreePlan {
     std::uint64_t cap;
     std::map<std::uint64_t,ValueType> registry;
     std::vector<TreeFrame> frames;
+    const DocumentReader* catalog;
+    bool eof_preflight;
     std::uint64_t input = 0, largest = 0, roots = 0, retained = 0;
 
     [[noreturn]] void reject(Code code, std::optional<std::uint64_t> id) const {
@@ -296,7 +302,7 @@ struct TreePlan {
         if (ctx) detail::require_status(ctx->check_recursion(depth), 0, root);
         const auto index = frames.size();
         if (index == tree.nodes.size()) reject(Code::invalid_structure, root);
-        const auto node = tree.nodes[index];
+        auto node = tree.nodes[index];
         if (node.id.has_value() != (ids != nullptr)) reject(Code::invalid_structure, root);
         bool dynamic = false;
         if (ids) {
@@ -305,7 +311,14 @@ struct TreePlan {
             dynamic = def->second == ValueType::dynamic;
             if (!dynamic && def->second != node.type) reject(Code::invalid_structure, root);
         }
-        frames.push_back({node,root,0,dynamic,owner});
+        const auto wire_type = node.type;
+        if (static_cast<unsigned>(wire_type) > 0xff) {
+            const auto* definition = catalog ? catalog->type_definition(static_cast<unsigned>(wire_type)) : nullptr;
+            if (!definition || owner) reject(Code::unsupported_feature, root);
+            node.type = definition->base;
+        }
+        if (eof_preflight) node.length = detail::minimum_payload(node.type,w.length);
+        frames.push_back({node,wire_type,root,0,dynamic,owner});
         std::uint64_t payload = 0;
         if (dynamic) add(payload, w.type, root);
         if (branch_type(node.type)) {
@@ -366,9 +379,26 @@ std::optional<DocumentError> detail::stage_tree(
         if (tree.registry.size() > limits.max_fields || tree.nodes.size() > limits.max_validation_nodes)
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         OperationContext::AllocationLease prefix_lease;
-        auto encoded = encode_fields(tree.registry, std::span<const FieldInput>{}, {}, 1,
+        std::optional<DocumentReader> catalog;
+        std::span<const FeatureEnvelope> features;
+        OperationContext::AllocationLease catalog_lease;
+        if (const auto* feature = tree.type_registry) {
+            if (feature->id != detail::type_registry_feature || !feature->required)
+                return DocumentError{Code::unsupported_feature,0,std::nullopt};
+            if (feature->payload.size() > std::min<std::uint64_t>(limits.max_header_bytes,65535))
+                return DocumentError{Code::resource_limit,0,std::nullopt};
+            // Every definition needs at least 29 descriptor bytes. Reserve
+            // capacity for the parser's growing vector and identity index.
+            const auto entries = feature->payload.size()/29;
+            auto [status, lease] = OperationContext::AllocationLease::acquire(ctx,
+                entries*(2*sizeof(TypeDefinition)+128));
+            detail::require_status(status);
+            catalog_lease = std::move(lease);
+            features = {feature,1};
+        }
+        auto encoded = encode_fields(tree.registry, std::span<const FieldInput>{}, features, 1,
             static_cast<std::size_t>(std::min<std::uint64_t>(cap,65535+8)), w,
-            FieldValidation::standalone, ctx, &prefix_lease);
+            FieldValidation::standalone, ctx, &prefix_lease, tree.type_registry ? &catalog : nullptr);
         if (auto* error = std::get_if<DocumentError>(&encoded)) return *error;
         auto& prefix = std::get<std::vector<std::byte>>(encoded);
         if (prefix.size()-w.length > limits.max_header_bytes)
@@ -385,7 +415,9 @@ std::optional<DocumentError> detail::stage_tree(
             detail::require_status(ctx->charge_nodes(tree.nodes.size()));
             detail::require_status(ctx->charge_work(tree.nodes.size()));
         }
-        TreePlan plan{tree,limits,cap,{},{}};
+        if (catalog && catalog->type_definitions().size() > limits.max_fields)
+            return DocumentError{Code::resource_limit,0,std::nullopt};
+        TreePlan plan{tree,limits,cap,{},{},catalog ? &*catalog : nullptr,!output};
         for (const auto& def : tree.registry) plan.registry.emplace(def.id,def.type);
         plan.frames.reserve(tree.nodes.size());
         std::set<std::uint64_t> seen;
@@ -396,6 +428,7 @@ std::optional<DocumentError> detail::stage_tree(
             if (++plan.roots > limits.max_fields) plan.reject(Code::resource_limit, id);
             plan.add(total, plan.measure(0,*id,&seen), *id);
         }
+        catalog.reset();
         BinaryWriter count(std::span{prefix}.last(w.length));
         if (count.write_uint_le(w.length,plan.roots) != BinaryError::none)
             return DocumentError{Code::invalid_width, prefix.size()-w.length, std::nullopt};
@@ -422,7 +455,7 @@ std::optional<DocumentError> detail::stage_tree(
         for (const auto& frame : plan.frames) {
             const auto& node = frame.node;
             detail::context_checkpoint(ctx,writer.position(),frame.root);
-            const auto type = static_cast<unsigned>(node.type);
+            const auto type = static_cast<unsigned>(frame.wire_type);
             if (auto error = writer.write_uint_le(node.id ? w.id : w.type,node.id.value_or(type))) return error;
             if (auto error = writer.write_uint_le(w.length,frame.payload)) return error;
             if (frame.dynamic) {
