@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-28 Reader-based UINT planning (8.1.8.5)
+
+At `aab2dab1ef468fc4b9adff0f44f4f047962be60ce7f4ca2f872f92d0bbcbe6bb`,
+[plan_packed_uint_list](READER-UINT-PLANNING.md) powers both optimizer
+previews without collecting the logical values. Real file output retains
+the existing encoder and publication path.
+
 ### DDM-27 PackedDDM UINT planning (8.1.8.4)
 
 At `00d14ecc6aa2eca4fa46c7c66e2f8172c1a499a298319efb9beefff52f694b8b`,

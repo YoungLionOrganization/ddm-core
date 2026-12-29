@@ -2108,8 +2108,8 @@ Rank valid candidates by selected workload and peak memory, report tradeoffs.
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 ##### 8.1.8.4. Plan PackedDDM UINT costs without allocating encoded output
 [DDM-27 evidence](docs/PACKED-UINT-PLANNING.md) covers exact sizes, budgets and CLI previews for modes 1, 2, 7 and 8.
-
-
+##### 8.1.8.5. Plan UINT layouts from a reader without collecting logical values
+[DDM-28 evidence](docs/READER-UINT-PLANNING.md) covers reader validation, bounded planning state and preview allocations.
 #### 8.1.9. Add vectorized paths with scalar equivalence and portable fallback
 
 Do not use unaligned casts or assume host endian; benchmark 3/5-byte widths and tail cases.

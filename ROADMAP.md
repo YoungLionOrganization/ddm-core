@@ -489,6 +489,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 8.1.8.2 Measure encoded bytes and all metadata overhead — [Architecture L2100–L2104](ARCHITECTURE.md#L2100-L2104)
     - [x] 8.1.8.3 Measure random/sequential decode, encode and mutation cost — [Architecture L2106–L2108](ARCHITECTURE.md#L2106-L2108)
     - [x] 8.1.8.4 Plan PackedDDM UINT costs without allocating encoded output — [Architecture L2109–L2110](ARCHITECTURE.md#L2109-L2110)
+    - [x] 8.1.8.5 Plan UINT layouts from a reader without collecting logical values — [Architecture L2111–L2112](ARCHITECTURE.md#L2111-L2112)
   - [ ] 8.1.9 Add vectorized paths with scalar equivalence and portable fallback — [Architecture L2113–L2117](ARCHITECTURE.md#L2113-L2117)
 
 
