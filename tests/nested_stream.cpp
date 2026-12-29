@@ -534,6 +534,49 @@ void publish_tree(const fs::path& dir) {
     check(write_standard_tree({list_registry,changed,narrow},output)->code==Code::io_error,"bad tree sink");
 }
 
+struct GeneratedTreeLeaf final : std::streambuf {
+    std::streamsize largest{};
+    std::uint64_t count{};
+    std::streamsize xsgetn(char* data,std::streamsize n) override {
+        std::fill_n(data,n,'x');
+        count += static_cast<std::uint64_t>(n);
+        largest = std::max(largest,n);
+        return n;
+    }
+};
+
+void large_tree(const fs::path& dir, std::uint64_t size) {
+    check(fs::create_directory(dir),"large tree scratch");
+    const auto dst = dir/"large.ddm";
+    GeneratedTreeLeaf source;
+    std::istream input(&source);
+    const std::array nodes{StreamedNode{1,Type::list,5},StreamedNode{{},Type::null},
+        StreamedNode{{},Type::list},StreamedNode{{},Type::bytes},StreamedNode{{},Type::string},
+        StreamedNode{{},Type::tuple,1},StreamedNode{{},Type::string,0,&input,size}};
+    ReadLimits limits;
+    limits.max_value_bytes = 4096;
+    limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+    // Header 27, root count and frame 9, two counts 8, six frames 30, empty list count 4.
+    const auto encoded = size+78;
+    check(!publish_standard_tree(dst,{list_registry,nodes,{1,1,4,1,4}},encoded,limits) &&
+          fs::file_size(dst)==encoded,"planned tree size");
+    Sink sink;
+    std::ostream output(&sink);
+    {
+        auto reader = std::get<DocumentReader>(DocumentReader::open_file(dst,limits));
+        const std::array<std::uint64_t,2> path{4,0};
+        auto info = std::get<Info>(reader.stream_scalar_path(1,path,output));
+        check(info && info->type==Type::string && info->length==size,"large tree extent");
+    }
+    const auto usage = limits.context->usage();
+    check(!usage.live_allocated_bytes && !usage.temp_storage_bytes && usage.peak_temp_storage_bytes==encoded &&
+          source.count==size && sink.count==size && source.largest<=4096 && sink.largest<=4096,"tree scale");
+    std::cout << "tree=" << size << " encoded=" << encoded << " scratch=" << usage.peak_temp_storage_bytes
+              << " peak=" << usage.peak_allocated_bytes << " in=" << source.largest << " out=" << sink.largest
+              << " work=" << usage.work << '\n';
+    check(fs::remove(dst) && fs::remove(dir),"large tree cleanup");
+}
+
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -589,6 +632,7 @@ int main(int argc, char** argv) {
     check(argc>=2, "scratch directory");
     publish_tree(argv[1]);
     imports(argv[1]);
+    large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     auto late = record;
     late[36] = std::byte{1};
