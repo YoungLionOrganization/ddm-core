@@ -887,7 +887,52 @@ struct GeneratedTreeLeaf final : std::streambuf {
     }
 };
 
-void large_tree(const fs::path& dir, std::uint64_t size, bool eof) {
+void publish_collections(const fs::path& dir) {
+    check(fs::create_directory(dir),"collection writer directory");
+    const auto dst = dir/"new.ddm";
+    const auto expected = std::string(reinterpret_cast<const char*>(collections.data()),collections.size());
+    for (bool eof : {false,true}) {
+        auto attempt = [&](bool duplicate, bool occupied) {
+            std::istringstream key("\1"), value(occupied ? "B" : "A"), first("\1"),
+                last(std::string(duplicate ? "\1\0" : "\0\1",2));
+            auto nodes = map_nodes(key);
+            nodes[2].input = &value;
+            nodes[4].input = &first;
+            nodes[5].input = &last;
+            if (eof) for (auto& node : nodes) node.length = 0;
+            ReadLimits limits;
+            limits.context = OperationContext::create();
+            const StreamedTree tree{map_registry,nodes,narrow};
+            auto error = eof ? publish_standard_eof_tree(dst,tree,45,limits)
+                             : publish_standard_tree(dst,tree,45,limits);
+            auto usage = limits.context->usage();
+            check(!usage.live_allocated_bytes && !usage.temp_storage_bytes,"collection publish release");
+            return error;
+        };
+        const auto error = attempt(true,false);
+        check(error && error->code==Code::invalid_structure && error->field_id==2 &&
+              error->offset==43 && fs::is_empty(dir),"duplicate publication");
+        check(!attempt(false,false),"fresh collection retry");
+        check(attempt(false,true)->code==Code::destination_exists,"occupied collection");
+        std::ifstream input(dst,std::ios::binary);
+        std::ostringstream data;
+        data << input.rdbuf();
+        input.close();
+        check(data.str()==expected && fs::remove(dst) && fs::is_empty(dir),"verified collection bytes");
+    }
+    std::istringstream timestamp("\xff"), duration("\xff");
+    const std::array registry{FieldDefinition{1,"c",Type::set}};
+    const std::array nodes{StreamedNode{1,Type::set,2},StreamedNode{{},Type::timestamp,0,&timestamp},
+                           StreamedNode{{},Type::duration,0,&duration}};
+    Pipe pipe;
+    std::ostream sink(&pipe);
+    const auto temporal = collection(19,literal({2,8,1,255,9,1,255}));
+    check(!write_standard_eof_tree(dir,{registry,nodes,narrow},sink,temporal.size()) &&
+          pipe.str()==std::string(reinterpret_cast<const char*>(temporal.data()),temporal.size()) &&
+          fs::remove(dir),"EOF temporal SET");
+}
+
+void large_tree(const fs::path& dir, std::uint64_t size, bool eof, bool map = false) {
     check(fs::create_directory(dir),"large tree scratch");
     const auto dst = dir/"large.ddm";
     GeneratedTreeLeaf source;
@@ -900,8 +945,14 @@ void large_tree(const fs::path& dir, std::uint64_t size, bool eof) {
     limits.max_value_bytes = 4096;
     limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
     // Header 27, root count and frame 9, two counts 8, six frames 30, empty list count 4.
-    const auto encoded = size+78;
-    const StreamedTree tree{list_registry,nodes,{1,1,4,1,4}};
+    // A MAP uses a count, two typed frames and a one-byte key after the root frame.
+    std::istringstream key("k");
+    const std::array registry{FieldDefinition{1,"m",Type::map}};
+    const std::array pair{StreamedNode{1,Type::map,2},StreamedNode{{},Type::bytes,0,&key,eof ? 0u : 1u},
+                          nodes.back()};
+    const auto encoded = size+(map ? 51 : 78);
+    const auto tree = map ? StreamedTree{registry,pair,{1,1,4,1,4}}
+                          : StreamedTree{list_registry,nodes,{1,1,4,1,4}};
     auto error = eof ? publish_standard_eof_tree(dst,tree,encoded,limits)
                      : publish_standard_tree(dst,tree,encoded,limits);
     check(!error && fs::file_size(dst)==encoded,"planned tree size");
@@ -909,14 +960,15 @@ void large_tree(const fs::path& dir, std::uint64_t size, bool eof) {
     std::ostream output(&sink);
     {
         auto reader = std::get<DocumentReader>(DocumentReader::open_file(dst,limits));
-        const std::array<std::uint64_t,2> path{4,0};
+        const std::array<std::uint64_t,2> positions{map ? 1u : 4u,0};
+        const auto path = std::span{positions}.first(map ? 1 : 2);
         auto info = std::get<Info>(reader.stream_scalar_path(1,path,output));
         check(info && info->type==Type::string && info->length==size,"large tree extent");
     }
     const auto usage = limits.context->usage();
-    check(!usage.live_allocated_bytes && !usage.temp_storage_bytes && usage.peak_temp_storage_bytes==encoded+(eof ? size : 0) &&
+    check(!usage.live_allocated_bytes && !usage.temp_storage_bytes && usage.peak_temp_storage_bytes==encoded+(eof ? size+(map ? 1 : 0) : 0) &&
           source.count==size && sink.count==size && source.largest<=4096 && sink.largest<=4096,"tree scale");
-    std::cout << "EOF=" << eof << " tree=" << size << " encoded=" << encoded << " scratch=" << usage.peak_temp_storage_bytes
+    std::cout << "MAP=" << map << " EOF=" << eof << " tree=" << size << " encoded=" << encoded << " scratch=" << usage.peak_temp_storage_bytes
               << " peak=" << usage.peak_allocated_bytes << " in=" << source.largest << " out=" << sink.largest
               << " work=" << usage.work << '\n';
     check(fs::remove(dst) && fs::remove(dir),"large tree cleanup");
@@ -1114,6 +1166,7 @@ int main(int argc, char** argv) {
     collection_limits();
     check(argc>=2,"collection scratch");
     collection_import(argv[1]);
+    publish_collections(argv[1]);
     map_scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     whole_limits();
     budgets(list);
@@ -1123,6 +1176,7 @@ int main(int argc, char** argv) {
     publish_tree(argv[1]);
     imports(argv[1]);
     for (bool eof : {false,true}) large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,eof);
+    for (bool eof : {false,true}) large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,eof,true);
     large_tree(argv[1],65536,true);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     auto late = record;
