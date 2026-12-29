@@ -3985,6 +3985,30 @@ struct DocumentReader::State {
         if (!index.emplace(identity, std::move(bytes)).second) fail(Code::invalid_structure, offset);
     }
 
+    ValueType resolve_stream_type(std::uint64_t raw, std::uint64_t& cursor, std::uint64_t end) const {
+        const auto start = cursor;
+        if (raw == static_cast<unsigned>(ValueType::dynamic)) {
+            if (!version.minor) fail(Code::unsupported_feature, start);
+            if (type_width > end - cursor) fail(Code::truncated_input, start);
+            raw = read_uint(cursor,type_width);
+            if (raw == static_cast<unsigned>(ValueType::dynamic))
+                fail(Code::unsupported_feature, start);
+        }
+        if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
+            fail(Code::unsupported_feature, start);
+        return static_cast<ValueType>(raw);
+    }
+
+    ScalarFieldInfo stream_direct(std::uint64_t raw, Extent extent, std::ostream* output) const {
+        auto cursor = extent.offset;
+        const auto end = cursor + extent.length;
+        const auto type = resolve_stream_type(raw,cursor,end);
+        const auto length = end - cursor;
+        detail::scalar_type(type,length,cursor);
+        stream_extent({cursor,length},output,type);
+        return {type,length};
+    }
+
     // The parent scanner already checked the extent. Bound every child
     // header and payload to that extent, even when more file bytes follow.
     std::optional<ScalarFieldInfo> walk_field(
@@ -4004,15 +4028,7 @@ struct DocumentReader::State {
             if (!full) detail::require_status(limits.context->charge_nodes(1), cursor);
         }
         if (full) full->visit(cursor);
-        if (raw == static_cast<unsigned>(ValueType::dynamic)) {
-            if (!version.minor) fail(Code::unsupported_feature, cursor);
-            raw = next(type_width);
-            if (raw == static_cast<unsigned>(ValueType::dynamic))
-                fail(Code::unsupported_feature, extent.offset);
-        }
-        if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
-            fail(Code::unsupported_feature, extent.offset);
-        const auto type = static_cast<ValueType>(raw);
+        const auto type = resolve_stream_type(raw,cursor,end);
         const auto payload_size = end - cursor;
         if (identities && full) {
             remember_identity(*identities, *full, detail::identity_type(type, payload_size, cursor), {cursor, payload_size});
@@ -4021,7 +4037,7 @@ struct DocumentReader::State {
         if (identities && !path.empty()) fail(Code::invalid_structure, cursor);
         if (full ? !composite(type) : path.empty()) {
             const auto scalar = identities ? detail::identity_type(type, payload_size, cursor)
-                                           : detail::scalar_type(raw, payload_size, cursor);
+                                           : detail::scalar_type(type, payload_size, cursor);
             if (limits.context) detail::require_status(limits.context->charge_work(payload_size), cursor);
             stream_extent({cursor, payload_size}, output, scalar);
             return ScalarFieldInfo{scalar, payload_size};
@@ -4805,11 +4821,9 @@ ScalarResult DocumentReader::stream_field_impl(std::uint64_t id, std::ostream& o
         return state->scan(id, [&](auto, auto raw, auto offset, auto length) {
             if (bytes_only && raw != static_cast<std::uint64_t>(ValueType::bytes))
                 fail(Code::unsupported_feature, offset);
-            const auto type = detail::scalar_type(raw, length, offset, state->version.minor != 0);
             if (!bytes_only && state->limits.context)
                 detail::require_status(state->limits.context->charge_work(length), offset);
-            state->stream_extent({offset, length}, &output, type);
-            return ScalarFieldInfo{type, length};
+            return state->stream_direct(raw,{offset,length},&output);
         });
     });
     if (auto* error = std::get_if<DocumentError>(&result)) state->annotate_error(*error);
@@ -4876,7 +4890,7 @@ std::optional<DocumentError> DocumentReader::validate_fields_impl(bool nested) c
             }
             budget.visit(offset);
             if (limits.context) detail::require_status(limits.context->charge_work(length), offset);
-            state->stream_extent({offset, length}, nullptr, detail::scalar_type(raw, length, offset, state->version.minor != 0));
+            state->stream_direct(raw,{offset,length},nullptr);
             return true;
         }, &budget));
         return state->descriptor_error;

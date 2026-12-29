@@ -57,7 +57,7 @@ struct StreamedScalarField {
 };
 
 // StandardDDM 1.1, direct STRING, BYTES, INT, UINT, BOOL, NULL, FLOAT,
-// TIMESTAMP and DURATION. For raw DECIMAL use explicit-width StreamedTree.
+// TIMESTAMP, DURATION and OPAQUE. For raw DECIMAL use explicit-width StreamedTree.
 // Inputs can share a stream. Discard partial output on any failure.
 [[nodiscard]] std::optional<DocumentError> write_standard_scalar_fields(
     std::span<const StreamedScalarField> fields, std::ostream& output,

@@ -63,14 +63,9 @@ public:
     }
 };
 
-inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint64_t offset,
-                             bool version11 = true) {
-    if (type > static_cast<unsigned>(ValueType::duration) ||
-        (!version11 && (type == static_cast<unsigned>(ValueType::floating) ||
-                        type >= static_cast<unsigned>(ValueType::decimal))))
-        throw DocumentError{DocumentErrorCode::unsupported_feature, offset, std::nullopt};
-    const auto value = static_cast<ValueType>(type);
+inline ValueType scalar_type(ValueType value, std::uint64_t length, std::uint64_t offset) {
     switch (value) {
+        case ValueType::opaque:
         case ValueType::string:
         case ValueType::bytes: return value;
         case ValueType::boolean: if (length == 1) return value; break;
@@ -89,9 +84,9 @@ inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint
 }
 
 inline ValueType identity_type(ValueType type, std::uint64_t length, std::uint64_t offset) {
-    if (type == ValueType::floating || type == ValueType::decimal)
+    if (type == ValueType::floating || type == ValueType::decimal || type == ValueType::opaque)
         throw DocumentError{DocumentErrorCode::unsupported_feature, offset, std::nullopt};
-    return detail::scalar_type(static_cast<unsigned>(type), length, offset);
+    return detail::scalar_type(type, length, offset);
 }
 
 inline std::span<const std::byte> identity_bytes(

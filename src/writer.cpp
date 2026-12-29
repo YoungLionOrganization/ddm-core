@@ -337,7 +337,7 @@ struct TreePlan {
                         node.length > std::vector<std::byte>{}.max_size()) reject(Code::resource_limit,root);
                     retained += node.length;
                 } else {
-                    detail::scalar_type(static_cast<std::uint64_t>(node.type), node.length, 0);
+                    detail::scalar_type(node.type, node.length, 0);
                 }
             } catch (const DocumentError& error) {
                 reject(error.code, root);
@@ -474,7 +474,7 @@ static std::optional<DocumentError> write_scalar_root(
                 // Raw DECIMAL counts require an explicit document width.
                 if (field.type == ValueType::decimal)
                     return DocumentError{Code::unsupported_feature,0,field.id};
-                detail::scalar_type(static_cast<std::uint64_t>(field.type), field.length, 0);
+                detail::scalar_type(field.type, field.length, 0);
             } catch (DocumentError& error) {
                 error.field_id = error.path.field_id = field.id;
                 throw;

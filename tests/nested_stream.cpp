@@ -620,7 +620,7 @@ void whole_cases() {
     bad = tagged;
     bad[28] = std::byte{27};
     whole(bad,Code::unsupported_feature,28);
-    whole(tagged,Code::unsupported_feature,32,2);
+    whole(tagged);
     bad = list;
     bad[24] = std::byte{3};
     whole(bad,Code::truncated_input,34);

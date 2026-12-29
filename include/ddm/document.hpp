@@ -327,7 +327,8 @@ public:
     list_values(std::size_t max_materialized_bytes = 64 * 1024 * 1024) const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>> field(std::uint64_t id) const;
     // Direct Standard fields support STRING, BYTES, INT, UINT, BOOL, NULL
-    // and the 1.1 FLOAT, DECIMAL, TIMESTAMP and DURATION payloads.
+    // and the 1.1 FLOAT, DECIMAL, TIMESTAMP, DURATION and OPAQUE payloads.
+    // A DYNAMIC field returns the actual scalar type and excludes the tag.
     // Stream the exact payload. An empty optional means absent. On failure
     // discard any prefix. max_value_bytes bounds each transfer.
     [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_field(
