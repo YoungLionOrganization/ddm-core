@@ -1590,51 +1590,95 @@ struct DecimalSink final : std::streambuf {
     }
 };
 
-void large_opaque(const fs::path& dir,std::uint64_t size) {
+void registered_publication(const fs::path& dir) {
+    check(fs::create_directory(dir),"registered publication scratch");
+    const auto dst = dir/"registered.ddm";
+    const std::array fields{FieldDefinition{1,"c",count_type}};
+    for (bool eof : {false,true}) {
+        auto attempt = [&](Type base,std::string bytes,std::uint64_t scratch=512) {
+            auto catalog = catalog_for(base);
+            std::istringstream input(bytes);
+            const std::array nodes{StreamedNode{1,count_type,0,&input,eof ? 0 : bytes.size()}};
+            const StreamedTree tree{fields,nodes,registered_widths,&catalog};
+            ReadLimits limits;
+            limits.max_value_bytes=1;
+            limits.context=OperationContext::create({.max_temp_storage_bytes=scratch});
+            auto error = eof ? publish_standard_eof_tree(dst,tree,103,limits)
+                             : publish_standard_tree(dst,tree,103,limits);
+            const auto usage=limits.context->usage();
+            check(!usage.temp_storage_bytes && !usage.live_allocated_bytes,"registered release");
+            return error;
+        };
+        auto error=attempt(Type::string,"\xff");
+        check(error && error->code==Code::invalid_utf8 && fs::is_empty(dir),"registered invalid text");
+        error=attempt(Type::boolean,"\2");
+        check(error && error->code==Code::invalid_structure && fs::is_empty(dir),"registered invalid BOOL");
+        const std::string bytes("*\0",2);
+        error=attempt(Type::unsigned_integer,bytes,eof ? 104 : 102);
+        check(error && error->code==Code::resource_limit && fs::is_empty(dir),"registered scratch cap");
+        check(!attempt(Type::unsigned_integer,bytes),"registered retry");
+        error=attempt(Type::unsigned_integer,"!");
+        check(error && error->code==Code::destination_exists,"registered occupied");
+        std::ifstream file(dst,std::ios::binary);
+        std::ostringstream out;
+        out << file.rdbuf();
+        file.close();
+        check(out.str()==raw_bytes(count300) && fs::remove(dst) && fs::is_empty(dir),"registered publication");
+    }
+    auto catalog=catalog_for(Type::unsigned_integer);
+    const std::array missing{StreamedNode{1,count_type}};
+    auto error=publish_standard_eof_tree(dst,{fields,missing,registered_widths,&catalog},103);
+    check(error && error->code==Code::invalid_structure && fs::remove(dir),"registered minimum length");
+}
+
+void large_leaf(const fs::path& dir,std::uint64_t size,bool custom) {
     check(fs::create_directory(dir),"large opaque scratch");
     const auto dst = dir/"opaque.ddm";
-    const std::array registry{FieldDefinition{1,"d",Type::dynamic}};
-    // 27 header bytes, 9 count and frame bytes, one discriminator.
-    const auto encoded = size+37;
+    const auto catalog = catalog_for(Type::string);
+    const auto type = custom ? count_type : Type::opaque;
+    const std::array registry{FieldDefinition{1,custom ? "c" : "d",custom ? type : Type::dynamic}};
+    // 104 or 27 header bytes, 9 count and frame bytes, dynamic adds one tag.
+    const auto encoded = size+(custom ? 113 : 37);
     for (bool eof : {false,true}) {
         GeneratedTreeLeaf source;
         source.limit = size;
         std::istream input(&source);
-        const std::array nodes{StreamedNode{1,Type::opaque,0,&input,eof ? 0 : size}};
-        const StreamedTree tree{registry,nodes,{1,1,4,1,4}};
+        const std::array nodes{StreamedNode{1,type,0,&input,eof ? 0 : size}};
+        const StreamedTree tree{registry,nodes,custom ? MetadataWidths{1,2,4,1,4} : MetadataWidths{1,1,4,1,4},
+                                custom ? &catalog : nullptr};
         ReadLimits limits;
         limits.max_value_bytes = 4096;
-        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=custom ? 512u : 128u});
         auto error = eof ? publish_standard_eof_tree(dst,tree,encoded,limits)
                          : publish_standard_tree(dst,tree,encoded,limits);
         check(!error && fs::file_size(dst)==encoded && source.count==size && source.largest==4096,
-              "dynamic opaque size");
+              "large leaf size");
         for (bool forward : {false,true}) {
             Sink sink;
             std::ostream out(&sink);
             Info info;
             if (forward) {
                 MeteredFile file;
-                check(file.open(dst,std::ios::in|std::ios::binary)!=nullptr,"opaque input");
+                check(file.open(dst,std::ios::in|std::ios::binary)!=nullptr,"leaf input");
                 std::istream in(&file);
                 info = std::get<Info>(DocumentReader::read_streamed_scalar_field(in,encoded,1,out,limits));
-                check(in.peek()==std::istream::traits_type::eof() && file.largest==4096,"opaque consumption");
+                check(in.peek()==std::istream::traits_type::eof() && file.largest==4096,"leaf consumption");
             } else {
                 auto reader = std::get<DocumentReader>(DocumentReader::open_file(dst,limits));
                 check(!reader.validate_scalar_fields(),"large direct validation");
                 info = std::get<Info>(reader.stream_scalar_path(1,{},out));
             }
-            check(info && info->type==Type::opaque && info->length==size && sink.count==size &&
-                  sink.largest==4096,"opaque projection");
+            check(info && info->type==type && info->length==size && sink.count==size &&
+                  sink.largest==4096,"leaf projection");
         }
         const auto usage = limits.context->usage();
         check(!usage.live_allocated_bytes && !usage.temp_storage_bytes &&
-              usage.peak_temp_storage_bytes==encoded+(eof ? size : 0),"opaque scale release");
-        std::cout << "opaque=" << size << " eof=" << eof << " encoded=" << encoded
+              usage.peak_temp_storage_bytes==encoded+(eof ? size : 0),"leaf scale release");
+        std::cout << (custom ? "custom=" : "opaque=") << size << " eof=" << eof << " encoded=" << encoded
                   << " peak=" << usage.peak_allocated_bytes << " temp=" << usage.peak_temp_storage_bytes << '\n';
-        check(fs::remove(dst),"opaque file cleanup");
+        check(fs::remove(dst),"leaf file cleanup");
     }
-    check(fs::remove(dir),"opaque scale cleanup");
+    check(fs::remove(dir),"leaf scale cleanup");
 }
 
 void large_decimal(const fs::path& dir,std::uint64_t size) {
@@ -1931,7 +1975,8 @@ int main(int argc, char** argv) {
     registered_imports(argv[1]);
     large_registered(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     write_opaque(argv[1]);
-    large_opaque(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
+    registered_publication(argv[1]);
+    for (bool custom : {false,true}) large_leaf(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,custom);
     write_numbers(argv[1]);
     large_decimal(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     collection_import(argv[1]);
