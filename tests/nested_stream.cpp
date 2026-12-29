@@ -1698,21 +1698,100 @@ void registered_publication(const fs::path& dir) {
     check(error && error->code==Code::invalid_structure && fs::remove(dir),"registered minimum length");
 }
 
-void large_leaf(const fs::path& dir,std::uint64_t size,bool custom) {
+// DDM-22, 6.1.8.3.12. Preserve order even across the required descriptor.
+auto surrounded(Type base) {
+    return std::array{FeatureEnvelope{65534,false,literal({0,255})},catalog_for(base),
+                      FeatureEnvelope{1,false,{}}};
+}
+
+void ordered_publication(const fs::path& dir) {
+    check(fs::create_directory(dir),"optional scratch");
+    const auto dst=dir/"ordered.ddm";
+    auto expected=count300;
+    expected[14]=std::byte{114};
+    const auto before=literal({254,255,0,2,0,0,0,0,255}), after=literal({1,0,0,0,0,0,0});
+    expected.insert(expected.begin()+98,after.begin(),after.end());
+    expected.insert(expected.begin()+22,before.begin(),before.end());
+    const auto reader=std::get<DocumentReader>(DocumentReader::open_memory(expected));
+    const auto features=reader.features();
+    check(features.size()==3 && features[0].id==65534 && features[1].required &&
+          features[2].payload.empty(),"ordered borrowed header");
+    const std::array fields{FieldDefinition{1,"c",count_type}};
+    for (bool eof : {false,true}) {
+        auto attempt=[&](std::span<const FeatureEnvelope> sequence,std::string bytes,
+                         std::ostream* sink=nullptr,std::uint64_t scratch=512) {
+            std::istringstream input(bytes);
+            const std::array nodes{StreamedNode{1,count_type,0,&input,eof ? 0 : bytes.size()}};
+            const StreamedTree tree{fields,nodes,registered_widths,nullptr,sequence};
+            ReadLimits limits;
+            limits.max_header_bytes=114;
+            limits.max_value_bytes=1;
+            limits.context=OperationContext::create({.max_temp_storage_bytes=scratch});
+            const auto error=sink ?
+                (eof ? write_standard_eof_tree(dir,tree,*sink,119,limits) :
+                       write_standard_tree(tree,*sink,119,limits)) :
+                (eof ? publish_standard_eof_tree(dst,tree,119,limits) :
+                       publish_standard_tree(dst,tree,119,limits));
+            const auto usage=limits.context->usage();
+            check(!usage.live_allocated_bytes && !usage.temp_storage_bytes,"ordered release");
+            if (error && error->code==Code::unsupported_feature)
+                check(input.tellg()==0,"ordered leaf untouched");
+            return error;
+        };
+        const std::string payload("*\0",2);
+        auto invalid=surrounded(Type::unsigned_integer);
+        invalid.back().required=true;
+        invalid.back().id=3000;
+        Pipe pipe;
+        std::ostream output(&pipe);
+        for (auto sink : {&output,static_cast<std::ostream*>(nullptr)}) {
+            auto error=attempt(invalid,payload,sink);
+            check(error && error->code==Code::unsupported_feature && pipe.str().empty() &&
+                  fs::is_empty(dir),"ordered required rejection");
+        }
+        auto error=attempt(surrounded(Type::string),"a\xff");
+        check(error && error->code==Code::invalid_utf8 && fs::is_empty(dir),"ordered late failure");
+        error=attempt(features,payload,nullptr,eof ? 120 : 118);
+        check(error && error->code==Code::resource_limit && fs::is_empty(dir),"ordered scratch cap");
+        check(!attempt(features,payload,&output) && pipe.str()==raw_bytes(expected) &&
+              fs::is_empty(dir),"ordered pipe");
+        check(!attempt(features,payload,nullptr,eof ? 121 : 119),"ordered fresh retry");
+        error=attempt(features,"!");
+        check(error && error->code==Code::destination_exists,"ordered occupied");
+        {
+            auto saved=std::get<DocumentReader>(DocumentReader::open_file(dst));
+            const auto value=std::get<std::optional<FieldValue>>(saved.field(1));
+            check(value && value->type==count_type && raw_bytes(value->bytes)==payload,"ordered identity");
+        }
+        std::ifstream file(dst,std::ios::binary);
+        std::ostringstream out;
+        out << file.rdbuf();
+        file.close();
+        check(out.str()==raw_bytes(expected) && fs::remove(dst) && fs::is_empty(dir),"ordered bytes");
+    }
+    check(fs::remove(dir),"ordered cleanup");
+}
+
+void large_leaf(const fs::path& dir,std::uint64_t size,bool custom,bool ordered=false) {
+    const auto sequence=surrounded(Type::string);
     check(fs::create_directory(dir),"large opaque scratch");
     const auto dst = dir/"opaque.ddm";
     const auto catalog = catalog_for(Type::string);
     const auto type = custom ? count_type : Type::opaque;
     const std::array registry{FieldDefinition{1,custom ? "c" : "d",custom ? type : Type::dynamic}};
     // 104 or 27 header bytes, 9 count and frame bytes, dynamic adds one tag.
-    const auto encoded = size+(custom ? 113 : 37);
+    const auto encoded = size+(ordered ? 129 : custom ? 113 : 37);
     for (bool eof : {false,true}) {
         GeneratedTreeLeaf source;
         source.limit = size;
         std::istream input(&source);
         const std::array nodes{StreamedNode{1,type,0,&input,eof ? 0 : size}};
-        const StreamedTree tree{registry,nodes,custom ? MetadataWidths{1,2,4,1,4} : MetadataWidths{1,1,4,1,4},
+        StreamedTree tree{registry,nodes,custom ? MetadataWidths{1,2,4,1,4} : MetadataWidths{1,1,4,1,4},
                                 custom ? &catalog : nullptr};
+        if (ordered) {
+            tree.type_registry=nullptr;
+            tree.features=sequence;
+        }
         ReadLimits limits;
         limits.max_value_bytes = 4096;
         limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=custom ? 512u : 128u});
@@ -1741,7 +1820,7 @@ void large_leaf(const fs::path& dir,std::uint64_t size,bool custom) {
         const auto usage = limits.context->usage();
         check(!usage.live_allocated_bytes && !usage.temp_storage_bytes &&
               usage.peak_temp_storage_bytes==encoded+(eof ? size : 0),"leaf scale release");
-        std::cout << (custom ? "custom=" : "opaque=") << size << " eof=" << eof << " encoded=" << encoded
+        std::cout << (ordered ? "ordered=" : custom ? "custom=" : "opaque=") << size << " eof=" << eof << " encoded=" << encoded
                   << " peak=" << usage.peak_allocated_bytes << " temp=" << usage.peak_temp_storage_bytes << '\n';
         check(fs::remove(dst),"leaf file cleanup");
     }
@@ -2045,6 +2124,8 @@ int main(int argc, char** argv) {
     large_registered(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     write_opaque(argv[1]);
     registered_publication(argv[1]);
+    ordered_publication(argv[1]);
+    large_leaf(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,true,true);
     for (bool custom : {false,true}) large_leaf(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,custom);
     write_numbers(argv[1]);
     large_decimal(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
