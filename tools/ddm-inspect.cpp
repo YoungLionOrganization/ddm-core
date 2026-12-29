@@ -195,7 +195,7 @@ int repack(const char* source, const char* target, std::string_view profile, std
         {"heterogeneous", ddm::SequenceLayout::heterogeneous}, {"variable", ddm::SequenceLayout::variable},
         {"fixed", ddm::SequenceLayout::fixed}, {"adaptive", ddm::SequenceLayout::adaptive},
         {"offsets", ddm::SequenceLayout::offsets}, {"rle", ddm::SequenceLayout::run_length},
-        {"dictionary", ddm::SequenceLayout::dictionary},
+        {"bit-packed", ddm::SequenceLayout::bit_packed}, {"dictionary", ddm::SequenceLayout::dictionary},
     };
     std::optional<ddm::SequenceLayout> mode;
     for (const auto& [name, value] : layouts) {

@@ -192,6 +192,11 @@ def main():
         assert run("validate", path).returncode == 0
         assert run("element", path, 2).stdout == "UINT 1 bytes 07\n"
         assert run("element", path, 3).stdout == "UINT 1 bytes 04\n"
+        plain = path.with_name("uint-variable.ddm")
+        packed = path.with_name("uint-bits.ddm")
+        assert run("repack", path, plain, "standard", "variable").returncode == 0
+        assert run("repack", plain, packed, "packed", "bit-packed").returncode == 0
+        assert packed.read_bytes() == bits
         bits[-1] |= 0x80
         path.write_bytes(bits)
         assert "invalid_structure" in run("validate", path).stderr
