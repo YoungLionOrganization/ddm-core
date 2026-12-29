@@ -486,6 +486,17 @@ enum class SequenceLayout {
     std::size_t max_output_bytes = 64 * 1024 * 1024,
     std::shared_ptr<OperationContext> context = {});
 
+// Separate decoded FieldValue storage from the final wire size. The
+// single-cap entry points continue to use the same limit for both.
+struct SequenceBudgets {
+    std::size_t max_materialized_bytes = 64 * 1024 * 1024;
+    std::size_t max_output_bytes = 64 * 1024 * 1024;
+};
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> repack_sequence_bounded(
+    const DocumentReader& source, Profile target, SequenceLayout layout,
+    SequenceBudgets budgets, std::shared_ptr<OperationContext> context = {});
+
 enum class ListMutationKind {
     append,
     insert,
@@ -509,6 +520,11 @@ struct ListMutation {
     std::span<const ListMutation> mutations,
     WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
     std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
+    std::span<const std::byte> source, std::span<const ListMutation> mutations,
+    SequenceBudgets budgets, WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
     ReadLimits limits = {});
 
 }  // namespace ddm

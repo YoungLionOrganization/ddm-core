@@ -3512,6 +3512,11 @@ void test_ordered_list_edits() {
     ordered[14]=B{50};
     check(std::get<Bytes>(ddm::mutate_standard_list(ordered,{}))==ordered,"ordered list no-op");
     const auto source=std::get<DocumentReader>(DocumentReader::open_memory(ordered));
+    const ddm::SequenceBudgets precise{sizeof(ddm::FieldValue)+8,ordered.size()};
+    check(std::get<Bytes>(ddm::repack_sequence_bounded(source,ddm::Profile::standard,
+          Layout::heterogeneous,precise))==ordered &&
+          std::get<Bytes>(ddm::mutate_standard_list_bounded(ordered,{},precise))==ordered,
+          "bounded registry metadata");
     Bytes first(original.end()-8,original.end()), second=first;
     second.back()=B{66};
     const std::array append{ddm::ListMutation{Kind::append,0,0,{Type::record,second}}};
@@ -3620,6 +3625,98 @@ void test_list_edit_budgets() {
     auto reader=std::get<DocumentReader>(DocumentReader::open_memory(edited));
     auto values=std::get<std::vector<ddm::FieldValue>>(reader.list_values());
     check(values.size()==128 && values[2].bytes==other && values[3].bytes==text,"list move order");
+}
+
+// 6.2.7.3. Independent packed-dictionary.md and packed-rle.md vectors.
+void test_sequence_budgets() {
+    using Bytes = std::vector<B>;
+    using Layout = ddm::SequenceLayout;
+    using Profile = ddm::Profile;
+    using Code = DocumentErrorCode;
+    auto wire=[](unsigned profile,std::initializer_list<unsigned> body) {
+        Bytes result{B{68},B{68},B{77},B{0},B{1},B{1},static_cast<B>(profile),B{0},
+                     B{1},B{1},B{2},B{1},B{2},B{1},B{18},B{0},B{0},B{0}};
+        for (auto n : body) result.push_back(static_cast<B>(n));
+        return result;
+    };
+    const auto dict=wire(3,{9,3,0,5,2,0,1,0,65,2,0,66,67,1,0,1});
+    const auto offsets=wire(1,{4,3,0,5,0,0,0,2,0,3,0,5,0,66,67,65,66,67});
+    const auto runs=wire(3,{7,5,0,3,2,0,3,0,1,0,42,2,0,2,0,0,1});
+    auto source=std::get<DocumentReader>(DocumentReader::open_memory(dict));
+    const auto clear=std::array{ddm::ListMutation{ddm::ListMutationKind::clear}};
+    const auto empty=wire(1,{4,0,0,5,0,0,0});
+    check(std::get<Bytes>(ddm::repack_sequence(source,Profile::standard,Layout::offsets))==offsets,
+          "independent offset result");
+    check(std::get<DocumentError>(ddm::repack_sequence(source,Profile::standard,Layout::offsets,
+          offsets.size())).code==Code::resource_limit,"single cap repack");
+    check(std::get<DocumentError>(ddm::mutate_standard_list(offsets,clear,ddm::WidthGrowthPolicy::reencode,
+          empty.size())).code==Code::resource_limit,"single cap clear");
+    using Limits = ddm::SequenceBudgets;
+    const auto expanded=3*sizeof(ddm::FieldValue)+5;
+    const Limits exact{expanded,offsets.size()};
+    auto convert=[&](Limits caps,std::shared_ptr<ddm::OperationContext> ctx={}) {
+        return ddm::repack_sequence_bounded(source,Profile::standard,Layout::offsets,caps,ctx);
+    };
+    auto ctx=ddm::OperationContext::create();
+    check(std::get<Bytes>(convert(exact,ctx))==offsets && !ctx->usage().live_allocated_bytes &&
+          ctx->usage().peak_allocated_bytes>=expanded+3*sizeof(ddm::RecordValueInput)+offsets.size(),
+          "independent exact conversion");
+    for (auto caps : {Limits{0,36},Limits{expanded-1,36},Limits{expanded,35},Limits{expanded,0}})
+        check(std::get<DocumentError>(convert(caps)).code==Code::resource_limit,"independent limits");
+    auto tight=ddm::OperationContext::create({.max_live_allocated_bytes=expanded});
+    check(std::get<DocumentError>(convert(exact,tight)).code==Code::resource_limit &&
+          !tight->usage().live_allocated_bytes,"decoded storage overlaps planning");
+    ctx->cancel();
+    check(std::get<DocumentError>(convert(exact,ctx)).code==Code::cancelled,"cancelled repack");
+    auto rle=std::get<DocumentReader>(DocumentReader::open_memory(runs));
+    check(std::get<Bytes>(ddm::repack_sequence_bounded(rle,Profile::packed,Layout::run_length,
+          {5*sizeof(ddm::FieldValue)+7,runs.size()}))==runs,"independent run bytes");
+    auto repeated=wire(3,{7,0,16,3,1,0,0,16,1,0,42});
+    auto many=std::get<DocumentReader>(DocumentReader::open_memory(repeated));
+    const auto need=4096*(sizeof(ddm::FieldValue)+1);
+    check(std::get<DocumentError>(ddm::repack_sequence_bounded(many,Profile::packed,Layout::run_length,
+          {need-1,repeated.size()})).code==Code::resource_limit &&
+          std::get<Bytes>(ddm::repack_sequence_bounded(many,Profile::packed,Layout::run_length,
+          {need,repeated.size()}))==repeated,"bounded repeated expansion");
+    auto bad=dict;
+    bad.back()=B{2};
+    auto invalid=std::get<DocumentReader>(DocumentReader::open_memory(bad));
+    check(std::holds_alternative<DocumentError>(ddm::repack_sequence_bounded(
+          invalid,Profile::standard,Layout::offsets,exact)),"invalid dictionary reference");
+    bad=runs;
+    bad[24]=B{0};
+    check(std::holds_alternative<DocumentError>(DocumentReader::open_memory(bad)),"zero run");
+    check(std::get<Bytes>(ddm::mutate_standard_list_bounded(offsets,clear,{expanded,25}))==empty &&
+          std::get<Bytes>(ddm::mutate_standard_list_bounded(empty,{},{0,25}))==empty,"empty list caps");
+    const auto input=wire(1,{1,2,0,5,1,0,65,1,0,66});
+    auto reader=std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto cost=2*(sizeof(ddm::FieldValue)+1);
+    for (auto mode : {Layout::heterogeneous,Layout::variable,Layout::fixed,Layout::adaptive,Layout::offsets}) {
+        auto bytes=std::get<Bytes>(ddm::repack_sequence(reader,Profile::standard,mode));
+        const auto saved=bytes;
+        const auto target=std::get<Bytes>(ddm::mutate_standard_list(bytes,clear));
+        auto edit=[&](Limits caps, bool cancel=false) {
+            ddm::ReadLimits limits;
+            limits.context=ddm::OperationContext::create();
+            if (cancel) limits.context->cancel();
+            auto result=ddm::mutate_standard_list_bounded(bytes,clear,caps,ddm::WidthGrowthPolicy::reencode,limits);
+            check(!limits.context->usage().live_allocated_bytes && bytes==saved,"edit release");
+            return result;
+        };
+        check(std::get<DocumentError>(edit({cost-1,target.size()})).code==Code::resource_limit &&
+              std::get<DocumentError>(edit({cost,target.size()-1})).code==Code::resource_limit &&
+              std::get<DocumentError>(edit({cost,target.size()},true)).code==Code::cancelled &&
+              std::get<Bytes>(edit({cost,target.size()}))==target,"bounded clear retry");
+    }
+    const Bytes wrong{B{67}};
+    const std::array stale{ddm::ListMutation{ddm::ListMutationKind::erase,0,0,{},
+        ddm::RecordValueInput{ddm::ValueType::string,wrong}}};
+    check(std::get<DocumentError>(ddm::mutate_standard_list_bounded(input,stale,{cost,64})).code==
+          Code::conflict,"bounded stale guard");
+    auto nullable=wire(1,{4,2,0,5,1,2,0,0,0,0,0,0});
+    auto mixed=std::get<DocumentReader>(DocumentReader::open_memory(nullable));
+    check(std::get<Bytes>(ddm::repack_sequence_bounded(mixed,Profile::standard,Layout::offsets,
+          {2*sizeof(ddm::FieldValue),nullable.size()}))==nullable,"NULL and empty remain distinct");
 }
 
 void test_registered_sequence() {
@@ -4247,6 +4344,7 @@ int main(int argc, char** argv) {
     test_registry_only_definitions();
     test_ordered_list_edits();
     test_list_edit_budgets();
+    test_sequence_budgets();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();

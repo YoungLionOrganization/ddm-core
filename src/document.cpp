@@ -7,6 +7,7 @@
 #include "ddm/writer.hpp"
 #include "section_transform.hpp"
 #include "list_registry.hpp"
+#include "list_scratch.hpp"
 #include "blob_codec.hpp"
 #include "stream_io.hpp"
 #include "scalar_stream.hpp"
@@ -3789,19 +3790,21 @@ struct DocumentReader::State {
         });
     }
 
-    std::vector<FieldValue> collect_list(std::size_t budget) const {
+    std::vector<FieldValue> collect_list(std::size_t budget, detail::ListScratch& scratch,
+                                         const std::shared_ptr<OperationContext>& writer) const {
         checkpoint(body);
         std::vector<FieldValue> output;
         if (field_count > budget / sizeof(FieldValue) || field_count > output.max_size()) {
             fail(Code::resource_limit, body);
         }
-        OperationContext::AllocationLease list_lease;
-        if (limits.context) {
-            auto [status, acquired] = OperationContext::AllocationLease::acquire(
-                limits.context, field_count * sizeof(FieldValue));
+        const auto acquire = [&](const auto& context) {
+            auto [status, lease] = OperationContext::AllocationLease::acquire(
+                context, field_count * sizeof(FieldValue));
             detail::require_status(status, body);
-            list_lease = std::move(acquired);
-        }
+            return std::move(lease);
+        };
+        scratch.source_lease = acquire(limits.context);
+        if (writer && writer != limits.context) scratch.writer_lease = acquire(writer);
         output.reserve(static_cast<std::size_t>(field_count));
         budget -= static_cast<std::size_t>(field_count) * sizeof(FieldValue);
         const auto append = [&](FieldValue value) {
@@ -3809,7 +3812,10 @@ struct DocumentReader::State {
                 fail(Code::resource_limit, body);
             }
             if (limits.context) {
-                detail::require_status(list_lease.add(value.bytes.capacity()), body);
+                detail::require_status(scratch.source_lease.add(value.bytes.capacity()), body);
+            }
+            if (writer && writer != limits.context) {
+                detail::require_status(scratch.writer_lease.add(value.bytes.capacity()), body);
             }
             budget -= value.bytes.capacity();
             output.push_back(std::move(value));
@@ -5340,6 +5346,13 @@ std::optional<ValueType> DocumentReader::list_element_type() const noexcept {
 }
 
 DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t max_materialized_bytes) const {
+    return detail::ListScratch{}.load(*this, max_materialized_bytes);
+}
+
+DocumentResult<std::vector<FieldValue>> detail::ListScratch::load(
+    const DocumentReader& reader, std::size_t budget,
+    const std::shared_ptr<OperationContext>& writer) {
+    const auto& state_ = reader.state_;
     auto result = detail::translate_document_result([&]() -> DocumentResult<std::vector<FieldValue>> {
         state_->checkpoint(0);
         if (state_->root != RootKind::list ||
@@ -5350,7 +5363,7 @@ DocumentResult<std::vector<FieldValue>> DocumentReader::list_values(std::size_t 
         if (state_->descriptor_error) {
             return *state_->descriptor_error;
         }
-        return state_->collect_list(max_materialized_bytes);
+        return state_->collect_list(budget, *this, writer);
     });
     if (auto* error = std::get_if<DocumentError>(&result)) {
         state_->annotate_error(*error);

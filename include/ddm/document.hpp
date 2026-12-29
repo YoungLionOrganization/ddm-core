@@ -265,6 +265,8 @@ struct DecimalParts {
     std::span<const std::byte> exponent;
 };
 
+namespace detail { struct ListScratch; }
+
 class DocumentReader {
 public:
     // Memory input must remain alive and unchanged for every copy of the reader.
@@ -490,6 +492,7 @@ private:
     struct ValidationBudget;
     struct ReferenceCollector;
     friend class LazyReader;
+    friend struct detail::ListScratch;
     std::optional<DocumentError> validate_fields_impl(bool nested) const;
     DocumentResult<std::optional<ScalarFieldInfo>> stream_field_impl(
         std::uint64_t id, std::ostream& output, bool bytes_only) const;

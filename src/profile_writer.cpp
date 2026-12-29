@@ -8,6 +8,7 @@
 #include "error_boundary.hpp"
 #include "section_transform.hpp"
 #include "list_registry.hpp"
+#include "list_scratch.hpp"
 #include "blob_codec.hpp"
 #include "header.hpp"
 #include "reencode.hpp"
@@ -1158,6 +1159,14 @@ DocumentResult<std::vector<std::byte>> encode_delta_document(
 DocumentResult<std::vector<std::byte>> repack_sequence(
     const DocumentReader& source, Profile target, SequenceLayout layout, std::size_t max_output_bytes,
     std::shared_ptr<OperationContext> context) {
+    return repack_sequence_bounded(source, target, layout,
+                                   {max_output_bytes, max_output_bytes}, std::move(context));
+}
+
+DocumentResult<std::vector<std::byte>> repack_sequence_bounded(
+    const DocumentReader& source, Profile target, SequenceLayout layout, SequenceBudgets budgets,
+    std::shared_ptr<OperationContext> context) {
+    const auto max_output_bytes = budgets.max_output_bytes;
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         if (!context) {
             context = source.operation_context();
@@ -1178,7 +1187,8 @@ DocumentResult<std::vector<std::byte>> repack_sequence(
             }
             return DocumentError{DocumentErrorCode::unsupported_feature, info.header_bytes, std::nullopt};
         }
-        const auto decoded = source.list_values(max_output_bytes);
+        detail::ListScratch scratch;
+        const auto decoded = scratch.load(source, budgets.max_materialized_bytes, context);
         if (const auto* error = std::get_if<DocumentError>(&decoded)) {
             return *error;
         }
@@ -1223,6 +1233,14 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
     WidthGrowthPolicy policy,
     std::size_t max_output_bytes,
     ReadLimits limits) {
+    return mutate_standard_list_bounded(source, mutations, {max_output_bytes, max_output_bytes},
+                                        policy, std::move(limits));
+}
+
+DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
+    std::span<const std::byte> source, std::span<const ListMutation> mutations,
+    SequenceBudgets budgets, WidthGrowthPolicy policy, ReadLimits limits) {
+    const auto max_output_bytes = budgets.max_output_bytes;
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         using Code = DocumentErrorCode;
         detail::context_checkpoint(limits.context);
@@ -1256,7 +1274,8 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
         }
 
         const auto declared_type = reader.list_element_type().value_or(ValueType::null);
-        const auto loaded = reader.list_values(max_output_bytes);
+        detail::ListScratch scratch;
+        const auto loaded = scratch.load(reader, budgets.max_materialized_bytes);
         if (const auto* err = std::get_if<DocumentError>(&loaded)) {
             return *err;
         }
