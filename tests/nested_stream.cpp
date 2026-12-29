@@ -1102,6 +1102,73 @@ void publish_collections(const fs::path& dir) {
           fs::remove(dir),"EOF temporal SET");
 }
 
+struct DecimalSink final : std::streambuf {
+    std::ifstream expected;
+    std::uint64_t count{};
+    std::streamsize largest{};
+    explicit DecimalSink(const fs::path& path) : expected(path,std::ios::binary) {}
+    std::streamsize xsputn(const char* data,std::streamsize n) override {
+        std::array<char,4096> bytes;
+        if (n<0 || n>4096 || !expected.read(bytes.data(),n) ||
+            !std::equal(bytes.begin(),bytes.begin()+n,data)) return 0;
+        count += static_cast<std::uint64_t>(n);
+        largest = std::max(largest,n);
+        return n;
+    }
+};
+
+void large_decimal(const fs::path& dir,std::uint64_t size) {
+    check(size>4096 && size<=UINT32_MAX-9 && fs::create_directory(dir),"decimal directory");
+    const auto payload = dir/"decimal.raw", dst = dir/"decimal.ddm";
+    const auto length = size+9, encoded = length+36;
+    {
+        std::ofstream out(payload,std::ios::binary);
+        for (unsigned i=0;i<4;++i) out.put(static_cast<char>((size>>(8*i))&255));
+        const std::string block(4096,'x');
+        for (std::uint64_t i=0;i<size;i+=4096)
+            out.write(block.data(),static_cast<std::streamsize>(std::min<std::uint64_t>(size-i,4096)));
+        out.write("\1\0\0\0\xfd",5);
+        out.close();
+        check(out.good() && fs::file_size(payload)==length,"generated decimal");
+    }
+    const std::array registry{FieldDefinition{1,"d",Type::decimal}};
+    for (bool eof : {false,true}) {
+        MeteredFile source;
+        check(source.open(payload,std::ios::in|std::ios::binary)!=nullptr,"decimal source");
+        std::istream input(&source);
+        const std::array nodes{StreamedNode{1,Type::decimal,0,&input,eof ? 0 : length}};
+        const StreamedTree tree{registry,nodes,{1,1,4,1,4}};
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+        auto error = eof ? publish_standard_eof_tree(dst,tree,encoded,limits)
+                         : publish_standard_tree(dst,tree,encoded,limits);
+        check(!error && fs::file_size(dst)==encoded && source.largest==4096,"decimal publication");
+        DecimalSink sink(payload);
+        std::ostream output(&sink);
+        {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_file(dst,limits));
+            check(!reader.validate_scalar_fields(),"large decimal validation");
+            const auto info = std::get<Info>(reader.stream_scalar_field(1,output));
+            check(info && info->type==Type::decimal && info->length==length && sink.count==length &&
+                  sink.largest==4096 && sink.expected.peek()==std::istream::traits_type::eof(),"decimal bytes");
+        }
+        const auto usage = limits.context->usage();
+        check(!usage.live_allocated_bytes && !usage.temp_storage_bytes &&
+              usage.peak_temp_storage_bytes==encoded+(eof ? length : 0),"decimal release");
+        std::cout << "decimal=" << size << " eof=" << eof << " encoded=" << encoded
+                  << " peak=" << usage.peak_allocated_bytes << " temp=" << usage.peak_temp_storage_bytes << '\n';
+        check(fs::remove(dst),"decimal file cleanup");
+    }
+    ReadLimits limits;
+    limits.context = OperationContext::create({.max_output_bytes=4});
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(numbers,limits));
+    std::ostringstream out;
+    check(std::get<DocumentError>(reader.stream_scalar_field(2,out)).code==Code::resource_limit &&
+          out.str().empty(),"decimal output limit");
+    check(fs::remove(payload) && fs::remove(dir),"decimal scratch cleanup");
+}
+
 void large_tree(const fs::path& dir, std::uint64_t size, bool eof, bool map = false) {
     check(fs::create_directory(dir),"large tree scratch");
     const auto dst = dir/"large.ddm";
@@ -1337,6 +1404,7 @@ int main(int argc, char** argv) {
     collection_limits();
     check(argc>=2,"collection scratch");
     write_numbers(argv[1]);
+    large_decimal(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     collection_import(argv[1]);
     publish_collections(argv[1]);
     map_scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
