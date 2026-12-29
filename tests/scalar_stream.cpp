@@ -233,10 +233,12 @@ void publication(const fs::path& dir) {
     check(bytes.str()==raw(mixed) && fs::remove(dst) && fs::remove(dir), "exact published file and cleanup");
 }
 struct Generated final : std::streambuf {
+    std::uint64_t limit = UINT64_MAX;
     std::streamsize largest{};
     std::uint64_t count{};
     std::streamsize xsgetn(char* data, std::streamsize n) override {
         largest = std::max(largest,n);
+        n = static_cast<std::streamsize>(std::min(limit-count,static_cast<std::uint64_t>(n)));
         count += static_cast<std::uint64_t>(n);
         std::fill_n(data,n,'x');
         return n;
@@ -253,10 +255,11 @@ struct CountingSink final : std::streambuf {
     }
 };
 
-void scale(const fs::path& dir, std::uint64_t size) {
+void scale(const fs::path& dir, std::uint64_t size, bool eof) {
     check(fs::create_directory(dir), "scale directory");
     const auto file = dir / "generated.ddm";
     Generated source;
+    if (eof) source.limit = size;
     CountingSink sink;
     std::istream input(&source);
     std::ostream output(&sink);
@@ -264,7 +267,12 @@ void scale(const fs::path& dir, std::uint64_t size) {
     ReadLimits limits;
     limits.max_value_bytes = 4096;
     limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
-    check(!publish_standard_scalar_fields(file,items,64*1024*1024,limits), "bounded publication");
+    if (eof) {
+        const std::array unknown{EofScalarField{1,"large",Type::string,input}};
+        check(!publish_standard_eof_fields(file,unknown,64*1024*1024,limits), "bounded EOF publication");
+    } else {
+        check(!publish_standard_scalar_fields(file,items,64*1024*1024,limits), "bounded publication");
+    }
     {
         auto reader = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
         auto info = std::get<std::optional<ScalarFieldInfo>>(reader.stream_scalar_field(1,output));
@@ -274,8 +282,8 @@ void scale(const fs::path& dir, std::uint64_t size) {
     check(source.count==size && source.largest<=65536 && sink.count==size && sink.largest<=4096,
           "bounded transfers");
     check(!usage.live_allocated_bytes && !usage.temp_storage_bytes &&
-          usage.peak_temp_storage_bytes==fs::file_size(file), "bounded accounting");
-    std::cout << "payload=" << size << " encoded=" << fs::file_size(file)
+          usage.peak_temp_storage_bytes==fs::file_size(file)+(eof ? size : 0), "bounded accounting");
+    std::cout << "EOF=" << eof << " scratch=" << usage.peak_temp_storage_bytes << " payload=" << size << " encoded=" << fs::file_size(file)
               << " inputChunk=" << source.largest << " outputChunk=" << sink.largest
               << " materialized=" << usage.materialized_bytes << " peak=" << usage.peak_allocated_bytes << " work=" << usage.work << '\n';
     check(fs::remove(file) && fs::remove(dir), "scale cleanup");
@@ -329,6 +337,29 @@ void eof_sources(const fs::path& dir) {
     std::ostringstream broken;
     broken.setstate(std::ios::badbit);
     check(write_standard_eof_fields(dir,invalid,broken)->code==Code::io_error, "EOF output failure");
+    for (int cap = 0; cap < 3; ++cap) {
+        OperationLimits budget;
+        if (cap==0) budget.max_input_bytes = 3;
+        if (cap==1) budget.max_work = 4; // One declaration plus three input bytes.
+        if (cap==2) budget.max_live_allocated_bytes = 1;
+        limits.context = OperationContext::create(budget);
+        std::istringstream input("abcde");
+        const std::array data{EofScalarField{1,"x",Type::bytes,input}};
+        std::ostringstream sink;
+        auto error = write_standard_eof_fields(dir,data,sink,100,limits);
+        const auto usage = limits.context->usage();
+        check(error && error->code==Code::resource_limit && input.get()==(cap==2 ? 'a' : 'd') &&
+              !usage.live_allocated_bytes && !usage.temp_storage_bytes && sink.str().empty() &&
+              fs::is_empty(dir), "EOF operation limits");
+    }
+    for (auto type : {Type::boolean,Type::integer,Type::unsigned_integer}) {
+        std::istringstream input(type==Type::boolean ? "x" : "");
+        const std::array data{EofScalarField{2,"bad",type,input}};
+        std::ostringstream sink;
+        auto error = write_standard_eof_fields(dir,data,sink,100);
+        check(error && error->code==Code::invalid_structure && error->field_id==2 &&
+              fs::is_empty(dir), "EOF scalar rejection");
+    }
     check(fs::remove(dir), "EOF spool removed");
 }
 
@@ -412,10 +443,10 @@ int main(int argc, char** argv) {
     baseline();
     reading();
     malformed();
-    writing();
     check(argc >= 2, "scratch directory");
     eof_sources(argv[1]);
+    writing();
     eof_publication(argv[1]);
     publication(argv[1]);
-    scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
+    for (bool eof : {false,true}) scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,eof);
 }
