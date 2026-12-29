@@ -2764,90 +2764,125 @@ DocumentResult<std::vector<std::byte>> mutate_standard_nested(
     });
 }
 
+namespace {
+
+template<class Visitor>
+void visit_uint_runs(std::span<const std::uint64_t> values,
+                     const std::shared_ptr<OperationContext>& context, Visitor visit) {
+    for (std::size_t first = 0; first < values.size();) {
+        detail::context_checkpoint(context);
+        auto end = first + 1;
+        while (end < values.size() && values[end] == values[first]) {
+            detail::context_checkpoint(context);
+            ++end;
+        }
+        visit(end - first, values[first]);
+        first = end;
+    }
+}
+
+struct PackedUIntMeasurement {
+    PackedUIntPlan plan;
+    std::uint16_t header;
+    std::size_t count_width;
+    std::size_t byte_width;
+    std::size_t bits;
+    std::size_t runs;
+};
+
+DocumentResult<PackedUIntMeasurement> measure_packed_uint(
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features, const std::shared_ptr<OperationContext>& context,
+    std::optional<PackedUIntLayout> requested) {
+    detail::context_checkpoint(context);
+    if (requested && *requested != PackedUIntLayout::variable && *requested != PackedUIntLayout::fixed &&
+        *requested != PackedUIntLayout::run_length && *requested != PackedUIntLayout::bit_packed) {
+        return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+    }
+    if (context) {
+        detail::require_status(context->charge_work(values.size()));
+    }
+    constexpr auto overflow = std::numeric_limits<std::size_t>::max();
+    const auto sum = [](std::size_t left, std::size_t right) {
+        std::size_t result = overflow;
+        return checked_add(left, right, result) == BinaryError::none ? result : overflow;
+    };
+    const auto product = [](std::size_t left, std::size_t right) {
+        std::size_t result = overflow;
+        return checked_mul(left, right, result) == BinaryError::none ? result : overflow;
+    };
+    const auto count_width = min_uint_width(values.size());
+    const auto measured_header =
+        detail::measure_feature_envelopes(features, detail::bootstrap_size + count_width);
+    if (const auto* err = std::get_if<DocumentError>(&measured_header)) {
+        return *err;
+    }
+    const auto header = std::get<std::uint16_t>(measured_header);
+    const auto descriptor = static_cast<std::size_t>(header) + 2 + count_width;
+    std::uint64_t largest = 0;
+    auto rle_bytes = descriptor + count_width;
+    std::size_t runs = 0;
+    auto variable_bytes = descriptor;
+    visit_uint_runs(values, context, [&](std::size_t count, std::uint64_t value) {
+        largest = std::max(largest, value);
+        variable_bytes = sum(variable_bytes, product(count, count_width + min_uint_width(value)));
+        ++runs;
+        rle_bytes = sum(rle_bytes, 2 * count_width + min_uint_width(value));
+    });
+
+    const auto byte_width = min_uint_width(largest);
+    const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
+    const auto fixed_bytes = sum(descriptor + count_width, product(values.size(), byte_width));
+    const auto packed_prefix = descriptor + 1;
+    const auto bit_count = product(values.size(), bits);
+    std::size_t packed_payload = overflow;
+    if (bit_count != overflow) {
+        static_cast<void>(checked_ceil_div<std::size_t>(bit_count, 8, packed_payload));
+    }
+    const auto packed_bytes = packed_payload == overflow ? overflow : sum(packed_prefix, packed_payload);
+    PackedUIntPlan plan{PackedUIntLayout::fixed, fixed_bytes, rle_bytes, packed_bytes, variable_bytes};
+    const auto consider = [&](PackedUIntLayout layout, std::size_t size) {
+        if (requested ? *requested == layout : size < plan.selected_bytes()) {
+            plan.layout = layout;
+        }
+    };
+    consider(PackedUIntLayout::bit_packed, packed_bytes);
+    consider(PackedUIntLayout::run_length, rle_bytes);
+    // Preserve fixed storage for the empty input in automatic mode.
+    if (requested || !values.empty()) {
+        consider(PackedUIntLayout::variable, variable_bytes);
+    }
+    const auto length = plan.selected_bytes();
+    if (length == overflow || length > max_output_bytes || length > std::vector<std::byte>{}.max_size()) {
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    }
+    detail::context_checkpoint(context);
+    return PackedUIntMeasurement{plan, header, count_width, byte_width, bits, runs};
+}
+
+}  // namespace
+
+DocumentResult<PackedUIntPlan> plan_packed_uint(
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features, std::shared_ptr<OperationContext> context,
+    std::optional<PackedUIntLayout> requested) {
+    return detail::translate_document_result([&]() -> DocumentResult<PackedUIntPlan> {
+        const auto result = measure_packed_uint(values, max_output_bytes, features, context, requested);
+        if (const auto* error = std::get_if<DocumentError>(&result)) return *error;
+        return std::get<PackedUIntMeasurement>(result).plan;
+    });
+}
+
 DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes,
     std::span<const FeatureEnvelope> features, std::shared_ptr<OperationContext> context,
     std::optional<PackedUIntLayout> requested) {
     return detail::translate_document_result([&]() -> DocumentResult<EncodedPackedUInt> {
-        detail::context_checkpoint(context);
-        if (requested && *requested != PackedUIntLayout::variable && *requested != PackedUIntLayout::fixed &&
-            *requested != PackedUIntLayout::run_length && *requested != PackedUIntLayout::bit_packed) {
-            return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
-        }
-        if (context) {
-            detail::require_status(context->charge_work(values.size()));
-        }
-        constexpr auto overflow = std::numeric_limits<std::size_t>::max();
-        const auto sum = [](std::size_t left, std::size_t right) {
-            std::size_t result = overflow;
-            return checked_add(left, right, result) == BinaryError::none ? result : overflow;
-        };
-        const auto product = [](std::size_t left, std::size_t right) {
-            std::size_t result = overflow;
-            return checked_mul(left, right, result) == BinaryError::none ? result : overflow;
-        };
-        const auto count_width = min_uint_width(values.size());
-        std::uint64_t largest = 0;
-        for (const auto value : values) {
-            detail::context_checkpoint(context);
-            largest = std::max(largest, value);
-        }
-        const auto byte_width = min_uint_width(largest);
-        const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
-        const auto measured_header =
-            detail::measure_feature_envelopes(features, detail::bootstrap_size + count_width);
-        if (const auto* err = std::get_if<DocumentError>(&measured_header)) {
-            return *err;
-        }
-        const auto header = std::get<std::uint16_t>(measured_header);
-        const auto descriptor = static_cast<std::size_t>(header) + 2 + count_width;
-        const auto fixed_bytes = sum(descriptor + count_width, product(values.size(), byte_width));
-        const auto packed_prefix = descriptor + 1;
-        const auto bit_count = product(values.size(), bits);
-        std::size_t packed_payload = overflow;
-        if (bit_count != overflow) {
-            static_cast<void>(checked_ceil_div<std::size_t>(bit_count, 8, packed_payload));
-        }
-        const auto packed_bytes = packed_payload == overflow ? overflow : sum(packed_prefix, packed_payload);
-        auto rle_bytes = descriptor + count_width;
-        std::size_t runs = 0;
-        const auto each_run = [&](auto visit) {
-            for (std::size_t first = 0; first < values.size();) {
-                detail::context_checkpoint(context);
-                auto end = first + 1;
-                while (end < values.size() && values[end] == values[first]) {
-                    detail::context_checkpoint(context);
-                    ++end;
-                }
-                visit(end - first, values[first]);
-                first = end;
-            }
-        };
-        auto variable_bytes = descriptor;
-        each_run([&](std::size_t count, std::uint64_t value) {
-            variable_bytes = sum(variable_bytes, product(count, count_width + min_uint_width(value)));
-            ++runs;
-            rle_bytes = sum(rle_bytes, 2 * count_width + min_uint_width(value));
-        });
-
-        PackedUIntPlan plan{PackedUIntLayout::fixed, fixed_bytes, rle_bytes, packed_bytes, variable_bytes};
-        auto length = fixed_bytes;
-        const auto consider = [&](PackedUIntLayout layout, std::size_t size) {
-            if (requested ? *requested == layout : size < length) {
-                plan.layout = layout;
-                length = size;
-            }
-        };
-        consider(PackedUIntLayout::bit_packed, packed_bytes);
-        consider(PackedUIntLayout::run_length, rle_bytes);
-        // Preserve fixed storage for the empty input in automatic mode.
-        if (requested || !values.empty()) {
-            consider(PackedUIntLayout::variable, variable_bytes);
-        }
+        const auto result = measure_packed_uint(values, max_output_bytes, features, context, requested);
+        if (const auto* error = std::get_if<DocumentError>(&result)) return *error;
+        const auto& [plan, header, count_width, byte_width, bits, runs] = std::get<PackedUIntMeasurement>(result);
+        const auto length = plan.selected_bytes();
         std::vector<std::byte> output;
-        if (length == overflow || length > max_output_bytes || length > output.max_size()) {
-            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
-        }
         OperationContext::AllocationLease alloc_lease;
         if (context) {
             auto [status, acquired] = OperationContext::AllocationLease::acquire(context, length);
@@ -2900,7 +2935,7 @@ DocumentResult<EncodedPackedUInt> encode_packed_uint(
                 break;
             case PackedUIntLayout::run_length: {
                 auto ok = put(count_width, runs);
-                each_run([&](std::size_t count, std::uint64_t value) {
+                visit_uint_runs(values, context, [&](std::size_t count, std::uint64_t value) {
                     const auto width = min_uint_width(value);
                     ok = ok && put(count_width, count) && put(count_width, width) && put(width, value);
                 });

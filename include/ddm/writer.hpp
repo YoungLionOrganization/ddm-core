@@ -293,6 +293,16 @@ struct PackedUIntPlan {
     std::size_t run_length_bytes;
     std::size_t bit_packed_bytes;
     std::size_t variable_bytes;
+
+    [[nodiscard]] constexpr std::size_t selected_bytes() const noexcept {
+        switch (layout) {
+            case PackedUIntLayout::variable: return variable_bytes;
+            case PackedUIntLayout::fixed: return fixed_bytes;
+            case PackedUIntLayout::run_length: return run_length_bytes;
+            case PackedUIntLayout::bit_packed: return bit_packed_bytes;
+        }
+        return 0;
+    }
 };
 
 struct EncodedPackedUInt {
@@ -303,6 +313,14 @@ struct EncodedPackedUInt {
 // Choose the smallest complete encoding for machine-width UINT values.
 // Ties prefer fixed, then bit-packed, run-length and variable storage.
 // An explicit layout is mandatory when supplied, even if another is smaller.
+// Empty input defaults to fixed. Planning checks the selected byte cap
+// and charges work without reserving or charging the encoded output.
+[[nodiscard]] DocumentResult<PackedUIntPlan> plan_packed_uint(
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::span<const FeatureEnvelope> features = {},
+    std::shared_ptr<OperationContext> context = {},
+    std::optional<PackedUIntLayout> requested = std::nullopt);
+
 [[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024,
     std::span<const FeatureEnvelope> features = {},

@@ -4028,6 +4028,65 @@ void test_packed_visits(std::filesystem::path file) {
           limits.context->usage().live_allocated_bytes==baseline,"single run payload read");
 }
 
+void test_plan_uint() {
+    using Layout = ddm::PackedUIntLayout;
+    using Plan = ddm::PackedUIntPlan;
+    using Code = DocumentErrorCode;
+    using Context = ddm::OperationContext;
+    const std::array<std::uint64_t, 4> values{1, 1, 256, 7};
+    const auto plan = std::get<Plan>(ddm::plan_packed_uint(values));
+    check(plan.fixed_bytes == 29 && plan.variable_bytes == 29 && plan.run_length_bytes == 31 &&
+          plan.bit_packed_bytes == 26 && plan.layout == Layout::bit_packed,
+          "independent packed-choice costs");
+    const std::array feature{ddm::FeatureEnvelope{513, false, {B{1}, B{2}}}};
+    check(std::get<Plan>(ddm::plan_packed_uint(values, 35, feature)).selected_bytes() == 35,
+          "feature header and payload");
+    const auto compare = [](std::span<const std::uint64_t> input,
+                            std::span<const ddm::FeatureEnvelope> features = {}) {
+        const auto automatic = std::get<Plan>(ddm::plan_packed_uint(input, 4096, features));
+        for (auto mode : {Layout::fixed, Layout::variable, Layout::run_length, Layout::bit_packed}) {
+            const auto cost = std::get<Plan>(ddm::plan_packed_uint(input, 4096, features, {}, mode));
+            const auto length = cost.selected_bytes();
+            const auto encoded = std::get<ddm::EncodedPackedUInt>(
+                ddm::encode_packed_uint(input, length, features, {}, mode));
+            check(cost.layout == mode && encoded.plan.layout == mode && encoded.bytes.size() == length &&
+                  cost.fixed_bytes == automatic.fixed_bytes && cost.variable_bytes == automatic.variable_bytes &&
+                  cost.bit_packed_bytes == automatic.bit_packed_bytes &&
+                  cost.run_length_bytes == automatic.run_length_bytes, "forced cost and emission");
+            check(std::holds_alternative<Plan>(ddm::plan_packed_uint(input, length, features, {}, mode)) &&
+                  std::get<DocumentError>(ddm::plan_packed_uint(input, length - 1, features, {}, mode)).code ==
+                      Code::resource_limit, "selected cap");
+        }
+        return automatic.layout;
+    };
+    check(compare({}) == Layout::fixed && compare(std::array<std::uint64_t, 1>{255}) == Layout::fixed,
+          "empty and tied fixed");
+    compare(values, feature);
+    check(compare(std::array<std::uint64_t, 5>{1, 2, 3, 4, UINT64_MAX}) == Layout::variable,
+          "variable outlier");
+    for (auto count : {255u, 256u}) {
+        check(compare(std::vector<std::uint64_t>(count, 256)) == Layout::run_length, "run count width");
+    }
+    const std::array invalid{ddm::FeatureEnvelope{0, false, {}}};
+    check(std::get<DocumentError>(ddm::plan_packed_uint(values, 64, invalid)).code == Code::invalid_structure &&
+          std::get<DocumentError>(ddm::plan_packed_uint(values, 64, {}, {}, static_cast<Layout>(9))).code ==
+              Code::unsupported_feature, "invalid planning inputs");
+    const std::vector<std::uint64_t> large(65536, 128);
+    auto context = Context::create({.max_output_bytes = 0, .max_live_allocated_bytes = 0});
+    check(std::get<Plan>(ddm::plan_packed_uint(large, 100000, {}, context, Layout::fixed)).selected_bytes()
+              == 65563, "large fixed estimate");
+    const auto usage = context->usage();
+    check(usage.work == large.size() && !usage.output_bytes && !usage.peak_allocated_bytes &&
+          std::get<DocumentError>(ddm::encode_packed_uint(large, 100000, {}, context, Layout::fixed)).code ==
+              Code::resource_limit, "planning avoids emission budget");
+    context = Context::create({.max_work = 3});
+    check(std::get<DocumentError>(ddm::plan_packed_uint(values, 64, {}, context)).code ==
+          Code::resource_limit, "short plan work");
+    context->cancel();
+    check(std::get<DocumentError>(ddm::plan_packed_uint({}, 64, {}, context)).code ==
+          Code::cancelled, "cancel empty plan");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -4657,6 +4716,7 @@ int main(int argc, char** argv) {
     test_compressed_work();
     test_sequence_bits();
     test_packed_widths();
+    test_plan_uint();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();
