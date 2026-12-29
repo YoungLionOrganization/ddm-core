@@ -1889,6 +1889,8 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 [DDM-20 evidence](docs/REGISTERED-STREAMS.md) covers src/document.cpp, include/ddm/document.hpp, src/storage.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.2.11. Stream newly constructed registered scalar and composite values
 [DDM-21 evidence](docs/REGISTERED-TREES.md) covers src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
+###### 6.1.8.2.12. Stream field trees with ordered optional envelopes and local type declarations
+[DDM-22 evidence](docs/ORDERED-TREE-FEATURES.md) covers src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
 Nonseekable writer must not invent a trailer; verify output and clean temporary data. Verify typed collection uniqueness before publication.
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
@@ -1913,6 +1915,8 @@ Nonseekable writer must not invent a trailer; verify output and clean temporary 
 [DDM-20 evidence](docs/REGISTERED-STREAMS.md) covers src/document.cpp, include/ddm/document.hpp, src/storage.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.3.11. Verify and publish registered trees from measured and EOF sources
 [DDM-21 evidence](docs/REGISTERED-TREES.md) covers src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
+###### 6.1.8.3.12. Preserve ordered field metadata through EOF staging and verified publication
+[DDM-22 evidence](docs/ORDERED-TREE-FEATURES.md) covers src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 Index validation against authoritative framing; fallback policy must not conceal corruption.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -1945,15 +1949,11 @@ Reject representation-incompatible NULL, missing or opaque features before write
 ### 7.1. SchemaDDM (0x02) — physical records
 **Implementation/evidence surface:** src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp.
 #### 7.1.1. Read/write fixed and inline mode 5
-
 Descriptor stores schema ID, revision, field types and widths once; fixed record stride derived with checked sums.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 7.1.2. Read/write presence/validity mode 6 and defaults mode 7
-
 Absent does not consume a value; present NULL distinct; resolved defaults do not mutate raw state.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 7.1.3. Read/write fixed prefix and offset tail mode 8

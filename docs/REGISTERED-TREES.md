@@ -2,7 +2,8 @@
 
 ## Using the writer
 
-Pass the required 0x0002 feature returned by `encode_type_registry` as
+To preserve additional metadata, use the [ordered sequence](ORDERED-TREE-FEATURES.md).
+For a registry alone, pass the required 0x0002 feature returned by `encode_type_registry` as
 the fourth member of `StreamedTree`. For example, given a validated
 `FeatureEnvelope catalog` defining local type 300 as UINT and streams
 `input` and `output`, this writes the next two bytes as one static field.

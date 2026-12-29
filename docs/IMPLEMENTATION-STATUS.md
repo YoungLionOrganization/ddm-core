@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-22 ordered tree metadata (6.1.8.2.12 and 6.1.8.3.12)
+
+At `7bc4cefd210555a018fea644acde8c7624988e30fd87ea400b11d8d11659bbc8`,
+[streamed field trees](ORDERED-TREE-FEATURES.md) accept the complete
+borrowed envelope sequence, preserving optional payloads around the
+required type registry through measured and EOF publication.
+
 ### DDM-21 registered tree construction (6.1.8.2.11 and 6.1.8.3.11)
 
 At `fc24efa0a578e85f7e97d4b77b52ff514dcd11d0e6f1909c5bd3e4a383a48a0c`,
