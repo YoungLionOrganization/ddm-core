@@ -1013,9 +1013,14 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                     output.work(1);
                     const auto bytes = values[first].bytes;
                     auto end = first + 1;
-                    while (end < values.size() &&
-                           (adaptive ? values[end].bytes.size() == bytes.size()
-                                     : std::ranges::equal(values[end].bytes, bytes))) {
+                    while (end < values.size()) {
+                        const auto next = values[end].bytes;
+                        if (!adaptive) output.work();
+                        if (next.size() != bytes.size()) break;
+                        if (!adaptive) {
+                            output.work(bytes.size());
+                            if (!std::ranges::equal(next, bytes)) break;
+                        }
                         ++end;
                     }
                     if (adaptive && bytes.empty()) {
@@ -1069,11 +1074,15 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
             }
             case SequenceLayout::dictionary: {
                 using Bytes = std::span<const std::byte>;
-                const auto compare = [](Bytes left, Bytes right) {
+                // Bound each tree comparison before inspecting a common prefix,
+                // including lookups during the index emission pass.
+                const auto compare = [&output](Bytes left, Bytes right) {
+                    output.work();
+                    output.work(std::min(left.size(), right.size()));
                     return std::ranges::lexicographical_compare(left, right);
                 };
-                std::map<Bytes, std::size_t, decltype(compare)> indices(compare);
                 OperationContext::AllocationLease dict_lease;
+                std::map<Bytes, std::size_t, decltype(compare)> indices(compare);
                 if (output.context()) {
                     auto [status, acquired] = OperationContext::AllocationLease::acquire(output.context(), 0);
                     detail::require_status(status, output.position());
@@ -1083,11 +1092,13 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
                 output.number(length, 0);
                 for (const auto& value : values) {
                     output.work(1);
-                    if (indices.emplace(value.bytes, indices.size()).second) {
+                    const auto next = indices.lower_bound(value.bytes);
+                    if (next == indices.end() || compare(value.bytes, next->first)) {
                         if (output.context()) {
-                            detail::require_status(
-                                dict_lease.add(sizeof(Bytes) + sizeof(std::size_t) * 4), output.position());
+                            constexpr auto node = sizeof(decltype(indices)::value_type) + 4 * sizeof(void*);
+                            detail::require_status(dict_lease.add(node), output.position());
                         }
+                        indices.emplace_hint(next, value.bytes, indices.size());
                         output.number(length, value.bytes.size());
                         output.append(value.bytes);
                     }

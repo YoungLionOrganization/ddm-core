@@ -3683,9 +3683,9 @@ void test_sequence_budgets() {
     auto invalid=std::get<DocumentReader>(DocumentReader::open_memory(bad));
     check(std::holds_alternative<DocumentError>(ddm::repack_sequence_bounded(
           invalid,Profile::standard,Layout::offsets,exact)),"invalid dictionary reference");
-    bad=runs;
-    bad[24]=B{0};
-    check(std::holds_alternative<DocumentError>(DocumentReader::open_memory(bad)),"zero run");
+    auto bad_run=runs;
+    bad_run[24]=B{0};
+    check(std::holds_alternative<DocumentError>(DocumentReader::open_memory(bad_run)),"zero run");
     check(std::get<Bytes>(ddm::mutate_standard_list_bounded(offsets,clear,{expanded,25}))==empty &&
           std::get<Bytes>(ddm::mutate_standard_list_bounded(empty,{},{0,25}))==empty,"empty list caps");
     const auto input=wire(1,{1,2,0,5,1,0,65,1,0,66});
@@ -3717,6 +3717,52 @@ void test_sequence_budgets() {
     auto mixed=std::get<DocumentReader>(DocumentReader::open_memory(nullable));
     check(std::get<Bytes>(ddm::repack_sequence_bounded(mixed,Profile::standard,Layout::offsets,
           {2*sizeof(ddm::FieldValue),nullable.size()}))==nullable,"NULL and empty remain distinct");
+}
+
+// 6.2.7.4. Compare identical cardinalities under different prefix costs.
+void test_compressed_work() {
+    using Bytes = std::vector<B>;
+    using Layout = ddm::SequenceLayout;
+    using Code = DocumentErrorCode;
+    using Type = ddm::ValueType;
+    auto encode=[](Layout mode,std::size_t size,ddm::OperationLimits caps={},
+                   std::optional<Code> failure={}) {
+        Bytes left(size,B{65}), right=left;
+        right.back()=B{66};
+        const ddm::RecordValueInput a{Type::bytes,left}, b{Type::bytes,right}, empty{Type::bytes,{}};
+        const std::array values{b,b,a,b,empty,empty};
+        auto ctx=ddm::OperationContext::create(caps);
+        auto result=ddm::encode_sequence(ddm::Profile::packed,mode,Type::bytes,values,
+                                         {1,1,2,1,2},65536,{},ctx);
+        auto usage=ctx->usage();
+        check(!usage.live_allocated_bytes,"compressed scratch release");
+        if (failure) {
+            const auto* error=std::get_if<DocumentError>(&result);
+            check(error && error->code==*failure,"compressed cap rejection");
+        } else {
+            const auto& bytes=std::get<Bytes>(result);
+            auto reader=std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+            auto stored=std::get<std::vector<ddm::FieldValue>>(reader.list_values());
+            check(stored.size()==values.size() && bytes[22]==(mode==Layout::dictionary ? B{3} : B{4}),
+                  "compressed cardinality");
+            for (std::size_t i=0;i<values.size();++i)
+                check(std::ranges::equal(values[i].bytes,stored[i].bytes),"compressed ordinal");
+            if (mode==Layout::dictionary) {
+                constexpr std::array indices{B{0},B{0},B{1},B{0},B{2},B{2}};
+                check(std::equal(indices.begin(),indices.end(),bytes.end()-6),"first occurrence dictionary");
+            }
+        }
+        return usage;
+    };
+    for (auto mode : {Layout::run_length,Layout::dictionary}) {
+        const auto small=encode(mode,1);
+        const auto large=encode(mode,4096);
+        check(large.work>=small.work+3*4095,"compressed comparison charge");
+        encode(mode,4096,{.max_work=large.work-1},Code::resource_limit);
+        encode(mode,4096,{.max_work=large.work});
+        encode(mode,4096,{.max_live_allocated_bytes=large.peak_allocated_bytes-1},Code::resource_limit);
+        encode(mode,4096,{.max_live_allocated_bytes=large.peak_allocated_bytes});
+    }
 }
 
 void test_registered_sequence() {
@@ -4345,6 +4391,7 @@ int main(int argc, char** argv) {
     test_ordered_list_edits();
     test_list_edit_budgets();
     test_sequence_budgets();
+    test_compressed_work();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();
