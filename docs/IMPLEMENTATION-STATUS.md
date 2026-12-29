@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-29 Reader-based UINT encoding (8.1.8.6)
+
+At `cecb4f7394fc846e56a6f1bad8a8904223f916acc2cf012edd623d1b48dae945`,
+[encode_packed_uint_list](READER-UINT-ENCODING.md) writes the selected
+layout without collecting input values. CLI optimization now requires
+a fresh destination and retains the selected output in memory.
+
 ### DDM-28 Reader-based UINT planning (8.1.8.5)
 
 At `f9f7d7d4aa13b2ce39fc432c8064074189095923767fab752cbd427396d04444`,
