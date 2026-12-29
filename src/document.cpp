@@ -3995,14 +3995,17 @@ struct DocumentReader::State {
     // the original bytes only for the lifetime of this collection.
     using IdentityIndex = std::map<ScalarIdentity, std::vector<Byte>>;
 
+    static ValueType identity_type(ValueType type, std::uint64_t length, std::uint64_t offset) {
+        if (type == ValueType::timestamp || type == ValueType::duration) {
+            if (!length) fail(Code::invalid_structure, offset);
+            return type;
+        }
+        return detail::scalar_type(static_cast<unsigned>(type), length, offset);
+    }
+
     void remember_identity(IdentityIndex& index, ValidationBudget& budget,
                            ValueType type, Extent extent) const {
         const auto [offset, length] = extent;
-        if (type == ValueType::timestamp || type == ValueType::duration) {
-            if (!length) fail(Code::invalid_structure, offset);
-        } else {
-            detail::scalar_type(static_cast<unsigned>(type), length, offset);
-        }
         budget.index_entry(offset);
         budget.allocate(length, offset);
         if (limits.context) {
@@ -4045,23 +4048,24 @@ struct DocumentReader::State {
         if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
             fail(Code::unsupported_feature, extent.offset);
         const auto type = static_cast<ValueType>(raw);
-        if (identities) {
-            remember_identity(*identities, *full, type, {cursor, end - cursor});
+        const auto payload_size = end - cursor;
+        if (identities && full) {
+            remember_identity(*identities, *full, identity_type(type, payload_size, cursor), {cursor, payload_size});
             return std::nullopt;
         }
+        if (identities && !path.empty()) fail(Code::invalid_structure, cursor);
         if (full ? !composite(type) : path.empty()) {
-            const auto length = end - cursor;
-            const auto scalar = detail::scalar_type(raw, length, cursor);
-            if (limits.context) detail::require_status(limits.context->charge_work(length), cursor);
-            stream_extent({cursor, length}, output, scalar);
-            return ScalarFieldInfo{scalar, length};
+            const auto scalar = identities ? identity_type(type, payload_size, cursor)
+                                           : detail::scalar_type(raw, payload_size, cursor);
+            if (limits.context) detail::require_status(limits.context->charge_work(payload_size), cursor);
+            stream_extent({cursor, payload_size}, output, scalar);
+            return ScalarFieldInfo{scalar, payload_size};
         }
         if (depth >= std::min<std::size_t>(limits.max_value_depth, 256))
             fail(Code::resource_limit, cursor);
         const bool record = type == ValueType::record;
         if (!composite(type)) fail(Code::invalid_structure, cursor);
         const bool pairs = type == ValueType::map;
-        if (!full && (pairs || type == ValueType::set)) fail(Code::unsupported_feature, cursor);
         auto count = type == ValueType::union_value ? 1 : next(length_width);
         if (count > limits.max_fields / (pairs ? 2 : 1)) fail(Code::resource_limit, cursor);
         if (pairs) count *= 2;

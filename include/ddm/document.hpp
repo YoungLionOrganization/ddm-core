@@ -331,7 +331,10 @@ public:
     // discard any prefix. max_value_bytes bounds each transfer.
     [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_field(
         std::uint64_t id, std::ostream& output) const;
-    // RECORD field IDs or zero-based LIST, TUPLE and UNION positions.
+    // RECORD field IDs or zero-based LIST, TUPLE, UNION and SET positions.
+    // MAP pair i uses slots 2*i (key) and 2*i+1 (value) in stored order.
+    // Projection skips sibling payloads. Use validate_nested_fields()
+    // for MAP and SET uniqueness before trusting the whole collection.
     // Resolve DYNAMIC tags. Validate selected framing and the scalar leaf.
     // Discard output on error, including errors after the selected leaf.
     [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_path(

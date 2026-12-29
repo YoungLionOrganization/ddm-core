@@ -249,16 +249,23 @@ const auto collections = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,25,0,
     2,1,18,1,'m',2,19,1,'s',2,1,7,1,3,1,1,5,1,65,2,8,2,3,1,1,3,2,0,1});
 
 void collection_cases() {
+    expect_path(collections,1,{1},Type::string,"A");
+    expect_path(collections,1,{0},Type::unsigned_integer,"\1");
+    expect_path(collections,2,{1},Type::unsigned_integer,std::string("\0\1",2));
+    expect_path(collections,1,{UINT64_MAX},std::nullopt,"");
     whole(collections);
     auto duplicate = collections;
     duplicate[43] = std::byte{1};
     duplicate[44] = std::byte{0};
+    expect_path(duplicate,2,{1},Type::unsigned_integer,std::string("\1\0",2));
     whole(duplicate,Code::invalid_structure,43,2);
     auto pair = collections;
     pair[27] = std::byte{13};
     pair[28] = std::byte{2};
     const auto extra = literal({3,1,2,5,1,66});
     pair.insert(pair.begin()+35,extra.begin(),extra.end());
+    expect_path(pair,1,{2},Type::unsigned_integer,"\2");
+    expect_path(pair,1,{3},Type::string,"B");
     whole(pair);
     pair[37] = std::byte{1};
     whole(pair,Code::invalid_structure,37);
@@ -268,9 +275,7 @@ void collection_cases() {
     }
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(collections));
     check(!reader.validate_all(),"ordinary collections");
-    std::ostringstream out;
-    check(std::get<DocumentError>(reader.stream_scalar_path(1,Path{0},out)).code==Code::unsupported_feature,
-          "selective MAP remains unsupported");
+
 }
 Bytes collection(unsigned char type, const Bytes& payload) {
     check(payload.size()<256,"collection fixture length");
