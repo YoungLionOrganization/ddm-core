@@ -36,57 +36,6 @@ void copy_bits(std::span<const std::byte> source, std::size_t from,
     }
 }
 
-}  // namespace
-
-BinaryError pack_uint_bits(std::span<const std::byte> slots, std::size_t count,
-                           std::size_t bits, std::span<std::byte> output) noexcept {
-    std::size_t bytes = 0;
-    if (const auto error = packed_uint_size(count, bits, bytes); error != BinaryError::none) return error;
-    const auto stride = slot_bytes(bits);
-    std::size_t required = 0;
-    if (checked_mul(count, stride, required) != BinaryError::none) return BinaryError::integer_overflow;
-    if (slots.size() < required) return BinaryError::truncated_input;
-    if (slots.size() != required) return BinaryError::invalid_width;
-    if (output.size() < bytes) return BinaryError::insufficient_output;
-    output = output.first(bytes);
-    if (overlaps(slots, output)) return BinaryError::invalid_width;
-    if (bits % 8 == 0) {
-        std::copy(slots.begin(), slots.end(), output.begin());
-        return BinaryError::none;
-    }
-    for (std::size_t end = 0; end < required;) {
-        end += stride;
-        if ((std::to_integer<unsigned>(slots[end - 1]) >> (bits % 8)) != 0) {
-            return BinaryError::integer_overflow;
-        }
-    }
-    std::fill(output.begin(), output.end(), std::byte{});
-    for (std::size_t i = 0; i < count; ++i) {
-        copy_bits(slots.subspan(i * stride, stride), 0, output, i * bits, bits);
-    }
-    return BinaryError::none;
-}
-
-BinaryError unpack_uint_bits_at(std::span<const std::byte> packed, std::size_t count,
-                                std::size_t bits, std::size_t ordinal,
-                                std::span<std::byte> output) noexcept {
-    std::size_t bytes = 0;
-    if (const auto error = packed_uint_size(count, bits, bytes); error != BinaryError::none) return error;
-    if (ordinal >= count || packed.size() < bytes) return BinaryError::truncated_input;
-    if (packed.size() != bytes) return BinaryError::invalid_width;
-    const auto stride = slot_bytes(bits);
-    if (output.size() < stride) return BinaryError::insufficient_output;
-    output = output.first(stride);
-    if (overlaps(packed, output)) return BinaryError::invalid_width;
-    const auto tail = (count * bits) % 8;
-    if (tail && (std::to_integer<unsigned>(packed.back()) >> tail) != 0) return BinaryError::invalid_width;
-    std::fill(output.begin(), output.end(), std::byte{});
-    copy_bits(packed, ordinal * bits, output, 0, bits);
-    return BinaryError::none;
-}
-
-namespace {
-
 bool mask_bit(std::span<const std::byte> mask, std::size_t i) noexcept {
     return (mask[i / 8] & static_cast<std::byte>(1u << (i % 8))) != std::byte{};
 }
@@ -116,11 +65,8 @@ bool zero_bits(std::span<const std::byte> data, std::size_t start, std::size_t b
     return true;
 }
 
-}  // namespace
-
-BinaryError pack_optional_uint_bits(std::span<const std::byte> slots,
-                                    std::size_t count, std::size_t bits,
-                                    UIntMasks masks, std::span<std::byte> output) noexcept {
+BinaryError pack_slots(std::span<const std::byte> slots, std::size_t count,
+                       std::size_t bits, std::span<std::byte> output, const UIntMasks* masks) noexcept {
     std::size_t bytes = 0;
     if (const auto error = packed_uint_size(count, bits, bytes); error != BinaryError::none) return error;
     const auto stride = slot_bytes(bits);
@@ -128,17 +74,65 @@ BinaryError pack_optional_uint_bits(std::span<const std::byte> slots,
     if (checked_mul(count, stride, required) != BinaryError::none) return BinaryError::integer_overflow;
     if (slots.size() < required) return BinaryError::truncated_input;
     if (slots.size() != required) return BinaryError::invalid_width;
-    if (const auto error = validate_masks(masks, count); error != BinaryError::none) return error;
     if (output.size() < bytes) return BinaryError::insufficient_output;
     output = output.first(bytes);
-    if (overlaps(masks.present, output) || overlaps(masks.valid, output)) return BinaryError::invalid_width;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (mask_bit(masks.valid, i)) continue;
-        for (auto byte : slots.subspan(i * stride, stride)) {
-            if (byte != std::byte{}) return BinaryError::invalid_width;
+    if (overlaps(slots, output)) return BinaryError::invalid_width;
+    if (masks) {
+        if (const auto error = validate_masks(*masks, count); error != BinaryError::none) return error;
+        if (overlaps(masks->present, output) || overlaps(masks->valid, output)) return BinaryError::invalid_width;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (mask_bit(masks->valid, i)) continue;
+            for (auto byte : slots.subspan(i * stride, stride)) {
+                if (byte != std::byte{}) return BinaryError::invalid_width;
+            }
         }
     }
-    return pack_uint_bits(slots, count, bits, output);
+    if (bits % 8 == 0) {
+        std::copy(slots.begin(), slots.end(), output.begin());
+        return BinaryError::none;
+    }
+    for (std::size_t end = 0; end < required;) {
+        end += stride;
+        if ((std::to_integer<unsigned>(slots[end - 1]) >> (bits % 8)) != 0) {
+            return BinaryError::integer_overflow;
+        }
+    }
+    std::fill(output.begin(), output.end(), std::byte{});
+    for (std::size_t i = 0; i < count; ++i) {
+        copy_bits(slots.subspan(i * stride, stride), 0, output, i * bits, bits);
+    }
+    return BinaryError::none;
+}
+
+}  // namespace
+
+BinaryError pack_uint_bits(std::span<const std::byte> slots, std::size_t count,
+                           std::size_t bits, std::span<std::byte> output) noexcept {
+    return pack_slots(slots, count, bits, output, nullptr);
+}
+
+BinaryError unpack_uint_bits_at(std::span<const std::byte> packed, std::size_t count,
+                                std::size_t bits, std::size_t ordinal,
+                                std::span<std::byte> output) noexcept {
+    std::size_t bytes = 0;
+    if (const auto error = packed_uint_size(count, bits, bytes); error != BinaryError::none) return error;
+    if (ordinal >= count || packed.size() < bytes) return BinaryError::truncated_input;
+    if (packed.size() != bytes) return BinaryError::invalid_width;
+    const auto stride = slot_bytes(bits);
+    if (output.size() < stride) return BinaryError::insufficient_output;
+    output = output.first(stride);
+    if (overlaps(packed, output)) return BinaryError::invalid_width;
+    const auto tail = (count * bits) % 8;
+    if (tail && (std::to_integer<unsigned>(packed.back()) >> tail) != 0) return BinaryError::invalid_width;
+    std::fill(output.begin(), output.end(), std::byte{});
+    copy_bits(packed, ordinal * bits, output, 0, bits);
+    return BinaryError::none;
+}
+
+BinaryError pack_optional_uint_bits(std::span<const std::byte> slots,
+                                    std::size_t count, std::size_t bits,
+                                    UIntMasks masks, std::span<std::byte> output) noexcept {
+    return pack_slots(slots, count, bits, output, &masks);
 }
 
 BinaryError OptionalUIntView::open(std::span<const std::byte> packed, std::size_t count,
