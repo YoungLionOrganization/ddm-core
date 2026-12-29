@@ -982,6 +982,71 @@ void write_numbers(const fs::path& dir) {
     check(fs::remove(dir),"numeric cleanup");
 }
 
+void write_opaque(const fs::path& dir) {
+    check(fs::create_directory(dir),"opaque scratch");
+    const auto dst = dir/"opaque.ddm";
+    const auto expected = raw_bytes(tagged);
+    const std::array defs{FieldDefinition{1,"d",Type::dynamic},FieldDefinition{2,"x",Type::opaque}};
+    for (int mode : {0,1,2}) {
+        auto publish = [&](bool bad, bool occupied) {
+            std::istringstream number(occupied ? "+" : "*"), raw(expected.substr(32));
+            std::array nodes{StreamedNode{1,Type::unsigned_integer,0,&number,1},
+                             StreamedNode{2,Type::opaque,0,&raw,2}};
+            ReadLimits limits;
+            limits.context = OperationContext::create();
+            limits.max_value_bytes = 1;
+            if (mode==1) for (auto& node : nodes) node.length = 0;
+            if (bad) nodes[0].type = Type::dynamic;
+            auto bytes = expected;
+            if (bad) bytes[28] = 27;
+            if (occupied) bytes[29] = '+';
+            std::istringstream in(bytes);
+            const StreamedTree tree{defs,nodes,narrow};
+            auto error = mode==0 ? publish_standard_tree(dst,tree,34,limits) :
+                         mode==1 ? publish_standard_eof_tree(dst,tree,34,limits) :
+                                   import_standard_fields(dst,in,34,limits);
+            const auto usage = limits.context->usage();
+            check(!usage.live_allocated_bytes && !usage.temp_storage_bytes,"opaque publication release");
+            return error;
+        };
+        auto error = publish(true,false);
+        check(error && error->code==Code::unsupported_feature && error->field_id==1 && fs::is_empty(dir),
+              "invalid dynamic publication");
+        check(!publish(false,false),"opaque publication retry");
+        check(publish(false,true)->code==Code::destination_exists,"opaque collision");
+        std::ifstream in(dst,std::ios::binary);
+        std::ostringstream data;
+        data << in.rdbuf();
+        in.close();
+        check(data.str()==expected && fs::remove(dst) && fs::is_empty(dir),"independent opaque bytes");
+    }
+    const auto payload = literal({0,255,128});
+    for (bool eof : {false,true}) {
+        std::istringstream in(raw_bytes(payload));
+        const std::array known{StreamedScalarField{1,"c",Type::opaque,in,3}};
+        const std::array unknown{EofScalarField{1,"c",Type::opaque,in}};
+        std::ostringstream out;
+        auto error = eof ? write_standard_eof_fields(dir,unknown,out) : write_standard_scalar_fields(known,out);
+        check(!error && out.str()==raw_bytes(collection(26,payload)),"direct opaque bytes");
+    }
+    using Node = StreamedNode;
+    const std::array registry{FieldDefinition{1,"c",Type::dynamic}};
+    std::istringstream input(raw_bytes(payload));
+    const std::array nodes{Node{1,Type::list,2},Node{{},Type::opaque},Node{{},Type::opaque,0,&input,3}};
+    std::ostringstream out;
+    check(!write_standard_tree({registry,nodes,narrow},out,64) &&
+          out.str()==raw_bytes(collection(27,literal({17,2,26,0,26,3,0,255,128}))),"nested opaque framing");
+    for (auto type : {Type::map,Type::set}) {
+        std::istringstream key("x");
+        const std::array bad{Node{1,type,2},Node{{},Type::opaque,0,&key,1},Node{{},Type::null}};
+        std::ostringstream sink;
+        auto error = write_standard_tree({registry,bad,narrow},sink,64);
+        check(error && error->code==Code::unsupported_feature && key.tellg()==0 && sink.str().empty(),
+              "opaque identity preflight");
+    }
+    check(fs::remove(dir),"opaque cleanup");
+}
+
 void construction() {
     Forward source(literal({42,65}));
     std::istream input(&source);
@@ -1491,6 +1556,7 @@ int main(int argc, char** argv) {
     identities();
     collection_limits();
     check(argc>=2,"collection scratch");
+    write_opaque(argv[1]);
     write_numbers(argv[1]);
     large_decimal(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     collection_import(argv[1]);
