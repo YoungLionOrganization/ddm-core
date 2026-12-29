@@ -1515,7 +1515,7 @@ Specify signed mapping, bit order, zero width, padding and non-native widths; ch
 
 Handle 1/3/5/9/17/33-byte magnitudes and 129-bit elements with byte/limb operations, not native shifts.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-30 unsigned binary checks](docs/UINT-BIT-PACKING.md).
 
 ###### 5.1.5.1.1. Implement arbitrary-width extraction
 
@@ -1545,7 +1545,7 @@ Evaluate two's complement fixed bits, ZigZag and FOR for [-129,-1,0,1,128]; agre
 
 Compare arbitrary-width scalar oracle and independent exact bytes.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-30 unsigned binary checks](docs/UINT-BIT-PACKING.md).
 
 
 #### 5.1.6. Implement frame-of-reference and delta encodings

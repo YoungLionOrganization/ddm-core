@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-30 Arbitrary-width UINT packing (5.1.5.1 and 5.1.5.4)
+
+At `b07891d06b2b373ac8639de5151cddf299d1be7b16ae8fc02124894db3422002`,
+[raw bit packing](UINT-BIT-PACKING.md) supports caller-owned unsigned
+slots and indexed extraction beyond 64 bits. The DDM 1.1 mode 8 limit
+remains 64 bits.
+
 ### DDM-29 Reader-based UINT encoding (8.1.8.6)
 
 At `cecb4f7394fc846e56a6f1bad8a8904223f916acc2cf012edd623d1b48dae945`,
