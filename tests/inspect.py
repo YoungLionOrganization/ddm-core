@@ -257,6 +257,21 @@ def main():
         explanation = run("optimize", path, "--dry-run")
         assert explanation.returncode == 0 and "Selected layout: bit-packed" in explanation.stdout, explanation
         bit_input = path.read_bytes()
+        # One outlier forces eight-byte fixed values and a 64-bit stream.
+        sparse = bit_input[:10] + bytes.fromhex("01 01 01 01 11 00 00 01 05 03"
+                                               " 01 01 01 02 01 03 01 04 08") + b"\xff" * 8
+        path.write_bytes(sparse)
+        winner = path.with_name("variable-winner.ddm")
+        for option in ("--dry-run", "--explain", winner):
+            report = run("optimize", path, option)
+            assert report.returncode == 0 and report.stdout.splitlines() == [
+                "Selected layout: variable", "Fixed bytes: 61", "RLE bytes: 43",
+                "Bit-packed bytes: 61", "Variable bytes: 37", "Encoded bytes: 37"], report
+            assert path.read_bytes() == sparse
+            if option != winner:
+                assert not winner.exists()
+        assert winner.read_bytes() == sparse
+
         prefix = bit_input[:18]
         for suffix in ("07 04 00 03 04 00 01 00 01 00 01 01 00 01 00 02"
                        " 01 00 01 00 07 01 00 01 00 04",

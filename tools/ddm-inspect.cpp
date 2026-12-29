@@ -223,7 +223,7 @@ int repack(const char* source, const char* target, std::string_view profile, std
     return 0;
 }
 
-ddm::DocumentResult<ddm::EncodedPackedUInt> optimize_uint_file(const char* path) {
+ddm::DocumentResult<std::vector<std::uint64_t>> read_uint_list(const char* path) {
     const auto opened = ddm::DocumentReader::open_file(path);
     if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) {
         return *error;
@@ -259,29 +259,46 @@ ddm::DocumentResult<ddm::EncodedPackedUInt> optimize_uint_file(const char* path)
     if (!supported) {
         return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
     }
-    return ddm::encode_packed_uint(integers);
+    return integers;
+}
+
+ddm::DocumentResult<ddm::PackedUIntPlan> optimize_uint_file(const char* path, const char* target) {
+    const auto input = read_uint_list(path);
+    if (const auto* failure = std::get_if<ddm::DocumentError>(&input)) return *failure;
+    const auto& integers = std::get<std::vector<std::uint64_t>>(input);
+    const auto option = std::string_view(target);
+    if (option == "--dry-run" || option == "--explain") {
+        return ddm::plan_packed_uint(integers);
+    }
+    const auto result = ddm::encode_packed_uint(integers);
+    if (const auto* failure = std::get_if<ddm::DocumentError>(&result)) return *failure;
+    const auto& optimized = std::get<ddm::EncodedPackedUInt>(result);
+    if (const auto failure = ddm::publish_document(target, optimized.bytes)) return *failure;
+    return optimized.plan;
+}
+
+std::string_view layout_name(ddm::PackedUIntLayout layout) {
+    switch (layout) {
+        case ddm::PackedUIntLayout::variable: return "variable";
+        case ddm::PackedUIntLayout::fixed: return "fixed";
+        case ddm::PackedUIntLayout::run_length: return "rle";
+        case ddm::PackedUIntLayout::bit_packed: return "bit-packed";
+    }
+    return "unknown";
 }
 
 int optimize(const char* source, const char* target) {
-    const auto result = optimize_uint_file(source);
+    const auto result = optimize_uint_file(source, target);
     if (const auto* error = std::get_if<ddm::DocumentError>(&result)) {
         return report(*error);
     }
-    const auto& optimized = std::get<ddm::EncodedPackedUInt>(result);
-    const auto option = std::string_view(target);
-    if (option != "--dry-run" && option != "--explain") {
-        if (const auto error = ddm::publish_document(target, optimized.bytes)) {
-            return report(*error);
-        }
-    }
-    const auto& plan = optimized.plan;
-    const auto layout = plan.layout == ddm::PackedUIntLayout::fixed ? "fixed"
-        : plan.layout == ddm::PackedUIntLayout::run_length ? "rle" : "bit-packed";
-    std::cout << "Selected layout: " << layout << '\n'
+    const auto& plan = std::get<ddm::PackedUIntPlan>(result);
+    std::cout << "Selected layout: " << layout_name(plan.layout) << '\n'
               << "Fixed bytes: " << plan.fixed_bytes << '\n'
               << "RLE bytes: " << plan.run_length_bytes << '\n'
               << "Bit-packed bytes: " << plan.bit_packed_bytes << '\n'
-              << "Encoded bytes: " << optimized.bytes.size() << '\n';
+              << "Variable bytes: " << plan.variable_bytes << '\n'
+              << "Encoded bytes: " << plan.selected_bytes() << '\n';
     return 0;
 }
 
