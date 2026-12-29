@@ -3781,7 +3781,78 @@ void test_sequence_bits() {
     const ddm::MetadataWidths widths{1,1,2,1,2};
     auto direct=ddm::encode_sequence(Profile::packed,mode,uint_type,values,widths,golden.size());
     check(std::holds_alternative<Bytes>(direct) && std::get<Bytes>(direct)==golden,"independent mode 8 target");
+    using Code = ddm::DocumentErrorCode;
+    auto padded=golden;
+    padded.back()|=B{128};
+    check(std::get<DocumentError>(DocumentReader::open_memory(padded)).code==Code::invalid_structure &&
+          std::get<DocumentError>(DocumentReader::open_memory(std::span{golden}.first(24))).code==
+          Code::truncated_input,"mode 8 padding and extent");
+    constexpr auto expansion=4*(sizeof(ddm::FieldValue)+1);
+    const auto variable=std::get<Bytes>(ddm::encode_sequence(
+        Profile::standard,Layout::variable,uint_type,values,widths));
+    for (auto layout : {Layout::heterogeneous,Layout::variable,Layout::fixed,Layout::adaptive,
+                        Layout::offsets,Layout::run_length,Layout::dictionary}) {
+        const auto profile=layout==Layout::run_length || layout==Layout::dictionary ?
+                           Profile::packed : Profile::standard;
+        const auto bytes=std::get<Bytes>(ddm::encode_sequence(profile,layout,uint_type,values,widths));
+        const auto source=std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+        auto limited=[&](ddm::SequenceBudgets caps) {
+            return ddm::repack_sequence_bounded(source,Profile::packed,mode,caps);
+        };
+        check(std::get<DocumentError>(limited({expansion-1,25})).code==Code::resource_limit &&
+              std::get<DocumentError>(limited({expansion,24})).code==Code::resource_limit &&
+              std::get<Bytes>(limited({expansion,25}))==golden &&
+              std::get<Bytes>(ddm::repack_sequence(source,Profile::packed,mode))==golden,
+              "bounded conversion matrix");
+        if (layout==Layout::dictionary) {
+            auto bad=bytes;
+            bad.back()=B{4};
+            auto invalid=std::get<DocumentReader>(DocumentReader::open_memory(bad));
+            check(std::holds_alternative<DocumentError>(ddm::repack_sequence(
+                  invalid,Profile::packed,mode)),"mode 8 invalid source ordinal");
+        }
+    }
+    const auto encoded=std::get<DocumentReader>(DocumentReader::open_memory(golden));
+    check(std::get<Bytes>(ddm::repack_sequence(encoded,Profile::standard,Layout::variable))==variable,
+          "unpack minimal UINT");
+    auto attempt=[&](ddm::OperationLimits limits,std::optional<Code> failure={},bool cancel=false) {
+        auto ctx=ddm::OperationContext::create(limits);
+        if (cancel) ctx->cancel();
+        auto result=ddm::encode_sequence(Profile::packed,mode,uint_type,values,widths,25,{},ctx);
+        auto usage=ctx->usage();
+        check(!usage.live_allocated_bytes,"mode 8 storage release");
+        if (failure) {
+            const auto* error=std::get_if<DocumentError>(&result);
+            check(error && error->code==*failure,"mode 8 limit");
+        } else check(std::get<Bytes>(result)==golden,"mode 8 fresh retry");
+        return usage;
+    };
+    auto peak=attempt({});
+    attempt({.max_work=peak.work-1},Code::resource_limit);
+    attempt({.max_live_allocated_bytes=24},Code::resource_limit);
+    attempt({.max_output_bytes=24},Code::resource_limit);
+    attempt({},Code::cancelled,true);
+    attempt({.max_output_bytes=25,.max_live_allocated_bytes=25,.max_work=peak.work});
+    const std::array features{ddm::FeatureEnvelope{17,false,{B{255},B{0}}},
+                              ddm::FeatureEnvelope{1,true,{B{1},B{1},B{0},B{9},B{3},B{1},B{0},B{110}}},
+                              ddm::FeatureEnvelope{7,false,{}}};
+    const auto input=std::get<Bytes>(ddm::encode_sequence(
+        Profile::standard,Layout::variable,uint_type,values,widths,128,features));
+    const auto saved=input;
+    const auto original=std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const auto converted=std::get<Bytes>(ddm::repack_sequence(original,Profile::packed,mode));
+    auto expected=input;
+    expected[6]=B{3};
+    expected.resize(static_cast<std::size_t>(original.info().header_bytes));
+    expected.insert(expected.end(),golden.begin()+18,golden.end());
+    check(input==saved && converted==expected,"mode 8 envelope order");
+    for (auto id : {2,500}) {
+        const std::array unsupported{ddm::FeatureEnvelope{static_cast<std::uint16_t>(id),true,{}}};
+        check(std::holds_alternative<DocumentError>(ddm::encode_sequence(
+              Profile::packed,mode,uint_type,values,widths,128,unsupported)),"mode 8 required metadata");
+    }
 }
+
 void test_packed_widths() {
     using Bytes = std::vector<B>;
     using Type = ddm::ValueType;
