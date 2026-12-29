@@ -98,10 +98,11 @@ void budgets(const Bytes& bytes) {
     }
 }
 struct Sink final : std::streambuf {
+    char expected = 'x';
     std::uint64_t count{};
     std::streamsize largest{};
     std::streamsize xsputn(const char* p, std::streamsize n) override {
-        if (!std::all_of(p,p+n,[](char c){ return c=='x'; })) return 0;
+        if (!std::all_of(p,p+n,[this](char c){ return c==expected; })) return 0;
         count += static_cast<std::uint64_t>(n);
         largest = std::max(largest,n);
         return n;
@@ -417,6 +418,46 @@ void collection_import(const fs::path& dir) {
           fs::remove(dst) && fs::remove(dir),"exact collection import");
 }
 
+void project_map_file(const fs::path& file, std::uint64_t size, bool large_key) {
+    const auto key_length = large_key ? size : 1;
+    const auto value_length = large_key ? 1 : size;
+    for (bool key : {true,false}) for (bool forward : {false,true}) {
+        const auto expected = key ? key_length : value_length;
+        const auto skip = key ? 50+key_length : 45;
+        const auto skipped = key ? value_length : key_length;
+        const Path path{key ? 0u : 1u};
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+        std::uint64_t reads = 0;
+        limits.trace_read = [&](std::uint64_t pos,std::size_t length) {
+            check(length<=4096 && (pos+length<=skip || pos>=skip+skipped),"MAP skip");
+            reads += length;
+        };
+        Sink sink;
+        sink.expected = key ? 'k' : 'v';
+        std::ostream output(&sink);
+        Info info;
+        if (forward) {
+            MeteredFile source;
+            check(source.open(file,std::ios::in|std::ios::binary)!=nullptr,"MAP file");
+            std::istream in(&source);
+            info = std::get<Info>(DocumentReader::read_streamed_scalar_path(in,size+51,1,path,output,limits));
+            check(in.peek()==std::istream::traits_type::eof() && source.largest==4096,"MAP input");
+        } else {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
+            info = std::get<Info>(reader.stream_scalar_path(1,path,output));
+            check(reads==expected+50,"MAP traffic");
+        }
+        const auto usage = limits.context->usage();
+        check(info && info->type==Type::bytes && info->length==expected && sink.count==expected &&
+              sink.largest<=4096 && usage.output_bytes==expected && !usage.live_allocated_bytes &&
+              !usage.peak_temp_storage_bytes,"MAP bounded output");
+        std::cout << "map_key=" << key << " forward=" << forward << " selected=" << expected
+                  << " traced=" << reads << " peak=" << usage.peak_allocated_bytes << '\n';
+    }
+}
+
 void map_scale(const fs::path& dir,std::uint64_t size) {
     check(size>4096 && size<=UINT32_MAX-15 && fs::create_directory(dir),"map scale");
     const auto file = dir/"large.ddm";
@@ -440,6 +481,7 @@ void map_scale(const fs::path& dir,std::uint64_t size) {
         }
         out.close();
         check(out.good() && fs::file_size(file)==size+51,"map size");
+        project_map_file(file,size,large_key);
         if (!large_key) {
             scale_whole(file,size+51);
         } else {
