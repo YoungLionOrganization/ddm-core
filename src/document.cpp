@@ -3975,12 +3975,23 @@ struct DocumentReader::State {
         return selected;
     }
 
+    // The caller keeps the cursor alive for the entire operation.
+    static DocumentResult<DocumentReader> open_forward(
+        detail::StreamReadCursor& cursor, std::uint64_t file_bytes, ReadLimits limits) {
+        detail::context_checkpoint(limits.context);
+        limits.index_fields = false;
+        auto state = std::make_shared<State>(std::move(limits));
+        state->forward = &cursor;
+        state->size = file_bytes;
+        return DocumentReader::open(std::move(state));
+    }
+
     // The parent scanner already checked the extent. Bound every child
     // header and payload to that extent, even when more file bytes follow.
-    std::optional<ScalarFieldInfo> stream_path(
+    std::optional<ScalarFieldInfo> walk_field(
         std::uint64_t raw, Extent extent, std::span<const std::uint64_t> path,
-        std::ostream& output, std::size_t depth, std::uint64_t& work,
-        std::uint64_t& index_bytes) const {
+        std::ostream* output, std::size_t depth, std::uint64_t& work,
+        std::uint64_t& index_bytes, ValidationBudget* full = nullptr) const {
         auto cursor = extent.offset;
         const auto end = cursor + extent.length;
         auto next = [&](std::size_t width) {
@@ -3990,8 +4001,9 @@ struct DocumentReader::State {
         checkpoint(cursor);
         if (limits.context) {
             detail::require_status(limits.context->check_recursion(depth), cursor);
-            detail::require_status(limits.context->charge_nodes(1), cursor);
+            if (!full) detail::require_status(limits.context->charge_nodes(1), cursor);
         }
+        if (full) full->visit(cursor);
         if (raw == static_cast<unsigned>(ValueType::dynamic)) {
             if (!version.minor) fail(Code::unsupported_feature, cursor);
             raw = next(type_width);
@@ -4000,14 +4012,16 @@ struct DocumentReader::State {
         }
         if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
             fail(Code::unsupported_feature, extent.offset);
-        if (path.empty()) {
+        const auto type = static_cast<ValueType>(raw);
+        if (full ? !composite(type) : path.empty()) {
             const auto length = end - cursor;
             const auto scalar = detail::scalar_type(raw, length, cursor);
             if (limits.context) detail::require_status(limits.context->charge_work(length), cursor);
-            stream_extent({cursor, length}, &output, scalar);
+            stream_extent({cursor, length}, output, scalar);
             return ScalarFieldInfo{scalar, length};
         }
-        const auto type = static_cast<ValueType>(raw);
+        if (depth >= std::min<std::size_t>(limits.max_value_depth, 256))
+            fail(Code::resource_limit, cursor);
         const bool record = type == ValueType::record;
         if (!composite(type)) fail(Code::invalid_structure, cursor);
         if (type == ValueType::map || type == ValueType::set) fail(Code::unsupported_feature, cursor);
@@ -4040,9 +4054,9 @@ struct DocumentReader::State {
             const auto length = next(length_width);
             if (length > end - cursor) fail(Code::truncated_input, cursor);
             if (!admitted_type_number(child)) fail(Code::unsupported_feature, cursor);
-            if (key == path.front()) {
-                result = stream_path(child, {cursor, length}, path.subspan(1), output, depth + 1,
-                                     work, index_bytes);
+            if (full || key == path.front()) {
+                result = walk_field(child, {cursor, length}, full ? path : path.subspan(1),
+                                    output, depth + 1, work, index_bytes, full);
             } else if (forward) {
                 stream_extent({cursor, length}, nullptr);
             }
@@ -4743,7 +4757,7 @@ ScalarResult DocumentReader::stream_scalar_path(
         auto index_bytes = s.limits.max_reader_allocation_bytes;
         std::optional<ScalarFieldInfo> selected;
         static_cast<void>(s.scan(id, [&](auto, auto raw, auto offset, auto length) {
-            selected = s.stream_path(raw, {offset, length}, path, output, 0, work, index_bytes);
+            selected = s.walk_field(raw, {offset, length}, path, &output, 0, work, index_bytes);
             return true;
         }));
         return selected;
@@ -4762,14 +4776,8 @@ ScalarResult DocumentReader::read_forward_field(
     std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output,
     ReadLimits limits, bool bytes_only, std::optional<std::span<const std::uint64_t>> path) {
     return detail::translate_document_result([&]() -> ScalarResult {
-        detail::context_checkpoint(limits.context);
-        // A single pass cannot revisit an index. Scan every frame instead.
-        limits.index_fields = false;
         detail::StreamReadCursor cursor(input);
-        auto state = std::make_shared<State>(std::move(limits));
-        state->forward = &cursor;
-        state->size = file_bytes;
-        auto opened = open(std::move(state));
+        auto opened = State::open_forward(cursor, file_bytes, std::move(limits));
         if (auto* error = std::get_if<DocumentError>(&opened)) {
             return std::move(*error);
         }
@@ -4822,7 +4830,25 @@ DocumentResult<bool> DocumentReader::stream_bytes_field(std::uint64_t id, std::o
     return bytes_present(stream_field_impl(id, output, true));
 }
 
+std::optional<DocumentError> DocumentReader::validate_streamed_fields(
+    std::istream& input, std::uint64_t file_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::StreamReadCursor cursor(input);
+        auto opened = State::open_forward(cursor, file_bytes, std::move(limits));
+        if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
+        return std::get<DocumentReader>(opened).validate_nested_fields();
+    });
+}
+
+std::optional<DocumentError> DocumentReader::validate_nested_fields() const {
+    return validate_fields_impl(true);
+}
+
 std::optional<DocumentError> DocumentReader::validate_scalar_fields() const {
+    return validate_fields_impl(false);
+}
+
+std::optional<DocumentError> DocumentReader::validate_fields_impl(bool nested) const {
     const auto state = state_;
     auto result = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         state->checkpoint();
@@ -4831,9 +4857,15 @@ std::optional<DocumentError> DocumentReader::validate_scalar_fields() const {
         const auto& limits = state->limits;
         auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
                                                 limits.max_reader_allocation_bytes, limits.context);
+        auto work = limits.max_canonical_work;
         static_cast<void>(state->scan(std::nullopt, [&](auto, auto raw, auto offset, auto length) {
-            budget.visit(offset);
+            // Child extents are already contained in this root payload.
             ValidationBudget::spend(budget.bytes, length, offset);
+            if (nested) {
+                state->walk_field(raw, {offset, length}, {}, nullptr, 0, work, budget.allocations, &budget);
+                return true;
+            }
+            budget.visit(offset);
             if (limits.context) detail::require_status(limits.context->charge_work(length), offset);
             state->stream_extent({offset, length}, nullptr, detail::scalar_type(raw, length, offset));
             return true;

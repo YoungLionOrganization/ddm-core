@@ -163,6 +163,94 @@ void scale(const fs::path& dir, std::uint64_t size) {
     check(fs::remove(file) && fs::remove(dir), "scratch cleanup");
 }
 
+// DDM-12. Full validation must inspect siblings that projection skips.
+void whole(const Bytes& bytes, std::optional<Code> expected = {}, std::uint64_t offset = 0,
+           std::uint64_t id = 1) {
+    for (int mode : {0,1,2}) {
+        ReadLimits limits;
+        limits.max_value_bytes = 1;
+        limits.index_fields = mode!=0;
+        std::optional<DocumentError> error;
+        if (mode==2) {
+            Forward buffer(bytes);
+            std::istream input(&buffer);
+            error = DocumentReader::validate_streamed_fields(input,bytes.size(),limits);
+            if (!error) check(input.get()=='!', "full forward boundary");
+        } else {
+            auto opened = DocumentReader::open_memory(bytes,limits);
+            if (auto* failure = std::get_if<DocumentError>(&opened)) error = *failure;
+            else error = std::get<DocumentReader>(opened).validate_nested_fields();
+        }
+        check(error.has_value()==expected.has_value(), "full validation outcome");
+        if (expected) check(error->code==*expected && error->offset==offset && error->field_id==id,
+                            "full nested diagnostic");
+    }
+}
+
+void whole_cases() {
+    whole(list);
+    whole(record);
+    whole(target);
+    whole(literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
+        1,1,17,1,'x',1,1,7,2,17,1,0,20,1,0}));
+    auto bad = list;
+    bad[33] = std::byte{255};
+    whole(bad,Code::invalid_utf8,33);
+    bad = record;
+    bad.back() = std::byte{2};
+    whole(bad,Code::invalid_structure,40,3);
+    bad = tagged;
+    bad[28] = std::byte{27};
+    whole(bad,Code::unsupported_feature,28);
+    whole(tagged,Code::unsupported_feature,32,2);
+    bad = list;
+    bad[24] = std::byte{3};
+    whole(bad,Code::truncated_input,34);
+    bad = list;
+    bad[24] = std::byte{1};
+    whole(bad,Code::invalid_structure,28);
+    bad = record;
+    bad[33] = std::byte{4};
+    whole(bad,Code::invalid_structure,33);
+    bad = record;
+    bad[31] = std::byte{7};
+    bad[32] = std::byte{2};
+    bad.insert(bad.begin()+36,{std::byte{2},std::byte{1},std::byte{7}});
+    whole(bad,Code::invalid_structure,36);
+    bad = list;
+    bad[32] = std::byte{2};
+    whole(bad,Code::truncated_input,33);
+}
+
+void whole_limits() {
+    for (int test=0; test<6; ++test) {
+        ReadLimits limits;
+        limits.max_validation_bytes = test==1 ? 9 : 10;
+        limits.max_validation_nodes = test==2 ? 3 : 4;
+        limits.max_value_depth = test==3 ? 1 : 2;
+        limits.max_canonical_work = test==4 ? 2 : 3;
+        limits.context = OperationContext::create({.max_output_bytes=0});
+        const auto ctx = limits.context;
+        if (test==5) limits.trace_read = [&](auto offset,auto){ if (offset==27) ctx->cancel(); };
+        {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(list,limits));
+            const auto before = ctx->usage().live_allocated_bytes;
+            auto error = reader.validate_nested_fields();
+            if (test==0) check(!error, "full exact budgets");
+            else check(error && error->code==(test==5 ? Code::cancelled : Code::resource_limit),
+                       "whole traversal limit");
+            check(ctx->usage().live_allocated_bytes==before && !ctx->usage().output_bytes,
+                  "whole scratch release");
+        }
+        check(!ctx->usage().live_allocated_bytes, "whole reader release");
+    }
+    ReadLimits limits;
+    limits.max_validation_bytes = 6; // RECORD 4 plus UNION 3.
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(record,limits));
+    check(reader.validate_nested_fields()->code==Code::resource_limit, "common root byte limit");
+    check(std::get<DocumentReader>(DocumentReader::open_memory(list)).validate_scalar_fields()->code==
+          Code::unsupported_feature, "direct validation stays strict");
+}
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -209,6 +297,8 @@ void malformed() {
 
 int main(int argc, char** argv) {
     malformed();
+    whole_cases();
+    whole_limits();
     budgets();
     check(argc>=2, "scratch directory");
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
@@ -223,12 +313,14 @@ int main(int argc, char** argv) {
     check(error.code==Code::invalid_structure && error.offset==36 && partial.str()=="\t", "late root ID");
     const auto values = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
         1,1,17,1,'x',1,1,10,4,0,0,6,0,1,1,0,5,0});
+    whole(values);
     expect_path(values,1,{0},Type::null,"");
     expect_path(values,1,{1},Type::bytes,"");
     expect_path(values,1,{2},Type::boolean,std::string(1,'\0'));
     expect_path(values,1,{3},Type::string,"");
     const auto dynamic_list = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
         1,1,27,1,'x',1,1,7,17,1,5,3,226,130,172});
+    whole(dynamic_list);
     expect_path(dynamic_list,1,{0},Type::string,"\xe2\x82\xac");
     const auto wide = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
         1,1,17,1,'x',1,1,12,1,2,9,49,50,51,52,53,54,55,56,57});

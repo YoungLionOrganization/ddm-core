@@ -345,6 +345,12 @@ public:
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_field(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
         std::ostream& output, ReadLimits limits = {});
+    // Check all stored scalar leaves through LIST, TUPLE, RECORD, UNION and
+    // DYNAMIC in a StandardDDM field root. Unsupported values fail closed.
+    [[nodiscard]] std::optional<DocumentError> validate_nested_fields() const;
+    // Consume exactly one known-size root on success. No seeks or lookahead.
+    [[nodiscard]] static std::optional<DocumentError> validate_streamed_fields(
+        std::istream& input, std::uint64_t file_bytes, ReadLimits limits = {});
     // Validate all stored direct scalars without materializing their contents.
     [[nodiscard]] std::optional<DocumentError> validate_scalar_fields() const;
     // Stream a directly declared BYTES field in a Standard field root.
@@ -477,6 +483,7 @@ private:
     struct ValidationBudget;
     struct ReferenceCollector;
     friend class LazyReader;
+    std::optional<DocumentError> validate_fields_impl(bool nested) const;
     DocumentResult<std::optional<ScalarFieldInfo>> stream_field_impl(
         std::uint64_t id, std::ostream& output, bool bytes_only) const;
     static DocumentResult<std::optional<ScalarFieldInfo>> read_forward_field(
