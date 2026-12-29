@@ -292,6 +292,12 @@ def main():
             path.write_bytes(prefix + bytes.fromhex(suffix))
             explain = run("optimize", path, "--explain")
             assert explain.returncode == 0 and explain.stdout == explanation.stdout, explain
+            destination = path.with_name("optimized-" + suffix[:2] + ".ddm")
+            written = run("optimize", path, destination)
+            assert written.returncode == 0 and written.stdout == explanation.stdout, written
+            assert destination.read_bytes() == bytes.fromhex(
+                "44 44 4D 00 01 01 03 00 01 01 01 01 01 01 11 00 00 08 04 03 03 D1 09")
+            assert path.read_bytes() == prefix + bytes.fromhex(suffix)
         # The second UINT is empty and unreferenced. Optimization must validate it.
         path.write_bytes(prefix + bytes.fromhex("09 01 00 03 02 00 01 00 01 00 00 00"))
         for flag in ("--explain", "--dry-run"):

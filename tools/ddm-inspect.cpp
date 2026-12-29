@@ -223,56 +223,15 @@ int repack(const char* source, const char* target, std::string_view profile, std
     return 0;
 }
 
-ddm::DocumentResult<std::vector<std::uint64_t>> read_uint_list(const char* path) {
-    const auto opened = ddm::DocumentReader::open_file(path);
-    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) {
-        return *error;
-    }
-    const auto& reader = std::get<ddm::DocumentReader>(opened);
-    if (!reader.features().empty()) {
-        return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
-    }
-    const auto info = reader.info();
-    if (info.root != ddm::RootKind::list ||
-        (info.profile != ddm::Profile::packed && info.profile != ddm::Profile::standard) ||
-        (info.entry_count == 0 && reader.list_element_type() != ddm::ValueType::unsigned_integer)) {
-        return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
-    }
-    // Logical traversal cannot see unused dictionary entries.
-    if (info.profile == ddm::Profile::packed) {
-        if (const auto error = reader.validate_all()) return *error;
-    }
-    std::vector<std::uint64_t> integers;
-    integers.reserve(static_cast<std::size_t>(info.entry_count));
-    bool supported = true;
-    const auto error = reader.visit_list([&](std::uint64_t, const ddm::FieldValue& item) {
-        std::uint64_t value = 0;
-        if (item.type != ddm::ValueType::unsigned_integer ||
-            ddm::narrow_uint_le(item.bytes, value) != ddm::BinaryError::none) {
-            supported = false;
-            return false;
-        }
-        integers.push_back(value);
-        return true;
-    });
-    if (error) return *error;
-    if (!supported) {
-        return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
-    }
-    return integers;
-}
-
 ddm::DocumentResult<ddm::PackedUIntPlan> optimize_uint_file(const char* path, const char* target) {
+    const auto opened = ddm::DocumentReader::open_file(path);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return *error;
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
     const auto option = std::string_view(target);
     if (option == "--dry-run" || option == "--explain") {
-        const auto opened = ddm::DocumentReader::open_file(path);
-        if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return *error;
-        return ddm::plan_packed_uint_list(std::get<ddm::DocumentReader>(opened));
+        return ddm::plan_packed_uint_list(reader);
     }
-    const auto input = read_uint_list(path);
-    if (const auto* failure = std::get_if<ddm::DocumentError>(&input)) return *failure;
-    const auto& integers = std::get<std::vector<std::uint64_t>>(input);
-    const auto result = ddm::encode_packed_uint(integers);
+    const auto result = ddm::encode_packed_uint_list(reader);
     if (const auto* failure = std::get_if<ddm::DocumentError>(&result)) return *failure;
     const auto& optimized = std::get<ddm::EncodedPackedUInt>(result);
     if (const auto failure = ddm::publish_document(target, optimized.bytes)) return *failure;
