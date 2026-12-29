@@ -656,6 +656,75 @@ void write_collections() {
           sink.str()==std::string(reinterpret_cast<const char*>(collections.data()),45),"exact streamed collections");
 }
 
+void collection_writes() {
+    using Node = StreamedNode;
+    // STD-VISIT-MAP-PAIR adds a second pair to the first field.
+    auto expected = collections;
+    expected[27] = std::byte{13};
+    expected[28] = std::byte{2};
+    const auto extra = literal({3,1,2,5,1,66});
+    expected.insert(expected.begin()+35,extra.begin(),extra.end());
+    for (bool duplicate : {false,true}) {
+        std::istringstream input(std::string(duplicate ? "\1A\1B\1\0\1" : "\1A\2B\1\0\1",7));
+        const auto base = map_nodes(input);
+        std::vector<Node> nodes(base.begin(),base.end());
+        nodes[0].children = 4;
+        nodes.insert(nodes.begin()+3,{base[1],base[2]});
+        std::ostringstream sink;
+        const auto error = write_standard_tree({map_registry,nodes,narrow},sink,51);
+        if (duplicate)
+            check(error && error->code==Code::invalid_structure && error->offset==37 &&
+                  error->field_id==1,"duplicate streamed MAP key");
+        else check(!error && sink.str()==std::string(reinterpret_cast<const char*>(expected.data()),51),
+                   "second streamed pair");
+    }
+    for (int scenario=0;scenario<7;++scenario) {
+        std::istringstream input("abcd");
+        auto nodes = map_nodes(input);
+        ReadLimits limits;
+        limits.context = OperationContext::create({.max_materialized_bytes=scenario==4 ? 3u : 128u});
+        if (scenario==0) nodes[0].children = 1;
+        if (scenario==1) nodes[1] = Node{{},Type::list};
+        if (scenario==2) nodes[4] = Node{{},Type::timestamp};
+        if (scenario==3) limits.max_reader_allocation_bytes = 3;
+        if (scenario==5) limits.context->cancel();
+        std::ostringstream output;
+        auto error = write_standard_tree({map_registry,nodes,narrow},output,45,limits);
+        const auto code = scenario==1 ? Code::unsupported_feature : scenario==5 ? Code::cancelled :
+                          scenario==6 ? Code::truncated_input : scenario>=3 ? Code::resource_limit :
+                          Code::invalid_structure;
+        check(error && error->code==code && !limits.context->usage().live_allocated_bytes &&
+              (scenario==6 || (input.tellg()==0 && output.str().empty())),"collection plan rejection");
+    }
+    const std::array registry{FieldDefinition{1,"c",Type::set}};
+    auto members = [&](Type first, Type second, std::string a, std::string b, std::optional<Code> code) {
+        std::istringstream input(a+b);
+        std::ostringstream output;
+        const std::array nodes{Node{1,Type::set,2},Node{{},first,0,&input,a.size()},
+                               Node{{},second,0,&input,b.size()}};
+        ReadLimits limits;
+        limits.max_value_bytes = 1;
+        auto error = write_standard_tree({registry,nodes,narrow},output,256,limits);
+        check(code ? error && error->code==*code && error->field_id==1 : !error,"typed SET writer");
+    };
+    for (auto type : {Type::timestamp,Type::duration,Type::integer})
+        members(type,type,"\xff",std::string(12,'\xff'),Code::invalid_structure);
+    members(Type::unsigned_integer,Type::unsigned_integer,"\1",std::string("\1\0",2),Code::invalid_structure);
+    members(Type::null,Type::null,"","",Code::invalid_structure);
+    members(Type::integer,Type::unsigned_integer,"\1","\1",{});
+    members(Type::boolean,Type::bytes,"\2","",Code::invalid_structure);
+    members(Type::string,Type::string,"\xc3\xa9","\xff",Code::invalid_utf8);
+    members(Type::string,Type::bytes,"\xc3\xa9","\xc3\xa9",{});
+
+    std::ostringstream out;
+    const std::array nested{Node{1,Type::map,4},Node{{},Type::null},Node{{},Type::set,1},
+        Node{{},Type::null},Node{{},Type::bytes},Node{{},Type::map}};
+    check(!write_standard_tree({map_registry,nested,narrow},out,128),"nested identity scopes");
+    const auto bytes = out.str();
+    whole(Bytes(reinterpret_cast<const std::byte*>(bytes.data()),
+                reinterpret_cast<const std::byte*>(bytes.data()+bytes.size())));
+}
+
 void construction() {
     Forward source(literal({42,65}));
     std::istream input(&source);
@@ -1034,6 +1103,7 @@ void malformed() {
 
 int main(int argc, char** argv) {
     write_collections();
+    collection_writes();
     construction();
     planning();
     dynamic_tree();
