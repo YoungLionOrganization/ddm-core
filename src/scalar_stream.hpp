@@ -6,6 +6,10 @@
 namespace ddm { struct StreamedScalarField; }
 
 namespace ddm::detail {
+std::optional<DocumentError> check_scalar_plan(
+    std::span<const StreamedScalarField> fields, std::uint64_t max_output_bytes,
+    const std::shared_ptr<OperationContext>& context);
+
 std::optional<DocumentError> stage_scalar_fields(
     std::span<const StreamedScalarField> fields, std::ostream& output, std::uint64_t max_output_bytes,
     const std::shared_ptr<OperationContext>& context, OperationContext::TempStorageLease& staging);

@@ -281,6 +281,57 @@ void scale(const fs::path& dir, std::uint64_t size) {
     check(fs::remove(file) && fs::remove(dir), "scale cleanup");
 }
 
+void eof_sources(const fs::path& dir) {
+    check(fs::create_directory(dir), "EOF scratch");
+    Forward binary(raw(literal({0,255,97,98,99})));
+    std::istream in(&binary);
+    in.exceptions(std::ios::failbit | std::ios::badbit | std::ios::eofbit);
+    std::istringstream empty;
+    const std::array items{EofScalarField{1,"data",Type::bytes,in},
+                           EofScalarField{2,"empty",Type::bytes,empty}};
+    Forward destination;
+    std::ostream out(&destination);
+    check(!write_standard_eof_fields(dir,items,out,42) && destination.str()==raw(byte_fields),
+          "EOF independent BYTES");
+    std::istringstream first("unused"), second;
+    std::array invalid{EofScalarField{1,"a",Type::string,first},EofScalarField{1,"b",Type::bytes,second}};
+    const auto reject = [&](Code reason, ReadLimits limits = {}) {
+        std::ostringstream sink;
+        const auto error = write_standard_eof_fields(dir,invalid,sink,100,limits);
+        check(error && error->code==reason && first.tellg()==0 && sink.str().empty() &&
+              fs::is_empty(dir), "EOF preflight");
+    };
+    reject(Code::invalid_structure);
+    invalid[1].id = 2;
+    invalid[1].type = Type::tuple;
+    reject(Code::unsupported_feature);
+    invalid[1].type = Type::bytes;
+    invalid[1].name = "\xff";
+    reject(Code::invalid_utf8);
+    invalid[1].name = "b";
+    ReadLimits limits;
+    limits.max_fields = 1;
+    reject(Code::resource_limit,limits);
+
+    for (const auto& text : {std::string(65536,'a'),std::string(65535,'a')+"\xf0\x9f\x98\x80"}) {
+        std::istringstream source(text);
+        const std::array split{EofScalarField{256,"split",Type::string,source}};
+        std::ostringstream encoded;
+        limits.context = OperationContext::create({.max_temp_storage_bytes=text.size()});
+        check(!write_standard_eof_fields(dir,split,encoded,70000,limits), "EOF boundary");
+        auto bytes = encoded.str();
+        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(std::as_bytes(std::span{bytes})));
+        std::ostringstream copied;
+        check(reader.info().length_width==3 && reader.info().id_width==2 &&
+              std::get<std::optional<ScalarFieldInfo>>(reader.stream_scalar_field(256,copied))->length==text.size()
+              && copied.str()==text && !limits.context->usage().temp_storage_bytes, "EOF width growth");
+    }
+    std::ostringstream broken;
+    broken.setstate(std::ios::badbit);
+    check(write_standard_eof_fields(dir,invalid,broken)->code==Code::io_error, "EOF output failure");
+    check(fs::remove(dir), "EOF spool removed");
+}
+
 void baseline() {
     for (const auto* bytes : {&target,&byte_fields,&mixed}) {
         const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*bytes));
@@ -299,6 +350,7 @@ int main(int argc, char** argv) {
     malformed();
     writing();
     check(argc >= 2, "scratch directory");
+    eof_sources(argv[1]);
     publication(argv[1]);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
 }

@@ -203,7 +203,7 @@ DocumentResult<std::vector<std::byte>> encode_standard_fields_v1_1(
 
 template<class Field>
 static std::optional<DocumentError> write_scalar_root(
-    std::span<const Field> fields, std::ostream& output,
+    std::span<const Field> fields, std::ostream* output,
     std::uint64_t max_output_bytes, const std::shared_ptr<OperationContext>& context,
     OperationContext::TempStorageLease* staging = nullptr) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
@@ -250,6 +250,7 @@ static std::optional<DocumentError> write_scalar_root(
             total += id + length + field.length;
             input += field.length;
         }
+        if (!output) return std::nullopt;  // Minimum-size plan for EOF sources.
         const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(largest, 64 * 1024));
         auto [status, lease] = OperationContext::AllocationLease::acquire(context, chunk);
         detail::require_status(status);
@@ -260,7 +261,7 @@ static std::optional<DocumentError> write_scalar_root(
         }
         if (staging) detail::require_status(staging->resize_to(total));
         std::vector<std::byte> scratch(chunk);
-        detail::StreamWriteCursor writer(output);
+        detail::StreamWriteCursor writer(*output);
         if (auto error = writer.write_bytes(prefix)) {
             return error;
         }
@@ -300,22 +301,28 @@ static std::optional<DocumentError> write_scalar_root(
     });
 }
 
+std::optional<DocumentError> detail::check_scalar_plan(
+    std::span<const StreamedScalarField> fields, std::uint64_t max_output_bytes,
+    const std::shared_ptr<OperationContext>& context) {
+    return write_scalar_root(fields, nullptr, max_output_bytes, context);
+}
+
 std::optional<DocumentError> detail::stage_scalar_fields(
     std::span<const StreamedScalarField> fields, std::ostream& output, std::uint64_t max_output_bytes,
     const std::shared_ptr<OperationContext>& context, OperationContext::TempStorageLease& staging) {
-    return write_scalar_root(fields, output, max_output_bytes, context, &staging);
+    return write_scalar_root(fields, &output, max_output_bytes, context, &staging);
 }
 
 std::optional<DocumentError> write_standard_bytes_fields(
     std::span<const StreamedBytesField> fields, std::ostream& output,
     std::uint64_t max_output_bytes, std::shared_ptr<OperationContext> context) {
-    return write_scalar_root(fields, output, max_output_bytes, context);
+    return write_scalar_root(fields, &output, max_output_bytes, context);
 }
 
 std::optional<DocumentError> write_standard_scalar_fields(
     std::span<const StreamedScalarField> fields, std::ostream& output,
     std::uint64_t max_output_bytes, std::shared_ptr<OperationContext> context) {
-    return write_scalar_root(fields, output, max_output_bytes, context);
+    return write_scalar_root(fields, &output, max_output_bytes, context);
 }
 
 DocumentResult<std::vector<std::byte>> encode_standard_document_v1_1(

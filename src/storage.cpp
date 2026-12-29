@@ -352,6 +352,105 @@ std::optional<DocumentError> publish_standard_scalar_fields(
     });
 }
 
+namespace {
+using ScalarError = std::optional<DocumentError>;
+
+ScalarError capture_value(const EofScalarField& field, TemporaryFile& spool,
+                          std::span<std::byte> buffer, std::uint64_t& room,
+                          std::uint64_t& length, const std::shared_ptr<OperationContext>& context) {
+    using Code = DocumentErrorCode;
+    length = 0;
+    auto& source = field.input;
+    if (!source.good()) return DocumentError{Code::io_error, 0, field.id};
+    for (;;) {
+        detail::context_checkpoint(context, length, field.id);
+        auto request = std::min<std::uint64_t>(room, buffer.size());
+        if (context) {
+            const auto left = context->remaining();
+            request = std::min({request, left.input_bytes, left.temp_storage_bytes, left.work});
+        }
+        if (!request) {
+            // Probe EOF without consuming an over-budget byte.
+            try {
+                if (source.peek() != std::istream::traits_type::eof())
+                    return DocumentError{Code::resource_limit, length, field.id};
+            } catch (...) {
+                if (!source.eof() || source.bad()) return DocumentError{Code::io_error, length, field.id};
+            }
+            if (source.bad() || !source.eof()) return DocumentError{Code::io_error, length, field.id};
+            break;
+        }
+        auto read = detail::read_exact_checked(source, length, buffer.first(static_cast<std::size_t>(request)));
+        if (read.error && read.error->code != Code::truncated_input) {
+            read.error->field_id = read.error->path.field_id = field.id;
+            return read.error;
+        }
+        const auto n = read.transferred;
+        if (context) {
+            detail::require_status(context->charge_input(n), length, field.id);
+            detail::require_status(context->charge_work(n), length, field.id);
+            detail::require_status(spool.temp_lease.add(n), length, field.id);
+        }
+        if (spool.sputn(reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(n))
+                != static_cast<std::streamsize>(n)) return DocumentError{Code::io_error, length, field.id};
+        room -= n;
+        length += n;
+        if (read.error) break;
+    }
+    return std::nullopt;
+}
+
+ScalarError spool_fields(const std::filesystem::path& directory, std::span<const EofScalarField> fields,
+                         std::ostream& output, std::uint64_t cap, const ReadLimits& limits) {
+    const auto& context = limits.context;
+    detail::context_checkpoint(context);
+    cap = std::min(cap, limits.max_file_bytes);
+    if (context) cap = std::min(cap, context->remaining().output_bytes);
+    // The header is limited to 65535 bytes and every declaration needs at least three.
+    if (fields.size() > limits.max_fields || fields.size() > 65535 / 3)
+        return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+    auto [status, metadata] = OperationContext::AllocationLease::acquire(context,
+        fields.size() * sizeof(StreamedScalarField));
+    detail::require_status(status);
+    TemporaryFile spool;
+    std::ifstream replay;
+    std::vector<StreamedScalarField> measured;
+    measured.reserve(fields.size());
+    for (const auto& field : fields) {
+        const bool nonempty = field.type == ValueType::boolean || field.type == ValueType::integer ||
+                              field.type == ValueType::unsigned_integer;
+        measured.push_back({field.id, field.name, field.type, replay, nonempty ? 1u : 0u});
+    }
+    if (auto error = detail::check_scalar_plan(measured, cap, context)) return error;
+    if (directory.empty() || directory.native().find(std::filesystem::path::value_type{}) !=
+            std::filesystem::path::string_type::npos) return io_error();
+    if (auto error = write_temp(directory, {}, spool, context)) return error;
+    {
+        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(cap, 64 * 1024));
+        auto [allocated, storage] = OperationContext::AllocationLease::acquire(context, chunk);
+        detail::require_status(allocated);
+        std::vector<std::byte> buffer(chunk);
+        auto room = cap;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            if (auto error = capture_value(fields[i], spool, buffer, room, measured[i].length, context))
+                return error;
+        }
+    }
+    if (!spool.finish()) return io_error();
+    replay.open(spool.path, std::ios::binary);
+    if (!replay) return io_error();
+    return write_standard_scalar_fields(measured, output, cap, context);
+}
+} // namespace
+
+std::optional<DocumentError> write_standard_eof_fields(
+    const std::filesystem::path& directory, std::span<const EofScalarField> fields,
+    std::ostream& output, std::uint64_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() {
+        return spool_fields(directory, fields, output, max_output_bytes, limits);
+    });
+}
+
 std::optional<DocumentError> publish_streamed_container(
     const std::filesystem::path& target, std::span<const StreamedSection> sections,
     std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features) {

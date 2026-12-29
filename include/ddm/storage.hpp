@@ -26,6 +26,21 @@ struct StreamedScalarField;
     const std::filesystem::path& target, std::span<const StreamedScalarField> fields,
     std::uint64_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Each distinct binary stream supplies one value up to EOF. Keep names and
+// streams alive during the call. Inputs can be consumed even on failure.
+struct EofScalarField {
+    std::uint64_t id;
+    std::string_view name;
+    ValueType type;
+    std::istream& input;
+};
+
+// Spool once in a caller-controlled directory. Discard partial output on error.
+[[nodiscard]] std::optional<DocumentError> write_standard_eof_fields(
+    const std::filesystem::path& directory, std::span<const EofScalarField> fields,
+    std::ostream& output, std::uint64_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 struct StreamedSection {
     std::uint64_t id;
     std::uint8_t profile;
