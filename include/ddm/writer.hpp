@@ -334,6 +334,13 @@ struct EncodedPackedUInt {
     std::shared_ptr<OperationContext> context = {},
     std::optional<PackedUIntLayout> requested = std::nullopt);
 
+// Plan and then revisit a stable source under the reader's operation
+// context. Retains the selected output and per-value scratch without
+// collecting the logical list. Eligibility matches plan_packed_uint_list.
+[[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint_list(
+    const DocumentReader& reader, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::optional<PackedUIntLayout> requested = std::nullopt);
+
 struct ContainerSection {
     std::uint64_t id;
     std::uint8_t profile;

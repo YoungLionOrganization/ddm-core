@@ -4105,6 +4105,12 @@ void test_reader_plan() {
             const auto actual = std::get<Plan>(ddm::plan_packed_uint_list(reader, size, mode));
             const auto encoded = std::get<ddm::EncodedPackedUInt>(
                 ddm::encode_packed_uint(values, size, {}, {}, mode));
+            const auto direct = std::get<ddm::EncodedPackedUInt>(
+                ddm::encode_packed_uint_list(reader, size, mode));
+            check(direct.bytes == encoded.bytes && direct.plan.layout == expected.layout &&
+                  direct.plan.selected_bytes() == size, "reader emission parity");
+            check(std::get<DocumentError>(ddm::encode_packed_uint_list(reader, size - 1, mode)).code ==
+                  Code::resource_limit, "reader emission cap");
             check(actual.layout == expected.layout && actual.selected_bytes() == encoded.bytes.size() &&
                   actual.variable_bytes == expected.variable_bytes && actual.fixed_bytes == expected.fixed_bytes &&
                   actual.run_length_bytes == expected.run_length_bytes &&
@@ -4125,6 +4131,8 @@ void test_reader_plan() {
           independent.variable_bytes == 29 && independent.run_length_bytes == 31,
           "independent reader costs");
     compare(bits, values);
+    check(std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint_list(open(bits))).bytes == bits,
+          "independent mode 8 emission");
     compare(list({9,4,3,3,1,1,2,0,1,1,7,0,0,1,2}), values);
     compare(list({7,4,3,4,1,1,1,1,2,1,0,1,2,0,1,1,1,7}), values);
     auto standard = list({1,4,3,1,1,1,1,2,0,1,1,7});
@@ -4140,6 +4148,8 @@ void test_reader_plan() {
         }
     }
     for (const auto& invalid : {list({1,0,5}), list({1,1,5,1,65}), list({1,1,3,9,0,0,0,0,0,0,0,0,1})}) {
+        check(std::get<DocumentError>(ddm::encode_packed_uint_list(open(invalid))).code ==
+              Code::unsupported_feature, "unsupported emission type or width");
         check(std::get<DocumentError>(ddm::plan_packed_uint_list(open(invalid))).code ==
               Code::unsupported_feature, "unsupported reader type or width");
     }
@@ -4154,6 +4164,8 @@ void test_reader_plan() {
     const auto damaged = list({9,1,3,2,1,1,0,0});
     const auto unused = open(damaged);
     const auto corrupt = unused.validate_all();
+    check(corrupt && std::get<DocumentError>(ddm::encode_packed_uint_list(unused)).code == corrupt->code,
+          "reject unused dictionary entry before emission");
     check(corrupt && std::get<DocumentError>(ddm::plan_packed_uint_list(unused)).code == corrupt->code,
           "unused dictionary entry");
     const std::vector<std::uint64_t> repeated(65535, 42);
@@ -4167,9 +4179,25 @@ void test_reader_plan() {
     check(result.selected_bytes() == runs.bytes.size() && !usage.output_bytes &&
           usage.live_allocated_bytes == baseline.live_allocated_bytes &&
           usage.work >= baseline.work + repeated.size(), "bounded reader plan");
+    check(std::get<DocumentError>(ddm::encode_packed_uint_list(reader)).code == Code::resource_limit &&
+          limits.context->usage().live_allocated_bytes == baseline.live_allocated_bytes,
+          "reader emission output limit");
     limits.context->cancel();
+    check(std::get<DocumentError>(ddm::encode_packed_uint_list(reader)).code == Code::cancelled,
+          "cancel reader emission");
     check(std::get<DocumentError>(ddm::plan_packed_uint_list(reader)).code == Code::cancelled,
           "cancel reader plan");
+    limits.context = Context::create({.max_output_bytes = runs.bytes.size(), .max_live_allocated_bytes = 16384});
+    const auto bounded = open(runs.bytes, limits);
+    const auto before = limits.context->usage();
+    check(std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint_list(bounded)).bytes == runs.bytes &&
+          limits.context->usage().output_bytes == runs.bytes.size() &&
+          limits.context->usage().live_allocated_bytes == before.live_allocated_bytes,
+          "bounded reader emission");
+    limits.context = Context::create({.max_work = usage.work});
+    const auto short_work = open(runs.bytes, limits);
+    check(std::get<DocumentError>(ddm::encode_packed_uint_list(short_work)).code == Code::resource_limit &&
+          !limits.context->usage().output_bytes, "second pass work limit");
     limits.context = Context::create({.max_work = 1024});
     check(std::get<DocumentError>(ddm::plan_packed_uint_list(open(runs.bytes, limits))).code ==
           Code::resource_limit, "reader plan work");
