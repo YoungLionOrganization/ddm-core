@@ -1876,7 +1876,7 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 ###### 6.1.8.2.4. Stream nested trees from known-length leaves with explicit widths
 [DDM-13 evidence](docs/STREAMED-TREES.md) covers src/writer.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
-Nonseekable writer must not invent a trailer; verify output and clean temporary data. Unknown-length nested sources remain open.
+Nonseekable writer must not invent a trailer; verify output and clean temporary data. MAP and SET staging remain open.
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.3.2. Stage EOF-delimited scalar sources for forward output and verified publication
@@ -1885,10 +1885,10 @@ Nonseekable writer must not invent a trailer; verify output and clean temporary 
 [DDM-12 evidence](docs/NESTED-FIELD-IMPORT.md) covers src/storage.cpp and tests/nested_stream.cpp.
 ###### 6.1.8.3.4. Verify and publish newly constructed nested trees
 [DDM-13 evidence](docs/STREAMED-TREES.md) covers src/storage.cpp and tests/nested_stream.cpp.
+###### 6.1.8.3.5. Stage nested trees with independent EOF-delimited leaves
+[DDM-14 evidence](docs/EOF-TREES.md) covers src/storage.cpp, src/writer.cpp and tests/nested_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
-
 Index validation against authoritative framing; fallback policy must not conceal corruption.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 ### 6.2. StandardDDM — lists, mixed roots and nested layouts

@@ -420,7 +420,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
       - [x] 6.1.8.3.2 Stage EOF-delimited scalar sources for forward output and verified publication — [Architecture L1882–L1883](ARCHITECTURE.md#L1882-L1883)
       - [x] 6.1.8.3.3 Import one encoded nested field root after verified staging — [Architecture L1884–L1885](ARCHITECTURE.md#L1884-L1885)
       - [x] 6.1.8.3.4 Verify and publish newly constructed nested trees — [Architecture L1886–L1887](ARCHITECTURE.md#L1886-L1887)
-  - [x] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1888–L1892](ARCHITECTURE.md#L1888-L1892)
+      - [x] 6.1.8.3.5 Stage nested trees with independent EOF-delimited leaves — [Architecture L1888–L1889](ARCHITECTURE.md#L1888-L1889)
+  - [x] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1890–L1892](ARCHITECTURE.md#L1890-L1892)
 
 - [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts — [Architecture L1894–L1896](ARCHITECTURE.md#L1894-L1896)
   - [x] 6.2.1 Read heterogeneous mode 0, homogeneous inline 1 and fixed 2 — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1898–L1902](ARCHITECTURE.md#L1898-L1902)
