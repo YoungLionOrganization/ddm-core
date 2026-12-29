@@ -1325,6 +1325,50 @@ void ordered_headers() {
           out.str()==raw_bytes(empty),"empty optional tree");
 }
 
+void feature_bounds() {
+    for (int i=0;i<12;++i) {
+        std::vector<FeatureEnvelope> options{{0x8001,false,literal({85})},{0x8002,false,literal({102})}};
+        auto catalog=catalog_for(Type::unsigned_integer);
+        auto fields=optional_fields;
+        ReadLimits limits;
+        limits.context=OperationContext::create();
+        switch (i) {
+            case 0: options[0].id=0; break;
+            case 1: options[1].id=options[0].id; break;
+            case 2: options[1].required=true; break;
+            case 3: options[0]={2,true,{}}; break;
+            case 4: break; // competing inputs
+            case 5: limits.max_header_bytes=36; break;
+            case 6: limits.context->cancel(); break;
+            case 7: limits.context=OperationContext::create({.max_live_allocated_bytes=128}); break;
+            case 8: break; // output one byte short
+            case 9: options={catalog}; options[0].required=false; fields[0].type=count_type; break;
+            case 10: options={catalog,catalog}; break;
+            case 11: options.resize(9400); break;
+        }
+        std::istringstream in("*");
+        const std::array nodes{StreamedNode{1,fields[0].type,0,&in,1}};
+        std::ostringstream out;
+        const StreamedTree tree{fields,nodes,i>=9 ? registered_widths : narrow,i==4 ? &catalog : nullptr,options};
+        const auto error=write_standard_tree(tree,out,i==8 ? 40 : 70000,limits);
+        check(error && in.tellg()==0 && out.str().empty() && !limits.context->usage().live_allocated_bytes,
+              "feature preflight");
+        if (i==2 || i==9) check(error->code==Code::unsupported_feature,"required authority");
+        if (i==6) check(error->code==Code::cancelled,"feature cancellation");
+        if (i==11) check(error->code==Code::resource_limit,"feature count");
+    }
+    std::array boundary{FeatureEnvelope{2,false,Bytes(65535-17-7,std::byte{0xaa})}};
+    ReadLimits limits;
+    limits.max_header_bytes=65535;
+    std::ostringstream exact;
+    check(!write_standard_tree({{},{},narrow,nullptr,boundary},exact,65536,limits) &&
+          exact.str().size()==65536 && exact.str().back()==0,"maximum optional header");
+    boundary[0].payload.push_back(std::byte{0});
+    std::ostringstream over;
+    auto error=write_standard_tree({{},{},narrow,nullptr,boundary},over,65537,limits);
+    check(error && error->code==Code::resource_limit && over.str().empty(),"oversized optional header");
+}
+
 void registered_shapes() {
     using N = StreamedNode;
     constexpr auto u = Type::unsigned_integer;
@@ -1981,6 +2025,7 @@ int main(int argc, char** argv) {
     write_collections();
     collection_writes();
     ordered_headers();
+    feature_bounds();
     registered_shapes();
     registered_construction();
     construction();
