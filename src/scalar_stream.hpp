@@ -7,7 +7,7 @@ namespace ddm { struct StreamedScalarField; struct StreamedTree; }
 
 namespace ddm::detail {
 std::optional<DocumentError> stage_tree(
-    StreamedTree tree, std::ostream& output, std::uint64_t cap, const ReadLimits& limits,
+    StreamedTree tree, std::ostream* output, std::uint64_t cap, const ReadLimits& limits,
     OperationContext::TempStorageLease* staging);
 
 std::optional<DocumentError> check_scalar_plan(

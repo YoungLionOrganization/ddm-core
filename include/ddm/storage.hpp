@@ -27,6 +27,12 @@ namespace ddm {
 
 struct StreamedTree;
 
+// Each supplied scalar source ends at EOF. Use zero lengths and distinct
+// binary streams. Null pointers denote empty payloads. Discard output on error.
+[[nodiscard]] std::optional<DocumentError> write_standard_eof_tree(
+    const std::filesystem::path& directory, StreamedTree tree, std::ostream& output,
+    std::uint64_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Construct a StandardDDM 1.1 tree privately and validate it in full
 // before creating the destination. See ddm/writer.hpp for node lifetimes.
 [[nodiscard]] std::optional<DocumentError> publish_standard_tree(

@@ -321,7 +321,7 @@ struct TreePlan {
 } // namespace
 
 std::optional<DocumentError> detail::stage_tree(
-    StreamedTree tree, std::ostream& output, std::uint64_t cap, const ReadLimits& limits,
+    StreamedTree tree, std::ostream* output, std::uint64_t cap, const ReadLimits& limits,
     OperationContext::TempStorageLease* staging) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         using Code = DocumentErrorCode;
@@ -368,6 +368,7 @@ std::optional<DocumentError> detail::stage_tree(
         const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(
             {plan.largest, 64*1024, limits.max_value_bytes, limits.max_reader_allocation_bytes}));
         if (plan.largest && !chunk) plan.reject(Code::resource_limit, {});
+        if (!output) return std::nullopt;  // Structural preflight for EOF sources.
         auto [allocated, buffer_lease] = OperationContext::AllocationLease::acquire(ctx,chunk);
         detail::require_status(allocated);
         if (ctx) {
@@ -377,7 +378,7 @@ std::optional<DocumentError> detail::stage_tree(
         }
         if (staging) detail::require_status(staging->resize_to(total));
         std::vector<std::byte> buffer(chunk);
-        detail::StreamWriteCursor writer(output);
+        detail::StreamWriteCursor writer(*output);
         if (auto error = writer.write_bytes(prefix)) return error;
         for (const auto& frame : plan.frames) {
             const auto& node = frame.node;
@@ -403,7 +404,7 @@ std::optional<DocumentError> detail::stage_tree(
 
 std::optional<DocumentError> write_standard_tree(
     StreamedTree tree, std::ostream& output, std::uint64_t cap, ReadLimits limits) {
-    return detail::stage_tree(tree,output,cap,limits,nullptr);
+    return detail::stage_tree(tree,&output,cap,limits,nullptr);
 }
 
 template<class Field>

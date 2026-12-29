@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -406,7 +407,7 @@ static std::optional<DocumentError> publish_fields(
 std::optional<DocumentError> publish_standard_tree(
     const std::filesystem::path& target, StreamedTree tree, std::uint64_t max_output_bytes, ReadLimits limits) {
     return publish_fields(target, limits, tree.registry.size(), [&](std::ostream& output, auto& lease) {
-        return detail::stage_tree(tree, output, max_output_bytes, limits, &lease);
+        return detail::stage_tree(tree, &output, max_output_bytes, limits, &lease);
     }, &DocumentReader::validate_nested_fields);
 }
 
@@ -467,6 +468,26 @@ ScalarError capture_value(const EofScalarField& field, TemporaryFile& spool,
     return std::nullopt;
 }
 
+template<class Capture>
+ScalarError capture_spool(const std::filesystem::path& directory, TemporaryFile& spool,
+                          std::ifstream& replay, std::uint64_t size,
+                          const std::shared_ptr<OperationContext>& context, Capture capture) {
+    if (directory.empty() || directory.native().find(std::filesystem::path::value_type{}) !=
+            std::filesystem::path::string_type::npos) return io_error();
+    if (auto error = write_temp(directory, {}, spool, context)) return error;
+    {
+        const auto chunk = static_cast<std::size_t>(size);
+        auto [allocated, storage] = OperationContext::AllocationLease::acquire(context, chunk);
+        detail::require_status(allocated);
+        std::vector<std::byte> buffer(chunk);
+        if (auto error = capture(buffer)) return error;
+    }
+    if (!spool.finish()) return io_error();
+    replay.open(spool.path, std::ios::binary);
+    if (!replay) return io_error();
+    return std::nullopt;
+}
+
 template<class Emit>
 ScalarError spool_fields(const std::filesystem::path& directory, std::span<const EofScalarField> fields,
                          std::uint64_t cap, const ReadLimits& limits, Emit emit) {
@@ -490,26 +511,84 @@ ScalarError spool_fields(const std::filesystem::path& directory, std::span<const
         measured.push_back({field.id, field.name, field.type, replay, nonempty ? 1u : 0u});
     }
     if (auto error = detail::check_scalar_plan(measured, cap, context)) return error;
-    if (directory.empty() || directory.native().find(std::filesystem::path::value_type{}) !=
-            std::filesystem::path::string_type::npos) return io_error();
-    if (auto error = write_temp(directory, {}, spool, context)) return error;
-    {
-        const auto chunk = static_cast<std::size_t>(std::min<std::uint64_t>(cap, 64 * 1024));
-        auto [allocated, storage] = OperationContext::AllocationLease::acquire(context, chunk);
-        detail::require_status(allocated);
-        std::vector<std::byte> buffer(chunk);
+    auto capture = [&](std::span<std::byte> buffer) -> ScalarError {
         auto room = cap;
         for (std::size_t i = 0; i < fields.size(); ++i) {
             if (auto error = capture_value(fields[i], spool, buffer, room, measured[i].length, context))
                 return error;
         }
-    }
-    if (!spool.finish()) return io_error();
-    replay.open(spool.path, std::ios::binary);
-    if (!replay) return io_error();
+        return std::nullopt;
+    };
+    if (auto error = capture_spool(directory,spool,replay,std::min<std::uint64_t>(cap,64*1024),
+                                   context,capture)) return error;
     return emit(measured, cap);
 }
+
+template<class Emit>
+ScalarError spool_tree(const std::filesystem::path& directory, StreamedTree tree,
+                       std::uint64_t cap, const ReadLimits& limits, Emit emit) {
+    using Code = DocumentErrorCode;
+    const auto& ctx = limits.context;
+    detail::context_checkpoint(ctx);
+    cap = std::min(cap,limits.max_file_bytes);
+    if (ctx) cap = std::min(cap,ctx->remaining().output_bytes);
+
+    // Retain a private descriptor copy and allow for one stream identity per node.
+    constexpr auto per = sizeof(StreamedNode)+128;
+    if (tree.nodes.size() > limits.max_validation_nodes || tree.nodes.size() > UINT64_MAX/per)
+        return DocumentError{Code::resource_limit,0,std::nullopt};
+    auto [status, metadata] = OperationContext::AllocationLease::acquire(ctx,tree.nodes.size()*per);
+    detail::require_status(status);
+    std::vector<StreamedNode> measured(tree.nodes.begin(),tree.nodes.end());
+    std::set<std::streambuf*> sources;
+    for (auto& node : measured) {
+        detail::context_checkpoint(ctx);
+        if (node.length) return DocumentError{Code::invalid_structure,0,node.id};
+        if (node.input) {
+            if (!node.input->good()) return DocumentError{Code::io_error,0,node.id};
+            if (!sources.insert(node.input->rdbuf()).second)
+                return DocumentError{Code::invalid_structure,0,node.id};
+        }
+        if (node.type==ValueType::boolean || node.type==ValueType::integer ||
+            node.type==ValueType::unsigned_integer) {
+            if (!node.input) return DocumentError{Code::invalid_structure,0,node.id};
+            node.length = 1;
+        }
+    }
+    const StreamedTree plan{tree.registry,measured,tree.widths};
+    if (auto error = detail::stage_tree(plan,nullptr,cap,limits,nullptr)) return error;
+
+    TemporaryFile spool;
+    std::ifstream replay;
+    const auto chunk = std::min<std::uint64_t>({cap,64*1024,limits.max_value_bytes,
+                                                limits.max_reader_allocation_bytes});
+    if (!chunk && !sources.empty()) return DocumentError{Code::resource_limit,0,std::nullopt};
+    auto capture = [&](std::span<std::byte> buffer) -> ScalarError {
+        auto room = cap;
+        std::uint64_t id = 0;
+        for (auto& node : measured) {
+            if (node.id) id = *node.id;
+            if (!node.input) continue;
+            if (auto error = capture_value({id,{},node.type,*node.input},spool,buffer,room,node.length,ctx))
+                return error;
+            node.input = &replay;
+        }
+        return std::nullopt;
+    };
+    if (auto error = capture_spool(directory,spool,replay,chunk,ctx,capture)) return error;
+    return emit(plan,cap);
+}
 } // namespace
+
+std::optional<DocumentError> write_standard_eof_tree(
+    const std::filesystem::path& directory, StreamedTree tree, std::ostream& output,
+    std::uint64_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() {
+        return spool_tree(directory,tree,max_output_bytes,limits,[&](StreamedTree plan,auto cap) {
+            return write_standard_tree(plan,output,cap,limits);
+        });
+    });
+}
 
 std::optional<DocumentError> write_standard_eof_fields(
     const std::filesystem::path& directory, std::span<const EofScalarField> fields,

@@ -577,6 +577,81 @@ void large_tree(const fs::path& dir, std::uint64_t size) {
     check(fs::remove(dst) && fs::remove(dir),"large tree cleanup");
 }
 
+auto eof_nodes(std::istream& first, std::istream& last) {
+    return std::array{StreamedNode{1,Type::list,2}, StreamedNode{{},Type::unsigned_integer,0,&first},
+                      StreamedNode{{},Type::tuple,1}, StreamedNode{{},Type::string,0,&last}};
+}
+
+void eof_tree(const fs::path& dir) {
+    check(fs::create_directory(dir),"EOF tree scratch");
+    Forward a({}), b({});
+    std::istream first(&a), last(&b);
+    a.str("*");
+    b.str("A");
+    first.exceptions(std::ios::badbit|std::ios::failbit|std::ios::eofbit);
+    const auto nodes = eof_nodes(first,last);
+    Pipe pipe;
+    std::ostream sink(&pipe);
+    check(!write_standard_eof_tree(dir,{list_registry,nodes,narrow},sink,34) &&
+          pipe.str()==std::string(reinterpret_cast<const char*>(list.data()),list.size()), "EOF tree list");
+    const std::array defs{FieldDefinition{1,"r",Type::record},FieldDefinition{2,"u",Type::unsigned_integer},
+                          FieldDefinition{3,"v",Type::union_value}};
+    std::istringstream u("\t"), flag("\1");
+    const std::array values{StreamedNode{1,Type::record,1},StreamedNode{2,Type::unsigned_integer,0,&u},
+                            StreamedNode{3,Type::union_value,1},StreamedNode{{},Type::boolean,0,&flag}};
+    std::ostringstream other;
+    check(!write_standard_eof_tree(dir,{defs,values,narrow},other) &&
+          other.str()==std::string(reinterpret_cast<const char*>(record.data()),record.size()), "EOF tree record");
+    std::istringstream number("*"), text("A");
+    auto bad = eof_nodes(number,text);
+    const auto reject = [&](Code code,ReadLimits limits={},std::uint64_t cap=1000) {
+        std::ostringstream out;
+        auto error = write_standard_eof_tree(dir,{list_registry,bad,narrow},out,cap,limits);
+        check(error && error->code==code && number.tellg()==0 && text.tellg()==0 &&
+              out.str().empty() && fs::is_empty(dir),"EOF metadata rejection");
+    };
+    bad[3].length = 1;
+    reject(Code::invalid_structure);
+    bad[3].length = 0;
+    bad[3].input = &number;
+    reject(Code::invalid_structure);
+    bad[3].input = &text;
+    bad[2].children = 2;
+    reject(Code::invalid_structure);
+    bad[2].children = 1;
+    reject(Code::resource_limit,{},32);
+    ReadLimits limits;
+    limits.max_value_depth = 1;
+    reject(Code::resource_limit,limits);
+    limits.max_value_depth = 2;
+    limits.max_validation_nodes = 3;
+    reject(Code::resource_limit,limits);
+    check(write_standard_eof_tree(dir/"missing",{list_registry,bad,narrow},sink)->code==Code::io_error &&
+          number.tellg()==0,"missing scratch");
+    std::ostringstream rejected;
+    text.str(std::string(250,'x'));
+    check(write_standard_eof_tree(dir,{list_registry,bad,narrow},rejected)->code==Code::invalid_width &&
+          rejected.str().empty(),"EOF enclosing width");
+    const std::array dynamic{FieldDefinition{1,"d",Type::dynamic}};
+    std::istringstream euro("\xe2\x82\xac");
+    const std::array nested{StreamedNode{1,Type::list,1},StreamedNode{{},Type::string,0,&euro}};
+    const auto expected = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
+                                 1,1,27,1,'d',1,1,7,17,1,5,3,226,130,172});
+    limits.max_value_bytes = 1;
+    std::ostringstream actual;
+    check(!write_standard_eof_tree(dir,{dynamic,nested,narrow},actual,31,limits) &&
+          actual.str()==std::string(reinterpret_cast<const char*>(expected.data()),expected.size()),
+          "EOF dynamic tree");
+    std::istringstream binary(std::string("x\0",2));
+    const std::array leaf{StreamedNode{1,Type::list,1},StreamedNode{{},Type::string,0,&binary}};
+    std::ostringstream result;
+    check(!write_standard_eof_tree(dir,{list_registry,leaf,narrow},result) &&
+          result.str().ends_with(std::string("x\0",2)), "EOF embedded zero");
+    binary.clear();
+    result.setstate(std::ios::badbit);
+    check(write_standard_eof_tree(dir,{list_registry,leaf,narrow},result)->code==Code::io_error,"EOF sink");
+    check(fs::remove(dir),"EOF tree cleanup");
+}
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -630,6 +705,7 @@ int main(int argc, char** argv) {
     whole_limits();
     budgets();
     check(argc>=2, "scratch directory");
+    eof_tree(argv[1]);
     publish_tree(argv[1]);
     imports(argv[1]);
     large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
