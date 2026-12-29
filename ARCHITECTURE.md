@@ -1873,11 +1873,11 @@ Declare count and byte length before emission or plan compatible staging; incomp
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 ##### 6.1.8.2. Implement chunked field payload write and bounded read
-Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Nested paths and dynamic dispatch remain open.
-
+Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Nested writing remains open.
 ###### 6.1.8.2.1. Stream direct StandardDDM scalar fields with known lengths
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
-
+###### 6.1.8.2.2. Stream scalar leaves through nested StandardDDM field paths
+[DDM-11 evidence](docs/NESTED-SCALAR-STREAMS.md) covers src/document.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
 Nonseekable writer must not invent a trailer; verify output and clean temporary data. Nested staging remains open.
 
