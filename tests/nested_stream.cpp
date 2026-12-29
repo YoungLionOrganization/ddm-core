@@ -35,14 +35,29 @@ const auto record = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,29,0,
 const auto tagged = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,25,0,
     2,1,27,1,'d',2,26,1,'x',2,1,2,3,42,2,2,170,187});
 
-void backed(const Bytes& bytes, std::uint64_t id, Path path, std::optional<Type> type, std::string expected) {
-    for (bool index : {false,true}) {
+struct Forward final : std::stringbuf {
+    explicit Forward(const Bytes& bytes)
+        : std::stringbuf(std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size())+"!",std::ios::in) {}
+    pos_type seekoff(off_type, std::ios_base::seekdir, std::ios_base::openmode) override { return pos_type(-1); }
+    pos_type seekpos(pos_type, std::ios_base::openmode) override { return pos_type(-1); }
+};
+
+void expect_path(const Bytes& bytes, std::uint64_t id, Path path, std::optional<Type> type, std::string expected) {
+    for (int mode : {0,1,2}) {
         ReadLimits limits;
-        limits.index_fields = index;
+        limits.index_fields = mode!=0;
         limits.max_value_bytes = 1;
-        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes,limits));
         std::ostringstream output;
-        auto info = std::get<Info>(reader.stream_scalar_path(id,path,output));
+        Info info;
+        if (mode==2) {
+            Forward source(bytes);
+            std::istream input(&source);
+            info = std::get<Info>(DocumentReader::read_streamed_scalar_path(input,bytes.size(),id,path,output,limits));
+            check(input.get()=='!', "forward exact boundary");
+        } else {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes,limits));
+            info = std::get<Info>(reader.stream_scalar_path(id,path,output));
+        }
         check(info.has_value()==type.has_value() && (!info || (info->type==*type &&
               info->length==expected.size())) && output.str()==expected, "independent nested payload");
     }
@@ -54,6 +69,11 @@ void malformed() {
         std::ostringstream out;
         auto error = std::get<DocumentError>(reader.stream_scalar_path(1,path,out));
         check(error.code==code && error.offset==offset && error.field_id==1, "nested diagnostic");
+        Forward source(bytes);
+        std::istream input(&source);
+        const auto forward = std::get<DocumentError>(DocumentReader::read_streamed_scalar_path(
+            input,bytes.size(),1,path,out));
+        check(forward.code==code && forward.offset==offset && forward.field_id==1, "forward diagnostic");
     };
     auto bad = list;
     bad[32] = std::byte{2};
@@ -75,7 +95,7 @@ void malformed() {
     bad = list;
     bad[33] = std::byte{255};
     reject(bad,{1,0},Code::invalid_utf8,33);
-    backed(bad,1,{0},Type::unsigned_integer,"*"); // Skip invalid sibling payload.
+    expect_path(bad,1,{0},Type::unsigned_integer,"*"); // Skip invalid sibling payload.
     bad = list;
     bad[29] = std::byte{5};
     reject(bad,{0},Code::truncated_input,30);
@@ -89,11 +109,26 @@ void malformed() {
 
 int main() {
     malformed();
-    backed(list,1,{1,0},Type::string,"A");
-    backed(list,1,{0},Type::unsigned_integer,"*");
-    backed(record,1,{2},Type::unsigned_integer,"\t");
-    backed(record,3,{0},Type::boolean,"\1");
-    backed(tagged,1,{},Type::unsigned_integer,"*");
-    backed(record,1,{3},std::nullopt,"");
-    backed(list,9,{0},std::nullopt,"");
+    auto late = record;
+    late[36] = std::byte{1};
+    Forward source(late);
+    std::istream input(&source);
+    std::ostringstream partial;
+    const std::array<std::uint64_t,1> path{2};
+    auto error = std::get<DocumentError>(DocumentReader::read_streamed_scalar_path(
+        input,late.size(),1,path,partial));
+    check(error.code==Code::invalid_structure && error.offset==36 && partial.str()=="\t", "late root ID");
+    const auto values = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
+        1,1,17,1,'x',1,1,10,4,0,0,6,0,1,1,0,5,0});
+    expect_path(values,1,{0},Type::null,"");
+    expect_path(values,1,{1},Type::bytes,"");
+    expect_path(values,1,{2},Type::boolean,std::string(1,'\0'));
+    expect_path(values,1,{3},Type::string,"");
+    expect_path(list,1,{1,0},Type::string,"A");
+    expect_path(list,1,{0},Type::unsigned_integer,"*");
+    expect_path(record,1,{2},Type::unsigned_integer,"\t");
+    expect_path(record,3,{0},Type::boolean,"\1");
+    expect_path(tagged,1,{},Type::unsigned_integer,"*");
+    expect_path(record,1,{3},std::nullopt,"");
+    expect_path(list,9,{0},std::nullopt,"");
 }

@@ -4752,9 +4752,15 @@ ScalarResult DocumentReader::stream_scalar_path(
     return result;
 }
 
+ScalarResult DocumentReader::read_streamed_scalar_path(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+    std::span<const std::uint64_t> path, std::ostream& output, ReadLimits limits) {
+    return read_forward_field(input, file_bytes, id, output, std::move(limits), false, path);
+}
+
 ScalarResult DocumentReader::read_forward_field(
     std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output,
-    ReadLimits limits, bool bytes_only) {
+    ReadLimits limits, bool bytes_only, std::optional<std::span<const std::uint64_t>> path) {
     return detail::translate_document_result([&]() -> ScalarResult {
         detail::context_checkpoint(limits.context);
         // A single pass cannot revisit an index. Scan every frame instead.
@@ -4767,7 +4773,9 @@ ScalarResult DocumentReader::read_forward_field(
         if (auto* error = std::get_if<DocumentError>(&opened)) {
             return std::move(*error);
         }
-        return std::get<DocumentReader>(opened).stream_field_impl(id, output, bytes_only);
+        const auto& reader = std::get<DocumentReader>(opened);
+        if (path) return reader.stream_scalar_path(id, *path, output);
+        return reader.stream_field_impl(id, output, bytes_only);
     });
 }
 

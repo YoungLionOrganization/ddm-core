@@ -336,6 +336,11 @@ public:
     // Discard output on error, including errors after the selected leaf.
     [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_path(
         std::uint64_t id, std::span<const std::uint64_t> path, std::ostream& output) const;
+    // As above, consuming all remaining frames of one known-size root
+    // on success, including a missing path. No seeks or lookahead.
+    [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_path(
+        std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+        std::span<const std::uint64_t> path, std::ostream& output, ReadLimits limits = {});
     // Consume one known-size root, checking all framing and the selected value.
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_field(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
@@ -476,7 +481,8 @@ private:
         std::uint64_t id, std::ostream& output, bool bytes_only) const;
     static DocumentResult<std::optional<ScalarFieldInfo>> read_forward_field(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
-        std::ostream& output, ReadLimits limits, bool bytes_only);
+        std::ostream& output, ReadLimits limits, bool bytes_only,
+        std::optional<std::span<const std::uint64_t>> path = std::nullopt);
     DocumentResult<std::optional<FieldValueView>>
     field_path_view(std::uint64_t id, std::span<const std::uint64_t> path) const;
     bool cacheable_section(std::uint64_t id) const;
