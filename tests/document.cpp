@@ -4087,6 +4087,94 @@ void test_plan_uint() {
           Code::cancelled, "cancel empty plan");
 }
 
+void test_reader_plan() {
+    using Bytes = std::vector<B>;
+    using Layout = ddm::PackedUIntLayout;
+    using Plan = ddm::PackedUIntPlan;
+    using Code = DocumentErrorCode;
+    using Context = ddm::OperationContext;
+    const auto open = [](const Bytes& data, ddm::ReadLimits limits = {}) {
+        return std::get<DocumentReader>(DocumentReader::open_memory(data, limits));
+    };
+    const auto compare = [&](const Bytes& bytes, std::span<const std::uint64_t> values) {
+        const auto reader = open(bytes);
+        for (auto mode : std::array<std::optional<Layout>, 5>{
+                 std::nullopt, Layout::fixed, Layout::variable, Layout::bit_packed, Layout::run_length}) {
+            const auto expected = std::get<Plan>(ddm::plan_packed_uint(values, 4096, {}, {}, mode));
+            const auto size = expected.selected_bytes();
+            const auto actual = std::get<Plan>(ddm::plan_packed_uint_list(reader, size, mode));
+            const auto encoded = std::get<ddm::EncodedPackedUInt>(
+                ddm::encode_packed_uint(values, size, {}, {}, mode));
+            check(actual.layout == expected.layout && actual.selected_bytes() == encoded.bytes.size() &&
+                  actual.variable_bytes == expected.variable_bytes && actual.fixed_bytes == expected.fixed_bytes &&
+                  actual.run_length_bytes == expected.run_length_bytes &&
+                  actual.bit_packed_bytes == expected.bit_packed_bytes, "reader plan parity");
+            check(std::get<DocumentError>(ddm::plan_packed_uint_list(reader, size - 1, mode)).code ==
+                  Code::resource_limit, "reader plan cap");
+        }
+    };
+    const std::array<std::uint64_t, 4> values{1, 1, 256, 7};
+    auto list = [](std::initializer_list<unsigned> body) {
+        Bytes bytes{B{68},B{68},B{77},B{0},B{1},B{1},B{3},B{0},B{1},B{1},B{1},B{1},B{1},B{1},B{17},B{0},B{0}};
+        for (auto n : body) bytes.push_back(static_cast<B>(n));
+        return bytes;
+    };
+    const auto bits = list({8,4,3,9,1,2,0,60,0});
+    const auto independent = std::get<Plan>(ddm::plan_packed_uint_list(open(bits)));
+    check(independent.bit_packed_bytes == 26 && independent.fixed_bytes == 29 &&
+          independent.variable_bytes == 29 && independent.run_length_bytes == 31,
+          "independent reader costs");
+    compare(bits, values);
+    compare(list({9,4,3,3,1,1,2,0,1,1,7,0,0,1,2}), values);
+    compare(list({7,4,3,4,1,1,1,1,2,1,0,1,2,0,1,1,1,7}), values);
+    auto standard = list({1,4,3,1,1,1,1,2,0,1,1,7});
+    standard[6] = B{1};
+    compare(standard, values);
+    compare(list({1,0,3}), {});
+    for (auto count : {255u, 256u}) {
+        std::vector<std::uint64_t> input(count, 1);
+        input.back() = UINT64_MAX;
+        for (auto mode : {Layout::fixed, Layout::variable, Layout::run_length}) {
+            compare(std::get<ddm::EncodedPackedUInt>(
+                ddm::encode_packed_uint(input, 4096, {}, {}, mode)).bytes, input);
+        }
+    }
+    for (const auto& invalid : {list({1,0,5}), list({1,1,5,1,65}), list({1,1,3,9,0,0,0,0,0,0,0,0,1})}) {
+        check(std::get<DocumentError>(ddm::plan_packed_uint_list(open(invalid))).code ==
+              Code::unsupported_feature, "unsupported reader type or width");
+    }
+    const std::array feature{ddm::FeatureEnvelope{513, false, {B{42}}}};
+    const auto tagged = std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint(values, 64, feature));
+    check(std::get<DocumentError>(ddm::plan_packed_uint_list(open(tagged.bytes))).code == Code::unsupported_feature &&
+          std::get<DocumentError>(ddm::plan_packed_uint_list(open(bits), 64, static_cast<Layout>(9))).code ==
+              Code::unsupported_feature, "unsupported feature and request");
+    const auto fields = std::get<DocumentReader>(DocumentReader::open_memory(fixture));
+    check(std::get<DocumentError>(ddm::plan_packed_uint_list(fields)).code == Code::unsupported_feature,
+          "unsupported reader root");
+    const auto damaged = list({9,1,3,2,1,1,0,0});
+    const auto unused = open(damaged);
+    const auto corrupt = unused.validate_all();
+    check(corrupt && std::get<DocumentError>(ddm::plan_packed_uint_list(unused)).code == corrupt->code,
+          "unused dictionary entry");
+    const std::vector<std::uint64_t> repeated(65535, 42);
+    const auto runs = std::get<ddm::EncodedPackedUInt>(ddm::encode_packed_uint(repeated));
+    ddm::ReadLimits limits;
+    limits.context = Context::create({.max_output_bytes = 0, .max_live_allocated_bytes = 16384});
+    const auto reader = open(runs.bytes, limits);
+    const auto baseline = limits.context->usage();
+    const auto result = std::get<Plan>(ddm::plan_packed_uint_list(reader));
+    const auto usage = limits.context->usage();
+    check(result.selected_bytes() == runs.bytes.size() && !usage.output_bytes &&
+          usage.live_allocated_bytes == baseline.live_allocated_bytes &&
+          usage.work >= baseline.work + repeated.size(), "bounded reader plan");
+    limits.context->cancel();
+    check(std::get<DocumentError>(ddm::plan_packed_uint_list(reader)).code == Code::cancelled,
+          "cancel reader plan");
+    limits.context = Context::create({.max_work = 1024});
+    check(std::get<DocumentError>(ddm::plan_packed_uint_list(open(runs.bytes, limits))).code ==
+          Code::resource_limit, "reader plan work");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -4717,6 +4805,7 @@ int main(int argc, char** argv) {
     test_sequence_bits();
     test_packed_widths();
     test_plan_uint();
+    test_reader_plan();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();

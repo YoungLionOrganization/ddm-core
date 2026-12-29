@@ -2790,17 +2790,18 @@ struct PackedUIntMeasurement {
     std::size_t runs;
 };
 
-DocumentResult<PackedUIntMeasurement> measure_packed_uint(
-    std::span<const std::uint64_t> values, std::size_t max_output_bytes,
+template<class Scan>
+DocumentResult<PackedUIntMeasurement> measure_uint_runs(
+    std::size_t entries, std::size_t max_output_bytes,
     std::span<const FeatureEnvelope> features, const std::shared_ptr<OperationContext>& context,
-    std::optional<PackedUIntLayout> requested) {
+    std::optional<PackedUIntLayout> requested, Scan scan) {
     detail::context_checkpoint(context);
     if (requested && *requested != PackedUIntLayout::variable && *requested != PackedUIntLayout::fixed &&
         *requested != PackedUIntLayout::run_length && *requested != PackedUIntLayout::bit_packed) {
         return DocumentError{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
     }
     if (context) {
-        detail::require_status(context->charge_work(values.size()));
+        detail::require_status(context->charge_work(entries));
     }
     constexpr auto overflow = std::numeric_limits<std::size_t>::max();
     const auto sum = [](std::size_t left, std::size_t right) {
@@ -2811,7 +2812,7 @@ DocumentResult<PackedUIntMeasurement> measure_packed_uint(
         std::size_t result = overflow;
         return checked_mul(left, right, result) == BinaryError::none ? result : overflow;
     };
-    const auto count_width = min_uint_width(values.size());
+    const auto count_width = min_uint_width(entries);
     const auto measured_header =
         detail::measure_feature_envelopes(features, detail::bootstrap_size + count_width);
     if (const auto* err = std::get_if<DocumentError>(&measured_header)) {
@@ -2823,18 +2824,19 @@ DocumentResult<PackedUIntMeasurement> measure_packed_uint(
     auto rle_bytes = descriptor + count_width;
     std::size_t runs = 0;
     auto variable_bytes = descriptor;
-    visit_uint_runs(values, context, [&](std::size_t count, std::uint64_t value) {
+    const auto failure = scan([&](std::size_t count, std::uint64_t value) {
         largest = std::max(largest, value);
         variable_bytes = sum(variable_bytes, product(count, count_width + min_uint_width(value)));
         ++runs;
         rle_bytes = sum(rle_bytes, 2 * count_width + min_uint_width(value));
     });
 
+    if (failure) return *failure;
     const auto byte_width = min_uint_width(largest);
     const auto bits = std::max<std::size_t>(1, static_cast<std::size_t>(std::bit_width(largest)));
-    const auto fixed_bytes = sum(descriptor + count_width, product(values.size(), byte_width));
+    const auto fixed_bytes = sum(descriptor + count_width, product(entries, byte_width));
     const auto packed_prefix = descriptor + 1;
-    const auto bit_count = product(values.size(), bits);
+    const auto bit_count = product(entries, bits);
     std::size_t packed_payload = overflow;
     if (bit_count != overflow) {
         static_cast<void>(checked_ceil_div<std::size_t>(bit_count, 8, packed_payload));
@@ -2849,7 +2851,7 @@ DocumentResult<PackedUIntMeasurement> measure_packed_uint(
     consider(PackedUIntLayout::bit_packed, packed_bytes);
     consider(PackedUIntLayout::run_length, rle_bytes);
     // Preserve fixed storage for the empty input in automatic mode.
-    if (requested || !values.empty()) {
+    if (requested || entries != 0) {
         consider(PackedUIntLayout::variable, variable_bytes);
     }
     const auto length = plan.selected_bytes();
@@ -2860,6 +2862,17 @@ DocumentResult<PackedUIntMeasurement> measure_packed_uint(
     return PackedUIntMeasurement{plan, header, count_width, byte_width, bits, runs};
 }
 
+DocumentResult<PackedUIntMeasurement> measure_packed_uint(
+    std::span<const std::uint64_t> values, std::size_t max_output_bytes,
+    std::span<const FeatureEnvelope> features, const std::shared_ptr<OperationContext>& context,
+    std::optional<PackedUIntLayout> requested) {
+    return measure_uint_runs(values.size(), max_output_bytes, features, context, requested,
+        [&](auto visit) -> std::optional<DocumentError> {
+            visit_uint_runs(values, context, visit);
+            return std::nullopt;
+        });
+}
+
 }  // namespace
 
 DocumentResult<PackedUIntPlan> plan_packed_uint(
@@ -2868,6 +2881,55 @@ DocumentResult<PackedUIntPlan> plan_packed_uint(
     std::optional<PackedUIntLayout> requested) {
     return detail::translate_document_result([&]() -> DocumentResult<PackedUIntPlan> {
         const auto result = measure_packed_uint(values, max_output_bytes, features, context, requested);
+        if (const auto* error = std::get_if<DocumentError>(&result)) return *error;
+        return std::get<PackedUIntMeasurement>(result).plan;
+    });
+}
+
+DocumentResult<PackedUIntPlan> plan_packed_uint_list(
+    const DocumentReader& reader, std::size_t max_output_bytes, std::optional<PackedUIntLayout> requested) {
+    return detail::translate_document_result([&]() -> DocumentResult<PackedUIntPlan> {
+        const auto info = reader.info();
+        const DocumentError unsupported{DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+        if (info.root != RootKind::list || !reader.features().empty() ||
+            (info.profile != Profile::packed && info.profile != Profile::standard) ||
+            (info.entry_count == 0 && reader.list_element_type() != ValueType::unsigned_integer)) {
+            return unsupported;
+        }
+        if (info.entry_count > std::numeric_limits<std::size_t>::max()) {
+            return DocumentError{DocumentErrorCode::resource_limit, 0, std::nullopt};
+        }
+        const auto scan = [&](auto visit) -> std::optional<DocumentError> {
+            // Logical traversal cannot see unused dictionary entries.
+            if (info.profile == Profile::packed) {
+                if (const auto error = reader.validate_all()) return error;
+            }
+            std::uint64_t previous = 0;
+            std::size_t count = 0;
+            std::optional<DocumentError> failure;
+            const auto error = reader.visit_list([&](std::uint64_t ordinal, const FieldValue& item) {
+                std::uint64_t value = 0;
+                if (item.type != ValueType::unsigned_integer ||
+                    narrow_uint_le(item.bytes, value) != BinaryError::none) {
+                    failure = unsupported;
+                    failure->path.logical_index = ordinal;
+                    return false;
+                }
+                if (count && previous != value) {
+                    visit(count, previous);
+                    count = 0;
+                }
+                previous = value;
+                ++count;
+                return true;
+            });
+            if (error) return error;
+            if (failure) return failure;
+            if (count) visit(count, previous);
+            return std::nullopt;
+        };
+        const auto result = measure_uint_runs(static_cast<std::size_t>(info.entry_count),
+            max_output_bytes, {}, reader.operation_context(), requested, scan);
         if (const auto* error = std::get_if<DocumentError>(&result)) return *error;
         return std::get<PackedUIntMeasurement>(result).plan;
     });

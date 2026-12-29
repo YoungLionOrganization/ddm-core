@@ -321,6 +321,13 @@ struct EncodedPackedUInt {
     std::shared_ptr<OperationContext> context = {},
     std::optional<PackedUIntLayout> requested = std::nullopt);
 
+// Estimate from a feature-free Standard or Packed list of machine-width
+// UINTs. Uses the reader context and per-value scratch. Packed input is
+// fully validated first, including unreferenced dictionary entries.
+[[nodiscard]] DocumentResult<PackedUIntPlan> plan_packed_uint_list(
+    const DocumentReader& reader, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    std::optional<PackedUIntLayout> requested = std::nullopt);
+
 [[nodiscard]] DocumentResult<EncodedPackedUInt> encode_packed_uint(
     std::span<const std::uint64_t> values, std::size_t max_output_bytes = 64 * 1024 * 1024,
     std::span<const FeatureEnvelope> features = {},
