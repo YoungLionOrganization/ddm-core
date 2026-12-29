@@ -1269,6 +1269,53 @@ struct DecimalSink final : std::streambuf {
     }
 };
 
+void large_opaque(const fs::path& dir,std::uint64_t size) {
+    check(fs::create_directory(dir),"large opaque scratch");
+    const auto dst = dir/"opaque.ddm";
+    const std::array registry{FieldDefinition{1,"d",Type::dynamic}};
+    // 27 header bytes, 9 count and frame bytes, one discriminator.
+    const auto encoded = size+37;
+    for (bool eof : {false,true}) {
+        GeneratedTreeLeaf source;
+        source.limit = size;
+        std::istream input(&source);
+        const std::array nodes{StreamedNode{1,Type::opaque,0,&input,eof ? 0 : size}};
+        const StreamedTree tree{registry,nodes,{1,1,4,1,4}};
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+        auto error = eof ? publish_standard_eof_tree(dst,tree,encoded,limits)
+                         : publish_standard_tree(dst,tree,encoded,limits);
+        check(!error && fs::file_size(dst)==encoded && source.count==size && source.largest==4096,
+              "dynamic opaque size");
+        for (bool forward : {false,true}) {
+            Sink sink;
+            std::ostream out(&sink);
+            Info info;
+            if (forward) {
+                MeteredFile file;
+                check(file.open(dst,std::ios::in|std::ios::binary)!=nullptr,"opaque input");
+                std::istream in(&file);
+                info = std::get<Info>(DocumentReader::read_streamed_scalar_field(in,encoded,1,out,limits));
+                check(in.peek()==std::istream::traits_type::eof() && file.largest==4096,"opaque consumption");
+            } else {
+                auto reader = std::get<DocumentReader>(DocumentReader::open_file(dst,limits));
+                check(!reader.validate_scalar_fields(),"large direct validation");
+                info = std::get<Info>(reader.stream_scalar_path(1,{},out));
+            }
+            check(info && info->type==Type::opaque && info->length==size && sink.count==size &&
+                  sink.largest==4096,"opaque projection");
+        }
+        const auto usage = limits.context->usage();
+        check(!usage.live_allocated_bytes && !usage.temp_storage_bytes &&
+              usage.peak_temp_storage_bytes==encoded+(eof ? size : 0),"opaque scale release");
+        std::cout << "opaque=" << size << " eof=" << eof << " encoded=" << encoded
+                  << " peak=" << usage.peak_allocated_bytes << " temp=" << usage.peak_temp_storage_bytes << '\n';
+        check(fs::remove(dst),"opaque file cleanup");
+    }
+    check(fs::remove(dir),"opaque scale cleanup");
+}
+
 void large_decimal(const fs::path& dir,std::uint64_t size) {
     check(size>4096 && size<=UINT32_MAX-9 && fs::create_directory(dir),"decimal directory");
     const auto payload = dir/"decimal.raw", dst = dir/"decimal.ddm";
@@ -1557,6 +1604,7 @@ int main(int argc, char** argv) {
     collection_limits();
     check(argc>=2,"collection scratch");
     write_opaque(argv[1]);
+    large_opaque(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     write_numbers(argv[1]);
     large_decimal(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     collection_import(argv[1]);
