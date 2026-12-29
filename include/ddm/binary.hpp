@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <variant>
 
 namespace ddm {
 
@@ -80,6 +81,43 @@ template<std::unsigned_integral T>
 [[nodiscard]] BinaryError unpack_uint_bits_at(
     std::span<const std::byte> packed, std::size_t count, std::size_t bits,
     std::size_t ordinal, std::span<std::byte> output) noexcept;
+
+// Separate caller-owned masks for raw buffers only. Each has ceil(count/8)
+// bytes, low bit first, with zero tail padding. Validity implies presence.
+struct UIntMasks {
+    std::span<const std::byte> present;
+    std::span<const std::byte> valid;
+};
+
+enum class UIntSlotState { missing, null_value, value };
+
+// As pack_uint_bits, with one dense slot per ordinal. Missing (0,0) and
+// explicit NULL (1,0) require all-zero slots. Numeric zero uses (1,1).
+// Invalid masks, filler or overlap with the written prefix give invalid_width.
+// Short inputs give truncated_input. No output is modified on failure.
+[[nodiscard]] BinaryError pack_optional_uint_bits(
+    std::span<const std::byte> slots, std::size_t count, std::size_t bits,
+    UIntMasks masks, std::span<std::byte> output) noexcept;
+
+class OptionalUIntView {
+public:
+    // Validate all masks, padding and filler before replacing this view.
+    // Keep all three borrowed buffers alive and unchanged while in use.
+    [[nodiscard]] BinaryError open(std::span<const std::byte> packed,
+                                   std::size_t count, std::size_t bits, UIntMasks masks) noexcept;
+
+    // Only value writes a slot, following unpack_uint_bits_at. The written
+    // prefix must also be disjoint from both masks. Missing and NULL need
+    // no storage. An out-of-range ordinal returns truncated_input.
+    [[nodiscard]] std::variant<UIntSlotState, BinaryError> read(
+        std::size_t ordinal, std::span<std::byte> output) const noexcept;
+
+private:
+    std::span<const std::byte> packed_;
+    UIntMasks masks_;
+    std::size_t count_ = 0;
+    std::size_t bits_ = 0;
+};
 
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {

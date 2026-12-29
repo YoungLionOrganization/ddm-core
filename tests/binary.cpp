@@ -293,9 +293,117 @@ void test_uint_bit_limits() {
           result == std::array{B{99}, B{4}, B{99}, B{99}}, "extraction guards");
 }
 
+void test_optional_uint_bits() {
+    using State = ddm::UIntSlotState;
+    using Bytes = std::vector<B>;
+    ddm::OptionalUIntView view;
+    const std::array slots{B{0}, B{0}, B{0}, B{1}};
+    const std::array present{B{15}}, valid{B{13}};
+    const ddm::UIntMasks masks{present, valid};
+    std::array encoded{B{255}, B{99}};
+    check(ddm::pack_optional_uint_bits(slots, 4, 1, masks, encoded) == none &&
+          encoded == std::array{B{8}, B{99}}, "exact nullable UINT bytes");
+    check(view.open(std::span{encoded}.first(1), 4, 1, masks) == none, "open nullable UINTs");
+    std::array slot{B{99}};
+    check(std::get<State>(view.read(1, slot)) == State::null_value && slot[0] == B{99} &&
+          std::get<State>(view.read(0, slot)) == State::value && slot[0] == B{0} &&
+          std::get<State>(view.read(2, slot)) == State::value && slot[0] == B{0} &&
+          std::get<State>(view.read(3, slot)) == State::value && slot[0] == B{1},
+          "explicit NULL differs from zero");
+
+    constexpr std::size_t count = 19;
+    // Missing, NULL, zero, maximum and patterned values repeat across mask bytes.
+    const Bytes presence{B{222}, B{123}, B{7}}, validity{B{156}, B{115}, B{6}};
+    const ddm::UIntMasks mixed{presence, validity};
+    for (std::size_t bits = 1; bits <= 264; ++bits) {
+        const auto stride = (bits + 7) / 8;
+        Bytes raw(count * stride), expected((count * bits + 7) / 8);
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t b = 0; b < bits; ++b) {
+                if (i % 5 < 3 || (i % 5 == 4 && b % 3 == 0)) continue;
+                raw[i * stride + b / 8] |= static_cast<B>(1u << (b % 8));
+                const auto pos = i * bits + b;
+                expected[pos / 8] |= static_cast<B>(1u << (pos % 8));
+            }
+        }
+        Bytes packed(expected.size(), B{255});
+        check(ddm::pack_optional_uint_bits(raw, count, bits, mixed, packed) == none &&
+              packed == expected, "optional UINT scalar oracle");
+        check(view.open(packed, count, bits, mixed) == none, "open mixed UINTs");
+        for (std::size_t i = count; i-- > 0;) {
+            Bytes out(stride + 1, B{99});
+            const auto state = std::get<State>(view.read(i, out));
+            check(state == (i % 5 == 0 ? State::missing : i % 5 == 1 ? State::null_value : State::value),
+                  "optional UINT ordinal state");
+            if (state == State::value) {
+                check(std::equal(out.begin(), out.end() - 1, raw.data() + i * stride) &&
+                      out.back() == B{99}, "optional UINT payload");
+            } else {
+                check(out == Bytes(stride + 1, B{99}), "nonvalue preserves destination");
+            }
+        }
+    }
+}
+
+void test_optional_uint_errors() {
+    using State = ddm::UIntSlotState;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    std::array present{B{5}}, valid{B{1}};
+    const ddm::UIntMasks masks{present, valid};
+    std::array packed{B{7}, B{0}};
+    const std::array slots{B{7}, B{0}, B{0}};
+    std::array out{B{99}, B{99}};
+    const auto saved = out;
+    ddm::OptionalUIntView view;
+    check(view.open({}, 0, limit, {}) == none &&
+          ddm::pack_optional_uint_bits({}, 0, limit, {}, out) == none &&
+          std::get<BinaryError>(view.read(0, out)) == truncated_input, "empty optional UINTs");
+    check(view.open(packed, 3, 3, masks) == none &&
+          std::get<State>(view.read(1, {})) == State::missing &&
+          std::get<State>(view.read(2, {})) == State::null_value, "nonvalues need no storage");
+    const std::array dirty{B{133}}, outside{B{3}}, dirty_valid{B{129}};
+    for (auto bad : {ddm::UIntMasks{dirty, valid}, ddm::UIntMasks{present, outside},
+                     ddm::UIntMasks{present, dirty_valid}, ddm::UIntMasks{packed, valid}}) {
+        check(view.open(packed, 3, 3, bad) == invalid_width &&
+              ddm::pack_optional_uint_bits(slots, 3, 3, bad, out) == invalid_width &&
+              out == saved, "reject invalid optional masks");
+    }
+    for (const auto& bad : {std::array{B{15}, B{0}}, std::array{B{7}, B{1}}, std::array{B{7}, B{2}}}) {
+        check(view.open(bad, 3, 3, masks) == invalid_width, "reject missing, NULL and tail garbage");
+    }
+    for (const auto& bad : {std::array{B{7}, B{1}, B{0}}, std::array{B{7}, B{0}, B{1}}}) {
+        check(ddm::pack_optional_uint_bits(bad, 3, 3, masks, out) == invalid_width &&
+              out == saved, "reject nonzero raw filler");
+    }
+    check(view.open({}, 3, 3, masks) == truncated_input &&
+          view.open(packed, 3, 3, {}) == truncated_input &&
+          view.open({}, 0, 0, {}) == invalid_width &&
+          view.open({}, limit, 2, {}) == integer_overflow &&
+          ddm::pack_optional_uint_bits({}, limit, 2, {}, out) == integer_overflow &&
+          ddm::pack_optional_uint_bits({}, 3, 3, masks, out) == truncated_input &&
+          ddm::pack_optional_uint_bits(slots, 3, 3, {}, out) == truncated_input &&
+          ddm::pack_optional_uint_bits(slots, 3, 3, masks, std::span{out}.first(1)) == insufficient_output &&
+          ddm::pack_optional_uint_bits(std::array{B{8}, B{0}, B{0}}, 3, 3, masks, out) == integer_overflow &&
+          out == saved, "optional UINT bounds");
+    std::array zeros{B{0}, B{0}, B{0}};
+    check(ddm::pack_optional_uint_bits(zeros, 3, 1, masks, present) == invalid_width &&
+          ddm::pack_optional_uint_bits(zeros, 3, 1, masks, valid) == invalid_width &&
+          ddm::pack_optional_uint_bits(zeros, 3, 1, masks, zeros) == invalid_width &&
+          std::get<BinaryError>(view.read(0, present)) == invalid_width &&
+          std::get<BinaryError>(view.read(0, valid)) == invalid_width &&
+          std::get<BinaryError>(view.read(0, packed)) == invalid_width &&
+          present[0] == B{5} && valid[0] == B{1} && packed[0] == B{7}, "optional overlap");
+    check(std::get<BinaryError>(view.read(limit, out)) == truncated_input &&
+          std::get<BinaryError>(view.read(0, {})) == insufficient_output && out == saved &&
+          std::get<State>(view.read(0, out)) == State::value && out[0] == B{7} && out[1] == B{99},
+          "failed opens preserve optional view");
+}
+
 }  // namespace
 
 int main() {
+    test_optional_uint_bits();
+    test_optional_uint_errors();
     test_uint_bits();
     test_uint_bit_limits();
     test_integer_widths();
