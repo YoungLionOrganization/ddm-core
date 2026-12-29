@@ -1262,19 +1262,38 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
         }
         const auto& stored = std::get<std::vector<FieldValue>>(loaded);
 
-        OperationContext::AllocationLease list_lease;
-        if (limits.context) {
-            if (stored.size() > std::numeric_limits<std::size_t>::max() / sizeof(RecordValueInput)) {
-                return DocumentError{Code::resource_limit, 0, std::nullopt};
+        // Reserve once at the batch high-water mark. Erase and clear
+        // retain capacity, so later inserts can reuse those slots.
+        std::size_t count = stored.size(), peak = count;
+        const auto work = [&](std::size_t units) {
+            if (limits.context) detail::require_status(limits.context->charge_work(units));
+        };
+        work(mutations.size());
+        for (const auto& edit : mutations) {
+            detail::context_checkpoint(limits.context);
+            switch (edit.kind) {
+                case ListMutationKind::append:
+                case ListMutationKind::insert:
+                    if (count >= limits.max_fields || count == std::numeric_limits<std::size_t>::max())
+                        return DocumentError{Code::resource_limit, 0, std::nullopt};
+                    peak = std::max(peak, ++count);
+                    break;
+                case ListMutationKind::erase:
+                    if (count) --count;
+                    break;
+                case ListMutationKind::clear: count = 0; break;
+                case ListMutationKind::move:
+                case ListMutationKind::replace: break;
+                default: return DocumentError{Code::invalid_structure, 0, std::nullopt};
             }
-            auto [status, acquired] = OperationContext::AllocationLease::acquire(
-                limits.context, stored.size() * sizeof(RecordValueInput));
-            detail::require_status(status);
-            list_lease = std::move(acquired);
         }
 
         std::vector<RecordValueInput> items;
-        items.reserve(stored.size());
+        if (peak > items.max_size()) return DocumentError{Code::resource_limit, 0, std::nullopt};
+        auto [status, list_lease] = OperationContext::AllocationLease::acquire(
+            limits.context, peak * sizeof(RecordValueInput));
+        detail::require_status(status);
+        items.reserve(peak);
         for (const auto& entry : stored) {
             items.push_back(RecordValueInput{entry.type, entry.bytes});
         }
@@ -1339,6 +1358,9 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
             if (!expected) {
                 return std::nullopt;
             }
+            if (expected->bytes.size() > limits.max_value_bytes) {
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            }
             const auto& current_item = items[idx];
             const auto exp_can = reader.canonical_bytes(
                 FieldValue{expected->type, {expected->bytes.begin(), expected->bytes.end()}});
@@ -1398,9 +1420,6 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
                     if (const auto err = check_homogeneous(mut.value, mut.allow_heterogeneous_conversion)) {
                         return *err;
                     }
-                    if (limits.context) {
-                        detail::require_status(list_lease.add(sizeof(RecordValueInput)));
-                    }
                     items.push_back(mut.value);
                     break;
                 }
@@ -1417,9 +1436,7 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
                     if (const auto err = check_homogeneous(mut.value, mut.allow_heterogeneous_conversion)) {
                         return *err;
                     }
-                    if (limits.context) {
-                        detail::require_status(list_lease.add(sizeof(RecordValueInput)));
-                    }
+                    work(items.size() - static_cast<std::size_t>(mut.index));
                     items.insert(items.begin() + static_cast<std::ptrdiff_t>(mut.index), mut.value);
                     break;
                 }
@@ -1448,6 +1465,7 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
                     if (const auto err = check_expected_item(idx, mut.expected)) {
                         return *err;
                     }
+                    work(items.size() - idx - 1);
                     items.erase(items.begin() + static_cast<std::ptrdiff_t>(idx));
                     break;
                 }
@@ -1461,9 +1479,11 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
                         return *err;
                     }
                     if (src_idx != dst_idx) {
-                        const auto moving = items[src_idx];
-                        items.erase(items.begin() + static_cast<std::ptrdiff_t>(src_idx));
-                        items.insert(items.begin() + static_cast<std::ptrdiff_t>(dst_idx), moving);
+                        const auto [lo, hi] = std::minmax(src_idx, dst_idx);
+                        work(hi - lo);
+                        const auto first = items.begin() + static_cast<std::ptrdiff_t>(lo);
+                        const auto last = items.begin() + static_cast<std::ptrdiff_t>(hi) + 1;
+                        std::rotate(first, src_idx == lo ? first + 1 : last - 1, last);
                     }
                     break;
                 }
@@ -1479,6 +1499,10 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
 
         std::vector<FieldDefinition> out_registry;
         const auto& stored_registry = reader.field_registry();
+        if (limits.context) {
+            detail::require_status(list_lease.add(stored_registry.size() * sizeof(FieldDefinition)));
+            detail::require_status(list_lease.add(items.size() * sizeof(std::uint64_t)));
+        }
         out_registry.reserve(stored_registry.size());
         for (const auto& def : stored_registry) {
             out_registry.push_back(FieldDefinition{

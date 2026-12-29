@@ -3564,6 +3564,64 @@ void test_ordered_list_edits() {
           DocumentErrorCode::unsupported_feature,"opaque growth rejected");
 }
 
+// 6.2.7.2. Equal output lengths isolate the cost of shifting item views.
+void test_list_edit_budgets() {
+    using Bytes = std::vector<B>;
+    using Kind = ddm::ListMutationKind;
+    using Edit = ddm::ListMutation;
+    using Type = ddm::ValueType;
+    using Code = DocumentErrorCode;
+    using Policy = ddm::WidthGrowthPolicy;
+    const Bytes text{B{'A'}}, other{B{'B'}};
+    const std::vector<ddm::RecordValueInput> items(128,{Type::string,text});
+    const auto source=std::get<Bytes>(ddm::encode_sequence(ddm::Profile::standard,
+        ddm::SequenceLayout::variable,Type::string,items,{1,1,1,1,1}));
+    const auto saved=source;
+    auto run=[&](std::span<const Edit> edits,ddm::OperationLimits caps={},
+                 std::optional<Code> failure={},bool cancel=false) {
+        ddm::ReadLimits limits;
+        limits.max_value_bytes=1;
+        limits.context=ddm::OperationContext::create(caps);
+        if (cancel) limits.context->cancel();
+        auto result=ddm::mutate_standard_list(source,edits,Policy::reencode,65536,limits);
+        const auto usage=limits.context->usage();
+        check(!usage.live_allocated_bytes && source==saved,"list edit release and immutability");
+        if (failure) {
+            const auto* error=std::get_if<DocumentError>(&result);
+            check(error && error->code==*failure,"list edit rejection");
+        } else check(std::holds_alternative<Bytes>(result),"list edit success");
+        return usage;
+    };
+    const std::array same{Edit{Kind::move,0,0}};
+    const std::array far{Edit{Kind::move,0,127}};
+    const auto base=run(same);
+    const auto moved=run(far);
+    check(moved.work==base.work+127 && run(std::array{Edit{Kind::move,127,0}}).work==moved.work &&
+          run(std::array{Edit{Kind::move,0,1}}).work==base.work+1,"list shift budget");
+    run(far,{.max_work=moved.work-1},Code::resource_limit);
+    run(far,{.max_work=moved.work});
+    run(far,{},Code::cancelled,true);
+    const std::array insert{Edit{Kind::insert,0,0,{Type::string,other}}};
+    const auto peak=run(insert);
+    check(peak.work==run(std::array{Edit{Kind::insert,128,0,{Type::string,other}}}).work+128 &&
+          run(std::array{Edit{Kind::erase,0}}).work==run(std::array{Edit{Kind::erase,127}}).work+127,
+          "list insert and erase costs");
+    run(insert,{.max_live_allocated_bytes=peak.peak_allocated_bytes-1},Code::resource_limit);
+    run(insert,{.max_live_allocated_bytes=peak.peak_allocated_bytes});
+    run(insert,{.max_output_bytes=source.size()},Code::resource_limit);
+    run(std::array{insert[0],Edit{Kind::move,0,129}},{},Code::invalid_structure);
+    run(std::array{Edit{static_cast<Kind>(255)}},{},Code::invalid_structure);
+    const Bytes large{B{'A'},B{'B'}};
+    run(std::array{Edit{Kind::erase,0,0,{},ddm::RecordValueInput{Type::string,large}}},
+        {},Code::resource_limit);
+    const std::array batch{insert[0],Edit{Kind::move,0,126},Edit{Kind::move,126,3},
+                           Edit{Kind::erase,1}};
+    auto edited=std::get<Bytes>(ddm::mutate_standard_list(source,batch));
+    auto reader=std::get<DocumentReader>(DocumentReader::open_memory(edited));
+    auto values=std::get<std::vector<ddm::FieldValue>>(reader.list_values());
+    check(values.size()==128 && values[2].bytes==other && values[3].bytes==text,"list move order");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -4188,6 +4246,7 @@ int main(int argc, char** argv) {
     test_schema_capacity();
     test_registry_only_definitions();
     test_ordered_list_edits();
+    test_list_edit_budgets();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();
