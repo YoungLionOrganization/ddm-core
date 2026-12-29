@@ -501,8 +501,108 @@ const auto numbers = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,33,0,
     4,1,4,1,'f',2,7,1,'d',3,8,1,'t',4,9,1,'n',
     4,1,4,0,0,128,63,2,5,2,57,48,1,253,3,1,255,4,1,1});
 
+std::string raw_bytes(const Bytes& bytes) {
+    return std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+}
+
+void decimal_widths() {
+    for (unsigned char width=1; width<=8; ++width) {
+        const auto header = static_cast<unsigned char>(19+2*width);
+        auto bytes = literal({68,68,77,0,1,1,1,0,1,1,width,1,width,0,header,0});
+        auto count = [&](unsigned char n) {
+            bytes.push_back(std::byte{n});
+            bytes.insert(bytes.end(),width-1,std::byte{0});
+        };
+        count(1);
+        bytes.insert(bytes.end(),{std::byte{1},std::byte{7}});
+        count(1);
+        bytes.push_back(std::byte{'d'});
+        count(1);
+        bytes.push_back(std::byte{1});
+        const auto len = bytes.size();
+        count(static_cast<unsigned char>(2*width+2));
+        const auto start = bytes.size();
+        count(1);
+        bytes.push_back(std::byte{255});
+        count(1);
+        bytes.push_back(std::byte{0});
+        whole(bytes);
+        expect_path(bytes,1,{},Type::decimal,raw_bytes(bytes).substr(start));
+        auto huge = bytes;
+        std::fill_n(huge.begin()+static_cast<std::ptrdiff_t>(start),width,std::byte{255});
+        whole(huge,Code::truncated_input,start+width);
+        bytes.resize(bytes.size()-2);
+        bytes[len] = std::byte{static_cast<unsigned char>(2*width)};
+        whole(bytes,Code::truncated_input,start+width+1);
+    }
+}
+
 void numeric_fields() {
+    decimal_widths();
     whole(numbers);
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(numbers));
+    check(!reader.validate_all() && !reader.validate_scalar_fields(),"ordinary numeric fixture");
+    constexpr std::array types{Type::floating,Type::decimal,Type::timestamp,Type::duration};
+    constexpr std::array<std::size_t,4> offsets{36,42,49,52}, sizes{4,5,1,1};
+    for (std::size_t i=0;i<types.size();++i) {
+        const auto expected = raw_bytes(numbers).substr(offsets[i],sizes[i]);
+        expect_path(numbers,i+1,{},types[i],expected);
+        for (int mode : {0,1,2}) {
+            ReadLimits limits;
+            limits.index_fields = mode!=0;
+            limits.max_value_bytes = 1;
+            Forward source(numbers);
+            std::istream input(&source);
+            std::ostringstream out;
+            const auto result = mode==2
+                ? DocumentReader::read_streamed_scalar_field(input,numbers.size(),i+1,out,limits)
+                : std::get<DocumentReader>(DocumentReader::open_memory(numbers,limits)).stream_scalar_field(i+1,out);
+            const auto info = std::get<Info>(result);
+            check(info && info->type==types[i] && info->length==sizes[i] && out.str()==expected &&
+                  (mode!=2 || input.get()=='!'),"direct numeric payload");
+        }
+    }
+    std::ostringstream out;
+    check(std::get<DocumentError>(reader.stream_bytes_field(2,out)).code==Code::unsupported_feature &&
+          out.str().empty(),"DECIMAL is not BYTES");
+    auto bad = numbers;
+    bad[45] = std::byte{0};
+    whole(bad,Code::invalid_structure,46,2);
+    const auto ordinary = std::get<DocumentReader>(DocumentReader::open_memory(bad)).validate_all();
+    check(ordinary && ordinary->code==Code::invalid_structure && ordinary->offset==46,"decimal parity");
+    expect_path(bad,3,{},Type::timestamp,"\xff");
+    bad = numbers;
+    bad[35] = std::byte{3};
+    bad.erase(bad.begin()+39);
+    whole(bad,Code::invalid_structure,36);
+    for (const auto& bits : {literal({0,0,0,128}),literal({1,0,0,0}),literal({0,0,128,127}),
+                             literal({1,0,128,255}),literal({1,0,0,0,0,0,240,127})}) {
+        const auto doc = collection(4,bits);
+        whole(doc);
+        expect_path(doc,1,{},Type::floating,raw_bytes(bits));
+    }
+    for (unsigned char type : std::array<unsigned char,2>{8,9}) {
+        whole(collection(type,{}),Code::invalid_structure,24);
+        expect_path(collection(type,Bytes(17,std::byte{255})),1,{},static_cast<Type>(type),std::string(17,'\xff'));
+    }
+    whole(collection(19,literal({1,4,4,0,0,0,0})),Code::unsupported_feature,27);
+    whole(collection(18,literal({1,7,4,1,1,1,1,0,0})),Code::unsupported_feature,27);
+    whole(collection(7,{}),Code::truncated_input,24);
+    whole(collection(7,literal({0})),Code::invalid_structure,25);
+    whole(collection(7,literal({2,1})),Code::truncated_input,25);
+    whole(collection(7,literal({1,1})),Code::truncated_input,26);
+    whole(collection(7,literal({1,1,1})),Code::truncated_input,27);
+    whole(collection(7,literal({1,1,1,1,0})),Code::invalid_structure,28);
+    const auto dynamic = collection(27,literal({17,1,7,4,1,1,1,2}));
+    whole(dynamic);
+    expect_path(dynamic,1,{0},Type::decimal,"\1\1\1\2");
+    auto legacy = numbers;
+    legacy[5] = std::byte{0};
+    auto old = DocumentReader::open_memory(legacy);
+    if (auto* r = std::get_if<DocumentReader>(&old))
+        check(std::get<DocumentError>(r->stream_scalar_field(1,out)).code==Code::unsupported_feature,
+              "1.0 numeric rejection");
+    else check(std::get<DocumentError>(old).code==Code::unsupported_feature,"1.0 descriptor rejection");
 }
 
 void whole_cases() {
