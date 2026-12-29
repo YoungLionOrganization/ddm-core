@@ -27,12 +27,19 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-21 registered tree construction (6.1.8.2.11 and 6.1.8.3.11)
+
+At `fc24efa0a578e85f7e97d4b77b52ff514dcd11d0e6f1909c5bd3e4a383a48a0c`,
+[registered trees](REGISTERED-TREES.md) preserve local IDs and validate
+base framing for measured and EOF writes and verified publication.
+Custom MAP keys and SET members remain unsupported.
+
 ### DDM-20 registered field streams (6.1.8.2.10 and 6.1.8.3.10)
 
 At `64f3e7f7ca5e3864ca6304d6974ed8b3ffce424bd031ab70b907c34ac55f5e94`,
 [registered streams](REGISTERED-STREAMS.md) use the local definition's
 base for validation, return the selected local ID and preserve the
-registry on import. New custom tree construction remains open.
+registry on import.
 
 ### DDM-19 opaque streams and dynamic scalars (6.1.8.2.9 and 6.1.8.3.9)
 

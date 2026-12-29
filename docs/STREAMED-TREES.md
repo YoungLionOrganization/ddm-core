@@ -62,7 +62,7 @@ Insufficient widths fail without automatic growth. Short input, invalid
 scalar content, cancellation or failed output can leave an external
 prefix. Discard it and retry with fresh sources. Neither endpoint needs
 to seek. For unknown lengths use [EOF trees](EOF-TREES.md). See [MAP and SET](STREAMED-COLLECTIONS.md)
-for collection nodes. Custom types remain unsupported.
+for collection nodes. See [registered trees](REGISTERED-TREES.md) for custom types.
 
 ## Budgets and publication
 

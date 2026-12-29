@@ -45,7 +45,7 @@ a custom type. No registry inheritance or external handler is involved.
 Selection can skip invalid sibling content. Discard the sink prefix
 after an error. Use [full validation and import](NESTED-FIELD-IMPORT.md)
 to check all values and preserve the registry and framing exactly.
-Creating new custom declarations with streamed writers remains open.
+See [registered trees](REGISTERED-TREES.md) for constructing new declarations.
 
 ## Evidence for 6.1.8.2.10 and 6.1.8.3.10
 
