@@ -3975,6 +3975,83 @@ struct DocumentReader::State {
         return selected;
     }
 
+    // The parent scanner already checked the extent. Bound every child
+    // header and payload to that extent, even when more file bytes follow.
+    std::optional<ScalarFieldInfo> stream_path(
+        std::uint64_t raw, Extent extent, std::span<const std::uint64_t> path,
+        std::ostream& output, std::size_t depth, std::uint64_t& work,
+        std::uint64_t& index_bytes) const {
+        auto cursor = extent.offset;
+        const auto end = cursor + extent.length;
+        auto next = [&](std::size_t width) {
+            if (width > end - cursor) fail(Code::truncated_input, cursor);
+            return read_uint(cursor, width);
+        };
+        checkpoint(cursor);
+        if (limits.context) {
+            detail::require_status(limits.context->check_recursion(depth), cursor);
+            detail::require_status(limits.context->charge_nodes(1), cursor);
+        }
+        if (raw == static_cast<unsigned>(ValueType::dynamic)) {
+            if (!version.minor) fail(Code::unsupported_feature, cursor);
+            raw = next(type_width);
+            if (raw == static_cast<unsigned>(ValueType::dynamic))
+                fail(Code::unsupported_feature, extent.offset);
+        }
+        if (raw > 0xff || !supported_type(static_cast<ValueType>(raw)))
+            fail(Code::unsupported_feature, extent.offset);
+        if (path.empty()) {
+            const auto length = end - cursor;
+            const auto scalar = detail::scalar_type(raw, length, cursor);
+            if (limits.context) detail::require_status(limits.context->charge_work(length), cursor);
+            stream_extent({cursor, length}, &output, scalar);
+            return ScalarFieldInfo{scalar, length};
+        }
+        const auto type = static_cast<ValueType>(raw);
+        const bool record = type == ValueType::record;
+        if (!composite(type)) fail(Code::invalid_structure, cursor);
+        if (type == ValueType::map || type == ValueType::set) fail(Code::unsupported_feature, cursor);
+        const auto count = type == ValueType::union_value ? 1 : next(length_width);
+        if (count > limits.max_fields) fail(Code::resource_limit, cursor);
+        OperationContext::AllocationLease lease;
+        if (record && limits.context) {
+            auto [status, acquired] = OperationContext::AllocationLease::acquire(limits.context, 0);
+            detail::require_status(status, cursor);
+            lease = std::move(acquired);
+        }
+        std::unordered_set<std::uint64_t> seen;
+        std::optional<ScalarFieldInfo> result;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const auto entry = cursor;
+            spend_work(work, 1, entry);
+            auto key = i;
+            std::uint64_t child;
+            if (record) {
+                key = next(id_width);
+                const auto* def = find_field_def(key);
+                if (!def) fail(Code::invalid_structure, entry);
+                ValidationBudget::spend(index_bytes, 128, entry);
+                if (limits.context) detail::require_status(lease.add(128), entry);
+                if (!seen.insert(key).second) fail(Code::invalid_structure, entry);
+                child = def->type_id;
+            } else {
+                child = next(type_width);
+            }
+            const auto length = next(length_width);
+            if (length > end - cursor) fail(Code::truncated_input, cursor);
+            if (!admitted_type_number(child)) fail(Code::unsupported_feature, cursor);
+            if (key == path.front()) {
+                result = stream_path(child, {cursor, length}, path.subspan(1), output, depth + 1,
+                                     work, index_bytes);
+            } else if (forward) {
+                stream_extent({cursor, length}, nullptr);
+            }
+            cursor += length;
+        }
+        if (cursor != end) fail(Code::invalid_structure, cursor);
+        return result;
+    }
+
     std::optional<FieldValue> scan(std::optional<std::uint64_t> target) const {
         return scan(target, [&](auto, auto type, auto offset, auto length) { return read_value(type, offset, length); });
     }
@@ -4652,6 +4729,28 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
 }
 
 using ScalarResult = DocumentResult<std::optional<ScalarFieldInfo>>;
+
+ScalarResult DocumentReader::stream_scalar_path(
+    std::uint64_t id, std::span<const std::uint64_t> path, std::ostream& output) const {
+    const auto& s = *state_;
+    auto result = detail::translate_document_result([&]() -> ScalarResult {
+        s.checkpoint();
+        if (s.root != RootKind::fields || s.profile != Profile::standard)
+            fail(Code::invalid_structure, 13);
+        if (path.size() > std::min<std::size_t>(s.limits.max_value_depth, 256))
+            fail(Code::resource_limit, s.body);
+        auto work = s.limits.max_canonical_work;
+        auto index_bytes = s.limits.max_reader_allocation_bytes;
+        std::optional<ScalarFieldInfo> selected;
+        static_cast<void>(s.scan(id, [&](auto, auto raw, auto offset, auto length) {
+            selected = s.stream_path(raw, {offset, length}, path, output, 0, work, index_bytes);
+            return true;
+        }));
+        return selected;
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) s.annotate_error(*error);
+    return result;
+}
 
 ScalarResult DocumentReader::read_forward_field(
     std::istream& input, std::uint64_t file_bytes, std::uint64_t id, std::ostream& output,

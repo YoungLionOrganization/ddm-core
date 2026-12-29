@@ -331,6 +331,11 @@ public:
     // discard any prefix. max_value_bytes bounds each transfer.
     [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_field(
         std::uint64_t id, std::ostream& output) const;
+    // RECORD field IDs or zero-based LIST, TUPLE and UNION positions.
+    // Resolve DYNAMIC tags. Validate selected framing and the scalar leaf.
+    // Discard output on error, including errors after the selected leaf.
+    [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_path(
+        std::uint64_t id, std::span<const std::uint64_t> path, std::ostream& output) const;
     // Consume one known-size root, checking all framing and the selected value.
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_field(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
