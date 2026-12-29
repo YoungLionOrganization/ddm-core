@@ -107,6 +107,60 @@ struct Sink final : std::streambuf {
     }
 };
 
+struct MeteredFile final : std::filebuf {
+    std::streamsize largest{};
+    std::streamsize xsgetn(char* data, std::streamsize size) override {
+        largest = std::max(largest,size);
+        return std::filebuf::xsgetn(data,size);
+    }
+};
+
+void scale_whole(const fs::path& file, std::uint64_t encoded) {
+    const auto dst = file.parent_path() / "copy.ddm";
+    for (int mode : {0,1,2}) {
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,
+            .max_materialized_bytes=128,.max_temp_storage_bytes=encoded});
+        std::uint64_t traced = 0;
+        std::size_t largest = 0;
+        limits.trace_read = [&](auto, std::size_t n) {
+            traced += n;
+            largest = std::max(largest,n);
+        };
+        if (!mode) {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
+            check(!reader.validate_nested_fields(), "large backed validation");
+        } else {
+            MeteredFile source;
+            check(source.open(file,std::ios::in|std::ios::binary)!=nullptr, "metered input");
+            std::istream input(&source);
+            auto error = mode==1 ? DocumentReader::validate_streamed_fields(input,encoded,limits)
+                                 : import_standard_fields(dst,input,encoded,limits);
+            check(!error && input.peek()==std::istream::traits_type::eof(), "large stream consumed");
+            largest = std::max(largest,static_cast<std::size_t>(source.largest));
+        }
+        auto usage = limits.context->usage();
+        check((mode==1 || traced==encoded) && largest==4096 && !usage.live_allocated_bytes &&
+              !usage.temp_storage_bytes && usage.peak_temp_storage_bytes==(mode==2 ? encoded : 0) &&
+              usage.output_bytes==(mode==2 ? encoded : 0), "full bounded transfers");
+        std::cout << "whole=" << mode << " encoded=" << encoded << " peak=" << usage.peak_allocated_bytes
+                  << " largest=" << largest << " scratch=" << usage.peak_temp_storage_bytes
+                  << " work=" << usage.work << '\n';
+    }
+    {
+        std::ifstream original(file,std::ios::binary), copy(dst,std::ios::binary);
+        check(fs::file_size(dst)==encoded, "exact import size");
+        std::array<char,4096> a{}, b{};
+        for (std::uint64_t pos=0; pos<encoded; pos+=a.size()) {
+            const auto n = static_cast<std::streamsize>(std::min<std::uint64_t>(encoded-pos,a.size()));
+            check(original.read(a.data(),n) && copy.read(b.data(),n) &&
+                  std::equal(a.begin(),a.begin()+n,b.begin()), "large byte identity");
+        }
+    }
+    check(fs::remove(dst), "remove import");
+}
+
 void scale(const fs::path& dir, std::uint64_t size) {
     check(size>4096 && size<=(UINT32_MAX-14)/2 && fs::create_directory(dir), "scale parameters");
     const auto file = dir/"list.ddm";
@@ -132,6 +186,7 @@ void scale(const fs::path& dir, std::uint64_t size) {
     }
     const auto encoded = fs::file_size(file);
     check(encoded==50+size*2, "independent encoded size");
+    scale_whole(file,encoded);
     const std::array<std::uint64_t,1> path{1};
     for (bool forward : {false,true}) {
         ReadLimits limits;
