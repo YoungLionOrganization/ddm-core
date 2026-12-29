@@ -1879,12 +1879,12 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
-Nonseekable writer must not invent a trailer; verify output and clean temporary data. Unknown-length input remains open.
+Nonseekable writer must not invent a trailer; verify output and clean temporary data. Nested staging remains open.
 
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
-
-
+###### 6.1.8.3.2. Stage EOF-delimited scalar sources for forward output and verified publication
+[DDM-10 evidence](docs/EOF-SCALAR-SOURCES.md) covers src/storage.cpp, src/writer.cpp and tests/scalar_stream.cpp.
 #### 6.1.9. Add optional field indexes and deterministic lookup behavior
 
 Index validation against authoritative framing; fallback policy must not conceal corruption.

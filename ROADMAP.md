@@ -414,6 +414,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
       - [x] 6.1.8.2.1 Stream direct StandardDDM scalar fields with known lengths — [Architecture L1878–L1879](ARCHITECTURE.md#L1878-L1879)
     - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1881–L1882](ARCHITECTURE.md#L1881-L1882)
       - [x] 6.1.8.3.1 Verify staged scalar roots before create-only publication — [Architecture L1884–L1885](ARCHITECTURE.md#L1884-L1885)
+      - [x] 6.1.8.3.2 Stage EOF-delimited scalar sources for forward output and verified publication — [Architecture L1886–L1887](ARCHITECTURE.md#L1886-L1887)
   - [x] 6.1.9 Add optional field indexes and deterministic lookup behavior — [Architecture L1888–L1892](ARCHITECTURE.md#L1888-L1892)
 
 - [ ] 6.2 StandardDDM — lists, mixed roots and nested layouts — [Architecture L1894–L1896](ARCHITECTURE.md#L1894-L1896)

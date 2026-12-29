@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-10 unknown-length scalar sources (6.1.8.3.2)
+
+[EOF sources](EOF-SCALAR-SOURCES.md) at 28097a6 accept one stream per
+direct field. A shared private spool supplies the existing encoder for
+forward output and verified fresh publication. The 8,388,611-byte case
+used 65,616 peak charged live bytes and 16,777,258 temporary bytes.
+Nested staging remains open.
+
 ### DDM-09 bounded scalar streams (6.1.8.2.1 and 6.1.8.3.1)
 
 [API and measurements](SCALAR-STREAMS.md) at ac24121 cover direct
