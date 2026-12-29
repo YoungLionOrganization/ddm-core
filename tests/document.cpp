@@ -3491,6 +3491,79 @@ void test_persistent_type_registry() {
           DocumentErrorCode::invalid_structure, "reject duplicate logical type identity");
 }
 
+// 6.2.7.1. Independent list-registry.md and an ordered envelope derivative.
+void test_ordered_list_edits() {
+    using Bytes = std::vector<B>;
+    using Layout = ddm::SequenceLayout;
+    using Kind = ddm::ListMutationKind;
+    using Type = ddm::ValueType;
+    constexpr auto golden = std::to_array<unsigned char>({
+        68,68,77,0,1,1,1,0,1,1,1,1,1,1,34,0,0,
+        1,0,1,10,0,0,0,1,2,5,5,1,115,9,3,1,110,
+        0,1,16,8,2,9,2,0,1,5,1,65});
+    const auto bytes = std::as_bytes(std::span{golden});
+    const Bytes original(bytes.begin(),bytes.end());
+    check(std::get<Bytes>(ddm::mutate_standard_list(original,{}))==original,"list registry fixture");
+    Bytes ordered=original;
+    const Bytes before{B{254},B{255},B{0},B{2},B{0},B{0},B{0},B{0},B{255}};
+    const Bytes after{B{8},B{0},B{0},B{0},B{0},B{0},B{0}};
+    ordered.insert(ordered.begin()+34,after.begin(),after.end());
+    ordered.insert(ordered.begin()+17,before.begin(),before.end());
+    ordered[14]=B{50};
+    check(std::get<Bytes>(ddm::mutate_standard_list(ordered,{}))==ordered,"ordered list no-op");
+    const auto source=std::get<DocumentReader>(DocumentReader::open_memory(ordered));
+    Bytes first(original.end()-8,original.end()), second=first;
+    second.back()=B{66};
+    const std::array append{ddm::ListMutation{Kind::append,0,0,{Type::record,second}}};
+    for (auto mode : {Layout::heterogeneous,Layout::variable,Layout::fixed,Layout::adaptive,Layout::offsets}) {
+        auto packed=std::get<Bytes>(ddm::repack_sequence(source,ddm::Profile::standard,mode));
+        auto edited=std::get<Bytes>(ddm::mutate_standard_list(packed,append));
+        check(edited.size()>50 && std::equal(ordered.begin(),ordered.begin()+50,edited.begin()) &&
+              edited[50]==static_cast<B>(mode),"ordered list edit header");
+        auto reader=std::get<DocumentReader>(DocumentReader::open_memory(edited));
+        auto values=std::get<std::vector<ddm::FieldValue>>(reader.list_values());
+        check(!reader.validate_all() && values.size()==2 && values[0].bytes==first &&
+              values[1].bytes==second && values[1].type==Type::record,"ordered list items");
+        if (mode==Layout::heterogeneous) {
+            auto expected=ordered;
+            expected[51]=B{2};
+            expected.insert(expected.end(),{B{16},B{8}});
+            expected.insert(expected.end(),second.begin(),second.end());
+            check(edited==expected,"ordered list full bytes");
+        }
+    }
+    auto malformed=ordered;
+    malformed[34]=B{3}; // descriptor declaration count exceeds available bytes
+    check(std::holds_alternative<DocumentError>(ddm::mutate_standard_list(malformed,append)),
+          "malformed ordered metadata");
+    const std::array types{ddm::TypeDefinition{300,{B{2}},1,Type::unsigned_integer,"org.test","Count"}};
+    const auto catalog=std::get<ddm::FeatureEnvelope>(ddm::encode_type_registry({{B{1}},4},types));
+    const ddm::FeatureEnvelope registry{1,true,{B{1},B{2},B{5},B{5},B{0},B{1},B{115},
+                                                B{9},B{3},B{0},B{1},B{110}}};
+    const std::vector<ddm::RecordValueInput> full(255,{Type::record,first});
+    auto make_full=[&](std::span<const ddm::FeatureEnvelope> features) {
+        return std::get<Bytes>(ddm::encode_sequence(ddm::Profile::standard,Layout::variable,
+            Type::record,full,{1,2,1,1,1},65536,features));
+    };
+    auto narrow=make_full(std::array{catalog,registry});
+    check(std::get<DocumentError>(ddm::mutate_standard_list(narrow,append,ddm::WidthGrowthPolicy::reject)).code==
+          DocumentErrorCode::invalid_width,"ordered reject growth");
+    const auto grown=std::get<Bytes>(ddm::mutate_standard_list(narrow,append));
+    auto widened=std::get<DocumentReader>(DocumentReader::open_memory(grown));
+    auto sequence=widened.features();
+    const Bytes descriptor{B{1},B{2},B{0},B{5},B{5},B{0},B{1},B{0},B{115},
+                           B{9},B{3},B{0},B{1},B{0},B{110}};
+    auto values=std::get<std::vector<ddm::FieldValue>>(widened.list_values());
+    check(!widened.validate_all() && widened.info().length_width==2 && sequence.size()==2 &&
+          sequence[0].id==2 && sequence[0].required && sequence[0].payload==catalog.payload &&
+          sequence[1].id==1 && sequence[1].required && sequence[1].payload==descriptor &&
+          values.size()==256 && values.front().bytes.back()==B{65} && values.back().bytes.back()==B{66},
+          "ordered registry growth");
+    auto opaque=make_full(std::array{ddm::FeatureEnvelope{17,false,{}},registry});
+    check(std::get<DocumentError>(ddm::mutate_standard_list(opaque,append)).code==
+          DocumentErrorCode::unsupported_feature,"opaque growth rejected");
+}
+
 void test_registered_sequence() {
     constexpr auto golden = std::to_array<unsigned char>({
         0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 30, 0,
@@ -4114,6 +4187,7 @@ int main(int argc, char** argv) {
     test_general_sequence_writer();
     test_schema_capacity();
     test_registry_only_definitions();
+    test_ordered_list_edits();
     test_registered_sequence();
     test_standard_mutation();
     test_standard_registry_edits();

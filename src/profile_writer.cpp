@@ -918,7 +918,8 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
     std::span<const FeatureEnvelope> features = {},
     std::shared_ptr<OperationContext> context = {},
     FormatVersion version = {1, 1},
-    ReadLimits verification = {}) {
+    ReadLimits verification = {},
+    std::span<const FeatureEnvelope> preceding_registry = {}) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         ProfileOutput output(max_output_bytes, std::move(context));
         const bool heterogeneous = layout == SequenceLayout::heterogeneous;
@@ -936,6 +937,7 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
         };
         output.bootstrap(profile, RootKind::list, widths, version);
         if (!registry.empty()) {
+            output.feature_envelopes(preceding_registry);
             output.number(2, detail::list_registry_feature);
             output.number(1, 1);
             const auto extent = output.position();
@@ -1484,10 +1486,13 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
         }
 
         bool has_opaque_feature = false;
-        std::vector<FeatureEnvelope> extra_features;
+        const auto features = reader.features();
+        std::size_t registry_index = features.size();
         std::uint64_t extra_features_bytes = 0;
-        for (const auto& feature : reader.features()) {
+        for (std::size_t i = 0; i < features.size(); ++i) {
+            const auto& feature = features[i];
             if (feature.required && feature.id == detail::list_registry_feature) {
+                registry_index = i;
                 continue;
             }
             if (!feature.required || feature.id != detail::type_registry_feature) {
@@ -1497,7 +1502,6 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
                 !detail::checked_add_u64(extra_features_bytes, feature.payload.size(), max_output_bytes)) {
                 return DocumentError{Code::resource_limit, info.header_bytes, std::nullopt};
             }
-            extra_features.push_back(feature);
         }
 
         const MetadataWidths current{info.id_width, info.type_width, info.length_width,
@@ -1697,9 +1701,17 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
             }
         }
 
+        // Only width changes require rebuilding the descriptor. Split the
+        // validated header around its original slot without copying payloads.
+        if (widened && registry_index < features.size()) {
+            return encode_sequence_body(
+                Profile::standard, target_layout, declared_type, items, out_registry,
+                candidate, max_output_bytes, features.subspan(registry_index + 1),
+                limits.context, reader.version(), limits, features.first(registry_index));
+        }
         return encode_sequence_body(
-            Profile::standard, target_layout, declared_type, items, out_registry,
-            candidate, max_output_bytes, extra_features, limits.context, reader.version(), limits);
+            Profile::standard, target_layout, declared_type, items, {},
+            candidate, max_output_bytes, features, limits.context, reader.version(), limits);
     });
 }
 
