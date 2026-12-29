@@ -450,17 +450,18 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 6.2.7.2 Bound batch metadata and charge item shifts before list edits — [Architecture L1948–L1949](ARCHITECTURE.md#L1948-L1949)
     - [x] 6.2.7.3 Separate list expansion and wire output limits during editing and repacking — [Architecture L1950–L1951](ARCHITECTURE.md#L1950-L1951)
     - [x] 6.2.7.4 Bound comparison work and dictionary storage for compressed list output — [Architecture L1952–L1953](ARCHITECTURE.md#L1952-L1953)
+    - [x] 6.2.7.5 Convert homogeneous UINT lists to bounded PackedDDM mode 8 output — [Architecture L1954–L1955](ARCHITECTURE.md#L1954-L1955)
 
 
 ## 7. SchemaDDM
 
-- [ ] 7.1 SchemaDDM (0x02) — physical records — [Architecture L1957–L1958](ARCHITECTURE.md#L1957-L1958)
-  - [x] 7.1.1 Read/write fixed and inline mode 5 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1959–L1961](ARCHITECTURE.md#L1959-L1961)
-  - [x] 7.1.2 Read/write presence/validity mode 6 and defaults mode 7 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1963–L1965](ARCHITECTURE.md#L1963-L1965)
-  - [x] 7.1.3 Read/write fixed prefix and offset tail mode 8 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1967–L1969](ARCHITECTURE.md#L1967-L1969)
-  - [x] 7.1.4 Read/write bounded capacity/overflow mode 9 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1970–L1972](ARCHITECTURE.md#L1970-L1972)
-  - [x] 7.1.5 Read/write hybrid presence/capacity mode 12 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1973–L1975](ARCHITECTURE.md#L1973-L1975)
-  - [ ] 7.1.6 Complete independently verified exact writer vectors for every physical layout — [Architecture L1977–L1981](ARCHITECTURE.md#L1977-L1981)
+- [ ] 7.1 SchemaDDM (0x02) — physical records — [Architecture L1959–L1960](ARCHITECTURE.md#L1959-L1960)
+  - [x] 7.1.1 Read/write fixed and inline mode 5 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1961–L1963](ARCHITECTURE.md#L1961-L1963)
+  - [x] 7.1.2 Read/write presence/validity mode 6 and defaults mode 7 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1965–L1967](ARCHITECTURE.md#L1965-L1967)
+  - [x] 7.1.3 Read/write fixed prefix and offset tail mode 8 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1969–L1971](ARCHITECTURE.md#L1969-L1971)
+  - [x] 7.1.4 Read/write bounded capacity/overflow mode 9 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1972–L1974](ARCHITECTURE.md#L1972-L1974)
+  - [x] 7.1.5 Read/write hybrid presence/capacity mode 12 — baseline evidence: src/profile_writer.cpp; src/schema.cpp; src/schema_catalog.cpp; tests/document.cpp — [Architecture L1975–L1977](ARCHITECTURE.md#L1975-L1977)
+  - [ ] 7.1.6 Complete independently verified exact writer vectors for every physical layout — [Architecture L1979–L1981](ARCHITECTURE.md#L1979-L1981)
   - [x] 7.1.7 Implement record-level insert/update/delete and overflow relocation — [local evidence](docs/IMPLEMENTATION-STATUS.md#indexed-schema-records) — [Architecture L1983–L1987](ARCHITECTURE.md#L1983-L1987)
     - [x] 7.1.7.1 Implement record append/insert and delete — [verified row editing](docs/IMPLEMENTATION-STATUS.md#schema-record-edits) — [Architecture L1989–L1993](ARCHITECTURE.md#L1989-L1993)
     - [x] 7.1.7.2 Implement fixed/variable field replacement — [verified row editing](docs/IMPLEMENTATION-STATUS.md#schema-record-edits) — [Architecture L1995–L1999](ARCHITECTURE.md#L1995-L1999)

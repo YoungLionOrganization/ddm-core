@@ -1951,6 +1951,8 @@ Reject representation-incompatible NULL, missing or opaque features before write
 [DDM-24 evidence](docs/SEQUENCE-BUDGETS.md) covers src/document.cpp, src/profile_writer.cpp and tests/document.cpp.
 ##### 6.2.7.4. Bound comparison work and dictionary storage for compressed list output
 [DDM-24 evidence](docs/SEQUENCE-BUDGETS.md) covers src/document.cpp, src/profile_writer.cpp and tests/document.cpp.
+##### 6.2.7.5. Convert homogeneous UINT lists to bounded PackedDDM mode 8 output
+[DDM-25 evidence](docs/BIT-PACKED-SEQUENCES.md) covers src/profile_writer.cpp, src/packed_bits.hpp, tests/document.cpp and tests/inspect.py.
 
 ## 7. SchemaDDM
 
@@ -1975,9 +1977,7 @@ Separate presence, validity, capacity and overflow; independent fixture document
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 7.1.6. Complete independently verified exact writer vectors for every physical layout
-
 Each mode needs positive, negative, zero-record, boundary widths and malformed descriptor cases.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 7.1.7. Implement record-level insert/update/delete and overflow relocation

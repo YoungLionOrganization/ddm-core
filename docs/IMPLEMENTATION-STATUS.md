@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-25 bit-packed UINT conversion (6.2.7.5)
+
+At `91bfb1598b13ba5706126b9ca08f48aa65b070041d87dcb23c0c53006fe8d86a`,
+[generic sequence writing and repacking](BIT-PACKED-SEQUENCES.md)
+support explicit PackedDDM mode 8 through C++ and ddm-inspect.
+Values must fit 64 significant bits. Readback removes high zero padding.
+
 ### DDM-24 sequence budgets (6.2.7.3 and 6.2.7.4)
 
 At `36145384c14b1138544c8ed7208b186235ac8e6aefe52fb4bd2bc7f2d92b3855`,
