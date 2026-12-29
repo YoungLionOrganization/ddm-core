@@ -147,7 +147,7 @@ void scale_whole(const fs::path& file, std::uint64_t encoded) {
               !usage.temp_storage_bytes && usage.peak_temp_storage_bytes==(mode==2 ? encoded : 0) &&
               usage.output_bytes==(mode==2 ? encoded : 0), "full bounded transfers");
         std::cout << "whole=" << mode << " encoded=" << encoded << " peak=" << usage.peak_allocated_bytes
-                  << " largest=" << largest << " scratch=" << usage.peak_temp_storage_bytes
+                  << " materialized=" << usage.materialized_bytes << " largest=" << largest << " scratch=" << usage.peak_temp_storage_bytes
                   << " work=" << usage.work << '\n';
     }
     {
@@ -677,6 +677,86 @@ void registry_cases() {
         }
         check(!limits.context->usage().live_allocated_bytes,"registry release");
     }
+}
+
+void registered_imports(const fs::path& dir) {
+    check(fs::create_directory(dir),"registry directory");
+    const auto dst = dir/"new.ddm";
+    auto attempt = [&](const Bytes& doc) {
+        Forward source(doc);
+        std::istream input(&source);
+        ReadLimits limits;
+        limits.max_value_bytes = 1;
+        limits.context = OperationContext::create();
+        auto error = import_standard_fields(dst,input,doc.size(),limits);
+        const auto usage = limits.context->usage();
+        check(!usage.live_allocated_bytes && !usage.temp_storage_bytes,"registered stage release");
+        if (!error) check(input.get()=='!',"import boundary");
+        return error;
+    };
+    auto error = attempt(registered(5,literal({255})));
+    check(error && error->code==Code::invalid_utf8 && error->offset==101 && error->field_id==1 &&
+          fs::is_empty(dir),"registered import rollback");
+    for (const auto* doc : {&count300,&total400,&other300}) {
+        check(!attempt(*doc),"registered retry");
+        auto occupied = attempt(tagged);
+        check(occupied && occupied->code==Code::destination_exists,"registered collision");
+        std::ifstream file(dst,std::ios::binary);
+        std::ostringstream bytes;
+        bytes << file.rdbuf();
+        file.close();
+        check(bytes.str()==raw_bytes(*doc) && fs::remove(dst) && fs::is_empty(dir),"registered exact import");
+    }
+    check(fs::remove(dir),"registered cleanup");
+}
+
+void large_registered(const fs::path& dir,std::uint64_t size) {
+    check(size>4096 && size<=UINT32_MAX && fs::create_directory(dir),"large registered directory");
+    const auto file = dir/"input.ddm";
+    // Widen registry count and name LEN. Feature envelope lengths are fixed.
+    Bytes header(count300.begin(),count300.begin()+98);
+    header[10] = header[12] = std::byte{4};
+    header[14] = std::byte{104};
+    header[82] = std::byte{5};
+    header.insert(header.begin()+21,3,std::byte{0});
+    header.insert(header.begin()+17,3,std::byte{0});
+    {
+        std::ofstream out(file,std::ios::binary);
+        out << raw_bytes(header);
+        out.write("\1\0\0\0\1",5);
+        for (unsigned i=0;i<4;++i) out.put(static_cast<char>((size>>(8*i))&255));
+        const std::string block(4096,'x');
+        for (std::uint64_t i=0;i<size;i+=4096)
+            out.write(block.data(),static_cast<std::streamsize>(std::min<std::uint64_t>(size-i,4096)));
+        out.close();
+        check(out.good() && fs::file_size(file)==size+113,"large registry size");
+    }
+    scale_whole(file,size+113);
+    for (bool forward : {false,true}) {
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+        Sink sink;
+        std::ostream out(&sink);
+        Info info;
+        if (forward) {
+            MeteredFile source;
+            check(source.open(file,std::ios::in|std::ios::binary)!=nullptr,"registered source");
+            std::istream in(&source);
+            info = std::get<Info>(DocumentReader::read_streamed_scalar_field(in,size+113,1,out,limits));
+            check(in.peek()==std::istream::traits_type::eof() && source.largest==4096,"registered input");
+        } else {
+            auto r = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
+            info = std::get<Info>(r.stream_scalar_path(1,{},out));
+        }
+        auto usage = limits.context->usage();
+        check(info && info->type==static_cast<Type>(300) && info->length==size && sink.count==size &&
+              sink.largest==4096 && !usage.live_allocated_bytes && !usage.peak_temp_storage_bytes,
+              "registered projection");
+        std::cout << "registered=" << size << " forward=" << forward << " peak=" << usage.peak_allocated_bytes
+                  << " materialized=" << usage.materialized_bytes << '\n';
+    }
+    check(fs::remove(file) && fs::remove(dir),"registered scale cleanup");
 }
 
 void opaque_fields() {
@@ -1747,6 +1827,8 @@ int main(int argc, char** argv) {
     identities();
     collection_limits();
     check(argc>=2,"collection scratch");
+    registered_imports(argv[1]);
+    large_registered(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     write_opaque(argv[1]);
     large_opaque(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     write_numbers(argv[1]);
