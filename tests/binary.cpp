@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <vector>
 
 namespace {
 
@@ -205,9 +206,98 @@ void test_bounded_subcursors() {
           writable[4] == B{0}, "failed writer seek preserves state and subwriter respects boundaries");
 }
 
+void test_uint_bits() {
+    using Bytes = std::vector<B>;
+    const auto exact = [](std::size_t bits, const Bytes& slots, const Bytes& expected) {
+        const auto stride = (bits + 7) / 8;
+        const auto count = slots.size() / stride;
+        Bytes packed(expected.size(), B{255});
+        check(ddm::pack_uint_bits(slots, count, bits, packed) == none && packed == expected,
+              "exact packed UINT bytes");
+        for (std::size_t i = count; i-- > 0;) {
+            Bytes slot(stride, B{255});
+            check(ddm::unpack_uint_bits_at(expected, count, bits, i, slot) == none &&
+                  std::equal(slot.begin(), slot.end(), slots.data() + i * stride), "exact UINT extraction");
+        }
+    };
+    exact(9, {B{1},B{0},B{1},B{0},B{0},B{1},B{7},B{0}},
+          {B{1},B{2},B{0},B{60},B{0}});
+    // Two slots, each with its lowest and highest bit set.
+    for (const auto bits : {65u, 129u, 257u}) {
+        const auto stride = (bits + 7) / 8;
+        Bytes slots(stride * 2);
+        slots[0] = slots[stride - 1] = slots[stride] = slots.back() = B{1};
+        Bytes expected(2 * stride - 1);
+        expected.front() = B{1};
+        expected[stride - 1] = B{3};
+        expected.back() = B{2};
+        exact(bits, slots, expected);
+    }
+
+    // Independent scalar oracle, one bit at a time.
+    constexpr std::size_t count = 11;
+    for (std::size_t bits = 1; bits <= 264; ++bits) {
+        const auto stride = (bits + 7) / 8;
+        Bytes slots(count * stride);
+        Bytes oracle((bits * count + 7) / 8);
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t bit = 0; bit < bits; ++bit) {
+                if (i == 0 || (i > 1 && (bit * 17 + i * 23 + bits) % 31 < 15)) continue;
+                slots[i * stride + bit / 8] |= static_cast<B>(1u << (bit % 8));
+                const auto pos = i * bits + bit;
+                oracle[pos / 8] |= static_cast<B>(1u << (pos % 8));
+            }
+        }
+        std::size_t length = 0;
+        check(ddm::packed_uint_size(count, bits, length) == none && length == oracle.size(),
+              "packed UINT extent");
+        exact(bits, slots, oracle);
+    }
+}
+
+void test_uint_bit_limits() {
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    std::size_t size = 42;
+    check(ddm::packed_uint_size(0, 0, size) == invalid_width && size == 42 &&
+          ddm::packed_uint_size(2, limit, size) == integer_overflow && size == 42 &&
+          ddm::packed_uint_size(1, limit, size) == none && size == limit / 8 + 1,
+          "checked packed UINT sizes");
+    const std::array slots{B{1}, B{7}, B{4}};
+    std::array out{B{99}, B{99}, B{99}, B{99}};
+    const auto saved = out;
+    check(ddm::pack_uint_bits({}, 0, limit, out) == none &&
+          ddm::pack_uint_bits({}, 0, 0, out) == invalid_width &&
+          ddm::pack_uint_bits({}, 2, limit, out) == integer_overflow &&
+          ddm::pack_uint_bits(slots, 4, 3, out) == truncated_input &&
+          ddm::pack_uint_bits(slots, 2, 3, out) == invalid_width &&
+          ddm::pack_uint_bits(slots, 3, 3, std::span{out}.first(1)) == insufficient_output &&
+          ddm::pack_uint_bits(slots, 3, 2, out) == integer_overflow && out == saved,
+          "rejected packing preserves bytes");
+    check(ddm::pack_uint_bits({}, 0, 8, {}) == none &&
+          ddm::pack_uint_bits(std::span{out}.first(2), 2, 8, std::span{out}.subspan(1)) == invalid_width &&
+          ddm::unpack_uint_bits_at(out, 4, 8, 2, out) == invalid_width && out == saved,
+          "overlapping bit buffers rejected");
+    const std::array dirty{B{57}, B{3}};
+    check(ddm::unpack_uint_bits_at({}, 0, 5, 0, out) == truncated_input &&
+          ddm::unpack_uint_bits_at({}, limit, 2, 0, out) == integer_overflow &&
+          ddm::unpack_uint_bits_at(dirty, 3, 3, limit, out) == truncated_input &&
+          ddm::unpack_uint_bits_at(dirty, 3, 3, 0, out) == invalid_width &&
+          ddm::unpack_uint_bits_at(dirty, 3, 7, 1, out) == truncated_input &&
+          ddm::unpack_uint_bits_at(dirty, 2, 8, 1, {}) == insufficient_output && out == saved,
+          "rejected extraction preserves bytes");
+    check(ddm::pack_uint_bits(slots, 3, 3, std::span{out}.subspan(1)) == none &&
+          out == std::array{B{99}, B{57}, B{1}, B{99}}, "packing guards");
+    auto result = saved;
+    check(ddm::unpack_uint_bits_at(std::span{out}.subspan(1, 2), 3, 3, 2,
+                                   std::span{result}.subspan(1)) == none &&
+          result == std::array{B{99}, B{4}, B{99}, B{99}}, "extraction guards");
+}
+
 }  // namespace
 
 int main() {
+    test_uint_bits();
+    test_uint_bit_limits();
     test_integer_widths();
     test_failures_preserve_state();
     test_overlapping_write();

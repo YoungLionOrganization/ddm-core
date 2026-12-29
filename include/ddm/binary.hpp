@@ -55,6 +55,32 @@ template<std::unsigned_integral T>
     return BinaryError::none;
 }
 
+// In-memory UINTs only. DDM 1.1 mode 8 remains limited to 1..64 bits.
+// Width must be positive even for zero entries. Errors leave outputs intact.
+[[nodiscard]] constexpr BinaryError packed_uint_size(
+    std::size_t count, std::size_t bits, std::size_t& bytes) noexcept {
+    if (bits == 0) return BinaryError::invalid_width;
+    std::size_t total = 0;
+    if (checked_mul(count, bits, total) != BinaryError::none) return BinaryError::integer_overflow;
+    return checked_ceil_div<std::size_t>(total, 8, bytes);
+}
+
+// Input must contain exactly count little-endian slots of ceil(bits/8)
+// bytes. Nonzero excess magnitude bits cause integer_overflow. Packs low
+// bits first with zero high padding. Only the required prefix is written.
+// Both operations reject overlapping input and written bytes, excess
+// input and dirty packed padding with invalid_width. Short input or an
+// absent ordinal gives truncated_input, short output insufficient_output.
+[[nodiscard]] BinaryError pack_uint_bits(
+    std::span<const std::byte> slots, std::size_t count, std::size_t bits,
+    std::span<std::byte> output) noexcept;
+
+// Read one zero-based ordinal from exactly packed_uint_size bytes.
+// Writes one complete little-endian slot with unused high bits cleared.
+[[nodiscard]] BinaryError unpack_uint_bits_at(
+    std::span<const std::byte> packed, std::size_t count, std::size_t bits,
+    std::size_t ordinal, std::span<std::byte> output) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
