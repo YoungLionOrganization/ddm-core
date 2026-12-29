@@ -9,8 +9,8 @@ document, or `import_standard_fields` to verify a private copy before
 publishing to a new path. Successful forward validation leaves the next
 byte unread. Import preserves order, original widths and all encoded bytes.
 Retry failed imports with fresh input. An occupied destination stays intact.
-Positional selection through these collections and their construction
-with the streamed tree writer remain unsupported.
+[Positional selection](MAP-SET-PATHS.md) skips duplicate checks.
+Construction with the streamed tree writer remains unsupported.
 
 Each MAP pair contributes two typed children. The pair count must fit
 `max_fields / 2` before expansion. Each SET member contributes one.

@@ -2,7 +2,7 @@
 
 For a StandardDDM field root, supply the root field ID separately.
 Each following component selects a RECORD field ID or a zero-based
-LIST, TUPLE or UNION position. UNION has just position zero. DYNAMIC
+LIST, TUPLE, UNION, [SET or MAP](MAP-SET-PATHS.md) position. UNION has just position zero. DYNAMIC
 resolves without consuming a path component. An empty path selects
 the root field itself. The existing direct BYTES and scalar calls
 keep their original restrictions.
@@ -50,7 +50,7 @@ skipped siblings. Use validate_all for whole-document validation.
 
 Descending through a scalar gives invalid_structure. Ending at a
 composite, a repeated dynamic discriminator or selecting an unsupported
-type gives unsupported_feature. MAP, SET, custom types, other profiles
+type gives unsupported_feature. Custom types, other profiles
 and nested writing remain outside this API.
 
 Path length is bounded by max_value_depth and 256. Each visited
