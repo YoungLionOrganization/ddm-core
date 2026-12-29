@@ -600,6 +600,18 @@ std::optional<DocumentError> write_standard_eof_fields(
     });
 }
 
+std::optional<DocumentError> publish_standard_eof_tree(
+    const std::filesystem::path& target, StreamedTree tree,
+    std::uint64_t max_output_bytes, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> ScalarError {
+        if (!valid_destination(target)) return io_error();
+        const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+        return spool_tree(parent,tree,max_output_bytes,limits,[&](StreamedTree plan,auto cap) {
+            return publish_standard_tree(target,plan,cap,limits);
+        });
+    });
+}
+
 std::optional<DocumentError> publish_standard_eof_fields(
     const std::filesystem::path& target, std::span<const EofScalarField> fields,
     std::uint64_t max_output_bytes, ReadLimits limits) {

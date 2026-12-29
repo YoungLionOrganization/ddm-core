@@ -652,6 +652,59 @@ void eof_tree(const fs::path& dir) {
     check(write_standard_eof_tree(dir,{list_registry,leaf,narrow},result)->code==Code::io_error,"EOF sink");
     check(fs::remove(dir),"EOF tree cleanup");
 }
+struct FailedLeaf final : std::streambuf {
+    std::streamsize xsgetn(char*,std::streamsize) override { throw std::ios_base::failure("leaf"); }
+};
+
+void eof_publish(const fs::path& dir) {
+    check(fs::create_directory(dir),"tree spool directory");
+    const auto dst = dir/"fresh.ddm";
+    ReadLimits limits;
+    const auto deny = [&](std::string tail,Code code) {
+        std::istringstream number("*"), text(tail);
+        const auto nodes = eof_nodes(number,text);
+        const auto error = publish_standard_eof_tree(dst,{list_registry,nodes,narrow},34,limits);
+        auto usage = limits.context->usage();
+        check(error && error->code==code && !usage.live_allocated_bytes &&
+              !usage.temp_storage_bytes && fs::is_empty(dir),"EOF tree denial");
+    };
+    limits.context = OperationContext::create({.max_output_bytes=33});
+    deny("A",Code::resource_limit);
+    limits.context = OperationContext::create({.max_temp_storage_bytes=35});
+    deny("A",Code::resource_limit);
+    limits.context = OperationContext::create();
+    deny("\xe2",Code::invalid_utf8);
+    FailedLeaf failed;
+    std::istream broken(&failed);
+    std::istringstream good("*");
+    auto bad = eof_nodes(good,broken);
+    auto error = publish_standard_eof_tree(dst,{list_registry,bad,narrow},34,limits);
+    check(error && error->code==Code::io_error && fs::is_empty(dir) &&
+          !limits.context->usage().temp_storage_bytes,"EOF failed leaf");
+    const auto ctx = OperationContext::create();
+    limits.context = ctx;
+    limits.trace_read = [&](auto offset,auto){ if (offset==27 && ctx->usage().temp_storage_bytes==36) ctx->cancel(); };
+    deny("A",Code::cancelled);
+    limits.trace_read = {};
+    limits.context = OperationContext::create({.max_output_bytes=34,.max_temp_storage_bytes=36});
+    std::istringstream first("*"), second("A");
+    const auto nodes = eof_nodes(first,second);
+    check(!publish_standard_eof_tree(dst,{list_registry,nodes,narrow},34,limits),"EOF tree retry");
+    auto usage = limits.context->usage();
+    check(usage.peak_temp_storage_bytes==36 && usage.output_bytes==34 &&
+          !usage.live_allocated_bytes && !usage.temp_storage_bytes,"EOF tree accounting");
+    std::istringstream x("x"), y("y");
+    const auto changed = eof_nodes(x,y);
+    check(publish_standard_eof_tree(dst,{list_registry,changed,narrow})->code==Code::destination_exists,
+          "EOF tree collision");
+    std::ifstream file(dst,std::ios::binary);
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    file.close();
+    check(bytes.str()==std::string(reinterpret_cast<const char*>(list.data()),list.size()) &&
+          fs::remove(dst) && fs::remove(dir),"EOF preserved tree");
+}
+
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -706,6 +759,7 @@ int main(int argc, char** argv) {
     budgets();
     check(argc>=2, "scratch directory");
     eof_tree(argv[1]);
+    eof_publish(argv[1]);
     publish_tree(argv[1]);
     imports(argv[1]);
     large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);

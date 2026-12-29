@@ -33,6 +33,12 @@ struct StreamedTree;
     const std::filesystem::path& directory, StreamedTree tree, std::ostream& output,
     std::uint64_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Same EOF convention. Hold the payload spool alongside the encoded
+// stage until full verification and create-only publication.
+[[nodiscard]] std::optional<DocumentError> publish_standard_eof_tree(
+    const std::filesystem::path& target, StreamedTree tree,
+    std::uint64_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Construct a StandardDDM 1.1 tree privately and validate it in full
 // before creating the destination. See ddm/writer.hpp for node lifetimes.
 [[nodiscard]] std::optional<DocumentError> publish_standard_tree(
