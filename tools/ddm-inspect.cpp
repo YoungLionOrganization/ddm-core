@@ -232,31 +232,32 @@ ddm::DocumentResult<ddm::EncodedPackedUInt> optimize_uint_file(const char* path)
     if (!reader.features().empty()) {
         return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
     }
-    const auto values = reader.list_values();
-    if (const auto* error = std::get_if<ddm::DocumentError>(&values)) {
-        return *error;
-    }
-    std::vector<std::uint64_t> integers;
-    const auto& items = std::get<std::vector<ddm::FieldValue>>(values);
-    if (items.empty() && reader.list_element_type() != ddm::ValueType::unsigned_integer) {
+    const auto info = reader.info();
+    if (info.root != ddm::RootKind::list ||
+        (info.profile != ddm::Profile::packed && info.profile != ddm::Profile::standard) ||
+        (info.entry_count == 0 && reader.list_element_type() != ddm::ValueType::unsigned_integer)) {
         return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
     }
-    integers.reserve(items.size());
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        const auto& item = items[i];
-        if (item.type != ddm::ValueType::unsigned_integer) {
-            return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
-        }
-        auto bytes = std::span{item.bytes};
-        while (bytes.size() > 1 && bytes.back() == std::byte{0}) {
-            bytes = bytes.first(bytes.size() - 1);
-        }
+    // Logical traversal cannot see unused dictionary entries.
+    if (info.profile == ddm::Profile::packed) {
+        if (const auto error = reader.validate_all()) return *error;
+    }
+    std::vector<std::uint64_t> integers;
+    integers.reserve(static_cast<std::size_t>(info.entry_count));
+    bool supported = true;
+    const auto error = reader.visit_list([&](std::uint64_t, const ddm::FieldValue& item) {
         std::uint64_t value = 0;
-        ddm::BinaryReader numeric(bytes);
-        if (numeric.read_uint_le(bytes.size(), value) != ddm::BinaryError::none) {
-            return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
+        if (item.type != ddm::ValueType::unsigned_integer ||
+            ddm::narrow_uint_le(item.bytes, value) != ddm::BinaryError::none) {
+            supported = false;
+            return false;
         }
         integers.push_back(value);
+        return true;
+    });
+    if (error) return *error;
+    if (!supported) {
+        return ddm::DocumentError{ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt};
     }
     return ddm::encode_packed_uint(integers);
 }

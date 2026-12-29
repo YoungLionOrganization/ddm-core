@@ -256,6 +256,19 @@ def main():
                                        " 08 04 00 03 03 D1 09"))
         explanation = run("optimize", path, "--dry-run")
         assert explanation.returncode == 0 and "Selected layout: bit-packed" in explanation.stdout, explanation
+        bit_input = path.read_bytes()
+        prefix = bit_input[:18]
+        for suffix in ("07 04 00 03 04 00 01 00 01 00 01 01 00 01 00 02"
+                       " 01 00 01 00 07 01 00 01 00 04",
+                       "09 04 00 03 04 00 01 00 04 01 00 07 01 00 02 01 00 01 03 02 01 00"):
+            path.write_bytes(prefix + bytes.fromhex(suffix))
+            explain = run("optimize", path, "--explain")
+            assert explain.returncode == 0 and explain.stdout == explanation.stdout, explain
+        # The second UINT is empty and unreferenced. Optimization must validate it.
+        path.write_bytes(prefix + bytes.fromhex("09 01 00 03 02 00 01 00 01 00 00 00"))
+        rejected = path.with_name("invalid-dict.ddm")
+        assert run("optimize", path, rejected).returncode == 1 and not rejected.exists()
+        path.write_bytes(bit_input)
         target = path.with_name("optimized.ddm")
         assert run("optimize", path, target).returncode == 0
         assert run("element", target, 2).stdout == "UINT 1 bytes 07\n"
