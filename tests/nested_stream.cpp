@@ -834,6 +834,67 @@ void collection_writes() {
                 reinterpret_cast<const std::byte*>(bytes.data()+bytes.size())));
 }
 
+void write_numbers(const fs::path& dir) {
+    check(fs::create_directory(dir),"numeric scratch");
+    const auto dst = dir/"numbers.ddm";
+    const auto expected = raw_bytes(numbers);
+    const std::array defs{FieldDefinition{1,"f",Type::floating},FieldDefinition{2,"d",Type::decimal},
+                          FieldDefinition{3,"t",Type::timestamp},FieldDefinition{4,"n",Type::duration}};
+    for (int mode : {0,1,2}) {
+        auto publish = [&](bool malformed) {
+            auto raw = expected;
+            if (malformed) raw[45] = 0;
+            std::istringstream f(raw.substr(36,4)), d(raw.substr(42,5)), t(raw.substr(49,1)),
+                               n(raw.substr(52,1)), document(raw);
+            std::array nodes{StreamedNode{1,Type::floating,0,&f,4},StreamedNode{2,Type::decimal,0,&d,5},
+                             StreamedNode{3,Type::timestamp,0,&t,1},StreamedNode{4,Type::duration,0,&n,1}};
+            if (mode==1) for (auto& node : nodes) node.length = 0;
+            ReadLimits limits;
+            limits.max_value_bytes = 1;
+            limits.context = OperationContext::create();
+            const StreamedTree tree{defs,nodes,narrow};
+            auto error = mode==0 ? publish_standard_tree(dst,tree,53,limits) :
+                         mode==1 ? publish_standard_eof_tree(dst,tree,53,limits) :
+                                   import_standard_fields(dst,document,53,limits);
+            const auto usage = limits.context->usage();
+            check(!usage.live_allocated_bytes && !usage.temp_storage_bytes,"numeric lease release");
+            return error;
+        };
+        auto failure = publish(true);
+        check(failure && failure->code==Code::invalid_structure && failure->offset==46 &&
+              failure->field_id==2 && fs::is_empty(dir),"invalid staged decimal");
+        check(!publish(false),"numeric retry");
+        check(publish(false)->code==Code::destination_exists,"numeric collision");
+        std::ifstream in(dst,std::ios::binary);
+        std::ostringstream bytes;
+        bytes << in.rdbuf();
+        in.close();
+        check(bytes.str()==expected && fs::remove(dst) && fs::is_empty(dir),"exact numeric publication");
+    }
+    for (bool eof : {false,true}) {
+        std::istringstream f(expected.substr(36,4)), t("\xff"), n("\1");
+        const std::array fields{StreamedScalarField{1,"f",Type::floating,f,4},
+            StreamedScalarField{3,"t",Type::timestamp,t,1},StreamedScalarField{4,"n",Type::duration,n,1}};
+        const std::array streams{EofScalarField{1,"f",Type::floating,f},EofScalarField{3,"t",Type::timestamp,t},
+                                 EofScalarField{4,"n",Type::duration,n}};
+        std::ostringstream out;
+        auto error = eof ? write_standard_eof_fields(dir,streams,out) : write_standard_scalar_fields(fields,out);
+        auto subset = expected;
+        subset.erase(40,7);
+        subset.erase(21,4);
+        subset[14] = 29;
+        subset[16] = subset[29] = 3;
+        check(!error && out.str()==subset,"direct numeric writing");
+        std::istringstream d(expected.substr(42,5));
+        const std::array direct{StreamedScalarField{2,"d",Type::decimal,d,5}};
+        const std::array unknown{EofScalarField{2,"d",Type::decimal,d}};
+        error = eof ? write_standard_eof_fields(dir,unknown,out) : write_standard_scalar_fields(direct,out);
+        check(error && error->code==Code::unsupported_feature && out.str()==subset && d.tellg()==0,
+              "decimal needs explicit widths");
+    }
+    check(fs::remove(dir),"numeric cleanup");
+}
+
 void construction() {
     Forward source(literal({42,65}));
     std::istream input(&source);
@@ -1275,6 +1336,7 @@ int main(int argc, char** argv) {
     identities();
     collection_limits();
     check(argc>=2,"collection scratch");
+    write_numbers(argv[1]);
     collection_import(argv[1]);
     publish_collections(argv[1]);
     map_scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
