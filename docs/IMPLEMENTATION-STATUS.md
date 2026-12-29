@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-27 PackedDDM UINT planning (8.1.8.4)
+
+At `00d14ecc6aa2eca4fa46c7c66e2f8172c1a499a298319efb9beefff52f694b8b`,
+[plan_packed_uint](PACKED-UINT-PLANNING.md) estimates four complete
+layouts without creating encoded output. Optimizer previews use this
+path and identify variable winners. Input collection remains linear.
+
 ### DDM-26 compressed list traversal (8.1.4.1)
 
 At `88bf644c9d256761a266558f2495b107af06db50e946f360596a915330c48d03`,
