@@ -65,7 +65,7 @@ void expect_path(const Bytes& bytes, std::uint64_t id, Path path, std::optional<
     }
 }
 
-void budgets() {
+void budgets(const Bytes& bytes) {
     const std::array<std::uint64_t,2> keys{1,0};
     for (int scenario=0; scenario<8; ++scenario) {
         ReadLimits limits;
@@ -78,7 +78,7 @@ void budgets() {
         auto ctx = OperationContext::create(cap);
         limits.context = ctx;
         {
-            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(list,limits));
+            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes,limits));
             const auto before = ctx->usage().live_allocated_bytes;
             if (scenario==6) ctx->cancel();
             std::ostringstream sink;
@@ -275,12 +275,51 @@ void collection_cases() {
     }
     auto reader = std::get<DocumentReader>(DocumentReader::open_memory(collections));
     check(!reader.validate_all(),"ordinary collections");
-
 }
 Bytes collection(unsigned char type, const Bytes& payload) {
     check(payload.size()<256,"collection fixture length");
     return join({literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,1,1,type,1,'c',
                           1,1,static_cast<unsigned char>(payload.size())}),payload});
+}
+
+void collection_projection() {
+    const auto nested = collection(18,literal({1,0,0,19,4,1,5,1,65}));
+    expect_path(nested,1,{0},Type::null,"");
+    expect_path(nested,1,{1,0},Type::string,"A");
+    budgets(nested);
+    expect_path(collection(27,literal({18,1,0,0,18,5,1,0,0,6,0})),1,{1,1},Type::bytes,"");
+    expect_path(collection(19,literal({0})),1,{0},std::nullopt,"");
+    expect_path(collection(18,literal({0})),1,{1},std::nullopt,"");
+    expect_path(collection(19,literal({1,8,2,255,255})),1,{0},Type::timestamp,std::string(2,'\xff'));
+    expect_path(collection(18,literal({1,9,1,1,0,0})),1,{0},Type::duration,"\1");
+    expect_path(collection(19,literal({1,3,9,1,0,0,0,0,0,0,0,0})),1,{0},
+                Type::unsigned_integer,std::string("\1",1)+std::string(8,'\0'));
+
+    auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset,
+                     const std::string& prefix = "") {
+        for (int mode : {0,1,2}) {
+            ReadLimits limits;
+            limits.index_fields = mode!=0;
+            limits.max_value_bytes = 1;
+            std::ostringstream sink;
+            Forward buffer(bytes);
+            std::istream in(&buffer);
+            const auto result = mode==2
+                ? DocumentReader::read_streamed_scalar_path(in,bytes.size(),1,path,sink,limits)
+                : std::get<DocumentReader>(DocumentReader::open_memory(bytes,limits)).stream_scalar_path(1,path,sink);
+            auto error = std::get_if<DocumentError>(&result);
+            check(error && error->code==code && error->offset==offset && error->field_id==1 &&
+                  sink.str()==prefix, "collection path diagnostic");
+        }
+    };
+    reject(nested,{0,0},Code::invalid_structure,27);
+    reject(collection(19,literal({1,5,1,255})),{0},Code::invalid_utf8,27);
+    reject(collection(19,literal({1,8,0})),{0},Code::invalid_structure,27);
+    reject(collection(19,literal({1,17,1,0})),{0},Code::unsupported_feature,27);
+    reject(collection(18,literal({1,17,1,0,0,0})),{0},Code::unsupported_feature,27);
+    reject(collection(18,literal({1,0,0})),{1},Code::truncated_input,27);
+    reject(collection(18,literal({1,5,1,65,6,1})),{0},Code::truncated_input,30,"A");
+    reject(collection(19,literal({1,5,1,65,0})),{0},Code::invalid_structure,28,"A");
 }
 
 void identities() {
@@ -944,7 +983,8 @@ int main(int argc, char** argv) {
     collection_import(argv[1]);
     map_scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     whole_limits();
-    budgets();
+    budgets(list);
+    collection_projection();
     eof_tree(argv[1]);
     eof_publish(argv[1]);
     publish_tree(argv[1]);
