@@ -87,7 +87,9 @@ struct FieldDefinition {
 
 // Preorder, with one ID per root or RECORD field and none for positional
 // children. Supply the concrete type even for a DYNAMIC declaration.
-// Composites specify immediate children only. Scalar lengths are bytes.
+// Composites specify immediate children only. MAP counts alternating
+// key and value nodes (two per pair). SET counts scalar members.
+// Keys and members require bounded identity storage. Scalar lengths are bytes.
 struct StreamedNode {
     std::optional<std::uint64_t> id;
     ValueType type;

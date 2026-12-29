@@ -658,34 +658,7 @@ struct DocumentReader::State {
     };
 
     static ScalarIdentity scalar_identity(const ChildValue& item) {
-        auto bytes = item.bytes;
-        switch (item.type) {
-            case ValueType::unsigned_integer:
-                while (bytes.size() > 1 && bytes.back() == Byte{0}) {
-                    bytes = bytes.first(bytes.size() - 1);
-                }
-                break;
-            case ValueType::integer:
-            case ValueType::timestamp:
-            case ValueType::duration:
-                while (bytes.size() > 1) {
-                    const auto next = std::to_integer<unsigned>(bytes[bytes.size() - 2]);
-                    const auto extension = (next & 0x80) != 0 ? Byte{0xff} : Byte{0};
-                    if (bytes.back() != extension) {
-                        break;
-                    }
-                    bytes = bytes.first(bytes.size() - 1);
-                }
-                break;
-            case ValueType::null:
-            case ValueType::boolean:
-            case ValueType::string:
-            case ValueType::bytes:
-                break;
-            default:
-                fail(Code::unsupported_feature, item.offset);
-        }
-        return {item.type, bytes};
+        return {item.type, detail::identity_bytes(item.type, item.bytes, item.offset)};
     }
 
     template<class Visitor>
@@ -3995,14 +3968,6 @@ struct DocumentReader::State {
     // the original bytes only for the lifetime of this collection.
     using IdentityIndex = std::map<ScalarIdentity, std::vector<Byte>>;
 
-    static ValueType identity_type(ValueType type, std::uint64_t length, std::uint64_t offset) {
-        if (type == ValueType::timestamp || type == ValueType::duration) {
-            if (!length) fail(Code::invalid_structure, offset);
-            return type;
-        }
-        return detail::scalar_type(static_cast<unsigned>(type), length, offset);
-    }
-
     void remember_identity(IdentityIndex& index, ValidationBudget& budget,
                            ValueType type, Extent extent) const {
         const auto [offset, length] = extent;
@@ -4050,12 +4015,12 @@ struct DocumentReader::State {
         const auto type = static_cast<ValueType>(raw);
         const auto payload_size = end - cursor;
         if (identities && full) {
-            remember_identity(*identities, *full, identity_type(type, payload_size, cursor), {cursor, payload_size});
+            remember_identity(*identities, *full, detail::identity_type(type, payload_size, cursor), {cursor, payload_size});
             return std::nullopt;
         }
         if (identities && !path.empty()) fail(Code::invalid_structure, cursor);
         if (full ? !composite(type) : path.empty()) {
-            const auto scalar = identities ? identity_type(type, payload_size, cursor)
+            const auto scalar = identities ? detail::identity_type(type, payload_size, cursor)
                                            : detail::scalar_type(raw, payload_size, cursor);
             if (limits.context) detail::require_status(limits.context->charge_work(payload_size), cursor);
             stream_extent({cursor, payload_size}, output, scalar);

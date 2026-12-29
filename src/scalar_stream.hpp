@@ -77,6 +77,46 @@ inline ValueType scalar_type(std::uint64_t type, std::uint64_t length, std::uint
     throw DocumentError{DocumentErrorCode::invalid_structure, offset, std::nullopt};
 }
 
+inline ValueType identity_type(ValueType type, std::uint64_t length, std::uint64_t offset) {
+    if (type == ValueType::timestamp || type == ValueType::duration) {
+        if (!length) throw DocumentError{DocumentErrorCode::invalid_structure, offset, std::nullopt};
+        return type;
+    }
+    return detail::scalar_type(static_cast<unsigned>(type), length, offset);
+}
+
+inline std::span<const std::byte> identity_bytes(
+    ValueType type, std::span<const std::byte> bytes, std::uint64_t offset) {
+    using Byte = std::byte;
+    switch (type) {
+        case ValueType::unsigned_integer:
+            while (bytes.size() > 1 && bytes.back() == Byte{0}) {
+                bytes = bytes.first(bytes.size() - 1);
+            }
+            break;
+        case ValueType::integer:
+        case ValueType::timestamp:
+        case ValueType::duration:
+            while (bytes.size() > 1) {
+                const auto next = std::to_integer<unsigned>(bytes[bytes.size() - 2]);
+                const auto extension = (next & 0x80) != 0 ? Byte{0xff} : Byte{0};
+                if (bytes.back() != extension) {
+                    break;
+                }
+                bytes = bytes.first(bytes.size() - 1);
+            }
+            break;
+        case ValueType::null:
+        case ValueType::boolean:
+        case ValueType::string:
+        case ValueType::bytes:
+            break;
+        default:
+            throw DocumentError{DocumentErrorCode::unsupported_feature, offset, std::nullopt};
+    }
+    return bytes;
+}
+
 inline void validate_chunk(Utf8State& utf8, ValueType type, std::span<const std::byte> bytes,
                            std::uint64_t offset, std::uint64_t remaining) {
     if (type == ValueType::string) utf8.consume(bytes, offset, remaining);

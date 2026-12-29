@@ -550,7 +550,8 @@ ScalarError spool_tree(const std::filesystem::path& directory, StreamedTree tree
                 return DocumentError{Code::invalid_structure,0,node.id};
         }
         if (node.type==ValueType::boolean || node.type==ValueType::integer ||
-            node.type==ValueType::unsigned_integer) {
+            node.type==ValueType::unsigned_integer || node.type==ValueType::timestamp ||
+            node.type==ValueType::duration) {
             if (!node.input) return DocumentError{Code::invalid_structure,0,node.id};
             node.length = 1;
         }

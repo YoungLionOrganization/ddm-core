@@ -636,6 +636,26 @@ auto list_nodes(std::istream& input) {
                       StreamedNode{{},Type::string,0,&input,1}};
 }
 
+const std::array map_registry{FieldDefinition{1,"m",Type::map},FieldDefinition{2,"s",Type::set}};
+auto map_nodes(std::istream& input) {
+    return std::array{StreamedNode{1,Type::map,2},
+        StreamedNode{{},Type::unsigned_integer,0,&input,1}, StreamedNode{{},Type::string,0,&input,1},
+        StreamedNode{2,Type::set,2}, StreamedNode{{},Type::unsigned_integer,0,&input,1},
+        StreamedNode{{},Type::unsigned_integer,0,&input,2}};
+}
+
+void write_collections() {
+    Forward source(literal({1,65,1,0,1}));
+    std::istream input(&source);
+    const auto nodes = map_nodes(input);
+    Pipe sink;
+    std::ostream output(&sink);
+    ReadLimits limits;
+    limits.max_value_bytes = 1;
+    check(!write_standard_tree({map_registry,nodes,narrow},output,45,limits) && input.get()=='!' &&
+          sink.str()==std::string(reinterpret_cast<const char*>(collections.data()),45),"exact streamed collections");
+}
+
 void construction() {
     Forward source(literal({42,65}));
     std::istream input(&source);
@@ -688,7 +708,7 @@ void planning() {
     reject(Code::invalid_structure);
     nodes[2].children = 1;
     nodes[3].type = Type::map;
-    reject(Code::unsupported_feature);
+    reject(Code::invalid_structure);
     nodes[3].type = Type::boolean;
     nodes[3].length = 2;
     reject(Code::invalid_structure);
@@ -1013,6 +1033,7 @@ void malformed() {
 }
 
 int main(int argc, char** argv) {
+    write_collections();
     construction();
     planning();
     dynamic_tree();
