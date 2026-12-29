@@ -28,3 +28,7 @@ add_test(NAME installed_relocation COMMAND ddm-relocation-consumer "${CMAKE_CURR
 add_executable(ddm-scalar-stream-consumer ../scalar_stream.cpp)
 target_link_libraries(ddm-scalar-stream-consumer PRIVATE DDM::Core)
 add_test(NAME installed_scalar_stream COMMAND ddm-scalar-stream-consumer "${CMAKE_CURRENT_BINARY_DIR}/scalar-stream")
+
+add_executable(ddm-nested-stream-consumer ../nested_stream.cpp)
+target_link_libraries(ddm-nested-stream-consumer PRIVATE DDM::Core)
+add_test(NAME installed_nested_stream COMMAND ddm-nested-stream-consumer "${CMAKE_CURRENT_BINARY_DIR}/nested-stream")

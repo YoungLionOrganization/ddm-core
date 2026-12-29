@@ -63,6 +63,106 @@ void expect_path(const Bytes& bytes, std::uint64_t id, Path path, std::optional<
     }
 }
 
+void budgets() {
+    const std::array<std::uint64_t,2> keys{1,0};
+    for (int scenario=0; scenario<8; ++scenario) {
+        ReadLimits limits;
+        limits.max_value_depth = scenario==1 ? 1 : 2;
+        limits.max_fields = scenario==2 ? 1 : 2;
+        limits.max_canonical_work = scenario==3 ? 2 : 3;
+        OperationLimits cap;
+        cap.max_output_bytes = scenario==4 ? 0 : 1;
+        cap.max_recursion_depth = scenario==5 ? 1 : 2;
+        auto ctx = OperationContext::create(cap);
+        limits.context = ctx;
+        {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_memory(list,limits));
+            const auto before = ctx->usage().live_allocated_bytes;
+            if (scenario==6) ctx->cancel();
+            std::ostringstream sink;
+            if (scenario==7) sink.setstate(std::ios::badbit);
+            auto result = reader.stream_scalar_path(1,keys,sink);
+            if (scenario==0) {
+                check(std::get<Info>(result)->length==1 && sink.str()=="A" &&
+                      ctx->usage().output_bytes==1, "exact path budgets");
+            } else {
+                const auto expected = scenario==6 ? Code::cancelled :
+                                      scenario==7 ? Code::io_error : Code::resource_limit;
+                check(std::get<DocumentError>(result).code==expected, "path limit rejection");
+            }
+            check(ctx->usage().live_allocated_bytes==before, "path leases");
+        }
+        check(!ctx->usage().live_allocated_bytes, "reader release");
+    }
+}
+struct Sink final : std::streambuf {
+    std::uint64_t count{};
+    std::streamsize largest{};
+    std::streamsize xsputn(const char* p, std::streamsize n) override {
+        if (!std::all_of(p,p+n,[](char c){ return c=='x'; })) return 0;
+        count += static_cast<std::uint64_t>(n);
+        largest = std::max(largest,n);
+        return n;
+    }
+};
+
+void scale(const fs::path& dir, std::uint64_t size) {
+    check(size>4096 && size<=(UINT32_MAX-14)/2 && fs::create_directory(dir), "scale parameters");
+    const auto file = dir/"list.ddm";
+    {
+        std::ofstream out(file,std::ios::binary);
+        const auto header = literal({68,68,77,0,1,1,1,0,1,1,4,1,4,0,27,0,
+            1,0,0,0,1,17,1,0,0,0,'x',1,0,0,0,1});
+        out.write(reinterpret_cast<const char*>(header.data()),static_cast<std::streamsize>(header.size()));
+        const auto put = [&](std::uint64_t value) {
+            for (unsigned i=0; i<4; ++i) out.put(static_cast<char>((value>>(8*i))&255));
+        };
+        put(14+2*size);
+        put(2);
+        for (char tag : {char(6),char(5)}) {
+            out.put(tag);
+            put(size);
+            const std::string block(4096,tag==6 ? 'z' : 'x');
+            for (std::uint64_t pos=0; pos<size; pos+=4096)
+                out.write(block.data(),static_cast<std::streamsize>(std::min<std::uint64_t>(size-pos,4096)));
+        }
+        out.close();
+        check(out.good(), "generated list");
+    }
+    const auto encoded = fs::file_size(file);
+    check(encoded==50+size*2, "independent encoded size");
+    const std::array<std::uint64_t,1> path{1};
+    for (bool forward : {false,true}) {
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_live_allocated_bytes=128*1024,.max_materialized_bytes=128});
+        std::uint64_t reads = 0;
+        limits.trace_read = [&](std::uint64_t offset,std::size_t length) {
+            check(offset+length<=45 || offset>=45+size, "skipped payload read");
+            reads += length;
+        };
+        Sink sink;
+        std::ostream out(&sink);
+        Info info;
+        if (forward) {
+            std::ifstream input(file,std::ios::binary);
+            info = std::get<Info>(DocumentReader::read_streamed_scalar_path(input,encoded,1,path,out,limits));
+            check(input.peek()==std::istream::traits_type::eof(), "complete stream");
+        } else {
+            auto reader = std::get<DocumentReader>(DocumentReader::open_file(file,limits));
+            info = std::get<Info>(reader.stream_scalar_path(1,path,out));
+            check(reads>=size && reads<=size+100, "bounded file traffic");
+        }
+        auto usage = limits.context->usage();
+        check(info && info->length==size && info->type==Type::string && sink.count==size &&
+              sink.largest<=4096 && !usage.live_allocated_bytes, "bounded extraction");
+        std::cout << "forward=" << forward << " encoded=" << encoded << " payload=" << size
+                  << " traced=" << reads << " peak=" << usage.peak_allocated_bytes
+                  << " chunk=" << sink.largest << " work=" << usage.work << '\n';
+    }
+    check(fs::remove(file) && fs::remove(dir), "scratch cleanup");
+}
+
 void malformed() {
     const auto reject = [](const Bytes& bytes, Path path, Code code, std::uint64_t offset) {
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
@@ -107,8 +207,11 @@ void malformed() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     malformed();
+    budgets();
+    check(argc>=2, "scratch directory");
+    scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     auto late = record;
     late[36] = std::byte{1};
     Forward source(late);
@@ -124,6 +227,12 @@ int main() {
     expect_path(values,1,{1},Type::bytes,"");
     expect_path(values,1,{2},Type::boolean,std::string(1,'\0'));
     expect_path(values,1,{3},Type::string,"");
+    const auto dynamic_list = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
+        1,1,27,1,'x',1,1,7,17,1,5,3,226,130,172});
+    expect_path(dynamic_list,1,{0},Type::string,"\xe2\x82\xac");
+    const auto wide = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,21,0,
+        1,1,17,1,'x',1,1,12,1,2,9,49,50,51,52,53,54,55,56,57});
+    expect_path(wide,1,{0},Type::integer,"123456789");
     expect_path(list,1,{1,0},Type::string,"A");
     expect_path(list,1,{0},Type::unsigned_integer,"*");
     expect_path(record,1,{2},Type::unsigned_integer,"\t");
