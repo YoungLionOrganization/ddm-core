@@ -50,6 +50,9 @@ BYTES may omit the input. INT and UINT retain all stored bytes. BOOL
 requires a single zero or one. STRING uses the same incremental UTF-8
 validation as [direct streams](SCALAR-STREAMS.md).
 
+Use [numeric streams](NUMERIC-STREAMS.md) for raw 1.1 values. DECIMAL
+component counts must use the supplied length width.
+
 The planner measures each subtree and checks registry agreement,
 counts, width fit and total bytes before writing or consuming payloads.
 Insufficient widths fail without automatic growth. Short input, invalid

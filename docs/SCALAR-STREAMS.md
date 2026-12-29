@@ -59,7 +59,8 @@ space. Validation byte and node limits apply to the full pass.
 STRING accepts UTF-8 across chunks including embedded zero. BYTES is
 opaque. INT and UINT retain every byte of a nonempty payload, including
 sign and magnitude padding. BOOL accepts one byte, 0 or 1. NULL requires
-zero length. Existing byte-only lookup still rejects STRING. Nested
+zero length. For 1.1 FLOAT, DECIMAL and temporal payloads see
+[numeric streams](NUMERIC-STREAMS.md). Existing byte-only lookup still rejects STRING. Nested
 paths, dynamic dispatch, other encodings and unknown-length input remain
 outside 6.1.8.2.1 and 6.1.8.3.1.
 

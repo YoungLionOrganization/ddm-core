@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-18 bounded numeric streams (6.1.8.2.8 and 6.1.8.3.8)
+
+At `9893bc180edd2113063bbf7ebec4e444518b06821bdab4bd09677e9689843b85`,
+[StandardDDM 1.1 numeric fields](NUMERIC-STREAMS.md) preserve FLOAT,
+DECIMAL, TIMESTAMP and DURATION payloads during streaming and verified
+publication. Raw DECIMAL construction requires explicit tree widths.
+
 ### DDM-17 streamed collections (6.1.8.2.7 and 6.1.8.3.7)
 
 At `2f90b84a813c4b252fef50e2ed6d0a4455de3b4e97fec35ea1694c677d616df0`,
