@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-31 Optional packed UINT buffers (5.1.5.3)
+
+At `9e4ede20105a61a37a8fee209d140e2d650ec6b18ce4ab4d00b420dc3282b40d`,
+[optional UINT packing](OPTIONAL-UINT-BITS.md) preserves missing,
+explicit NULL and numeric zero through separate caller-owned masks.
+Signed transforms and file-format extensions remain outside this API.
+
 ### DDM-30 Arbitrary-width UINT packing (5.1.5.1 and 5.1.5.4)
 
 At `b07891d06b2b373ac8639de5151cddf299d1be7b16ae8fc02124894db3422002`,

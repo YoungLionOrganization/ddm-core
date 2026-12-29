@@ -1539,7 +1539,7 @@ Evaluate two's complement fixed bits, ZigZag and FOR for [-129,-1,0,1,128]; agre
 
 [0,NULL,0,1] must not become four numbers; define filler and valid bit checks.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-31 optional UINT checks](docs/OPTIONAL-UINT-BITS.md).
 
 ##### 5.1.5.4. Test zero-width, padding, final partial byte and overflow
 

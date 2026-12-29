@@ -349,7 +349,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
       - [x] 5.1.5.1.2 Implement arbitrary-width emission — [Architecture L1524–L1526](ARCHITECTURE.md#L1524-L1526)
       - [x] 5.1.5.1.3 Test non-native widths independently — [Architecture L1528–L1530](ARCHITECTURE.md#L1528-L1530)
     - [ ] 5.1.5.2 Specify and implement signed packing transform — [Architecture L1532–L1536](ARCHITECTURE.md#L1532-L1536)
-    - [ ] 5.1.5.3 Implement optional presence/validity for packed values — [Architecture L1538–L1542](ARCHITECTURE.md#L1538-L1542)
+    - [x] 5.1.5.3 Implement optional presence/validity for packed values — [Architecture L1538–L1542](ARCHITECTURE.md#L1538-L1542)
     - [x] 5.1.5.4 Test zero-width, padding, final partial byte and overflow — [Architecture L1544–L1548](ARCHITECTURE.md#L1544-L1548)
   - [ ] 5.1.6 Implement frame-of-reference and delta encodings — [Architecture L1551–L1555](ARCHITECTURE.md#L1551-L1555)
     - [ ] 5.1.6.1 Implement FOR base and residual encoding — [Architecture L1557–L1561](ARCHITECTURE.md#L1557-L1561)
