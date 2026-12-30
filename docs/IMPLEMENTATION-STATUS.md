@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-39 Ordered execution (5.1.7.5)
+
+At `6c9eeff6409ff2411c67129095cf51a8320dee2fb21e974e2c24157e4b601428`,
+[ordered pipelines](ORDERED-PIPELINE.md) support opaque bytes, packed
+UINT frames and packed first differences with optional Zstd and AES-GCM.
+The inverse authenticates before decompression. Native dictionary and
+RLE stages remain open. File formats are unchanged.
+
 ### DDM-38 Physical descriptors (5.1.7.4)
 
 At `719f6bfa96e386b5a3a279539d93ea305a70b8206bd9b994b1995a05472bf1e7`,

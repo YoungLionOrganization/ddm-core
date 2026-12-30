@@ -1613,8 +1613,11 @@ Separate physical layout from logical meaning; share algorithms across profiles 
 
 Example UINT -> FOR -> bitpack -> Zstd -> AES-GCM; inverse authenticates before decompression and exact reconstruction.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-39 checks](docs/ORDERED-PIPELINE.md).
 
+##### 5.1.7.6. Compose native dictionary and RLE stages
+
+Validate dictionary references and run totals under explicit limits. Verify exact reconstruction through the ordered pipeline with independent positive and negative controls.
 
 #### 5.1.8. Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies
 
