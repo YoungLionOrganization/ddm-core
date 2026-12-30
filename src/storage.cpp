@@ -1184,13 +1184,32 @@ std::optional<DocumentError> apply_delta_file(
         if (info->target_bytes > limits.max_file_bytes) {
             return failure(Code::resource_limit);
         }
+        // The caller charges the base input and temporary file separately.
+        // Reuse a single fixed buffer for both digest passes and staging.
+        std::array<std::byte, 64 * 1024> buffer;
         const auto verify_digest = [&](std::istream& stream, std::uint64_t length,
                                        const Sha256Digest& expected) -> std::optional<DocumentError> {
             detail::context_checkpoint(limits.context);
             if (limits.context) {
                 detail::require_status(limits.context->charge_work(length));
             }
-            const auto value = sha256_stream(stream, length);
+            auto created = Sha256Hasher::create();
+            if (auto* error = std::get_if<TransformError>(&created)) {
+                if (*error == TransformError::resource_limit) return failure(Code::resource_limit);
+                return failure(*error == TransformError::provider_unavailable ? Code::provider_unavailable
+                                                                              : Code::io_error);
+            }
+            auto& hasher = std::get<Sha256Hasher>(created);
+            StreamSource source(*stream.rdbuf(), {false, length});
+            while (source.position() < length) {
+                detail::context_checkpoint(limits.context, source.position());
+                const auto count = std::min<std::uint64_t>(length - source.position(), buffer.size());
+                auto bytes = std::span{buffer}.first(static_cast<std::size_t>(count));
+                if (source.read_exact(bytes).error || std::holds_alternative<TransformError>(hasher.update(bytes))) {
+                    return io_error();
+                }
+            }
+            const auto value = hasher.finish();
             if (const auto* problem = std::get_if<TransformError>(&value)) {
                 return failure(*problem == TransformError::provider_unavailable ? Code::provider_unavailable
                                                                                   : Code::io_error);
@@ -1225,21 +1244,19 @@ std::optional<DocumentError> apply_delta_file(
         if (const auto error = write_temp(directory, {}, temp, limits.context)) {
             return error;
         }
-        std::ostream output(&temp);
-        if (!output) {
-            return io_error();
-        }
-        std::array<char, 64 * 1024> buffer;
+        StreamSource source(*input.rdbuf(), {true, base_size});
+        StreamSink output(temp, {false, info->target_bytes});
         auto cursor = std::uint64_t{0};
         const auto copy_to = [&](std::uint64_t destination) {
             while (cursor < destination) {
                 detail::context_checkpoint(limits.context, cursor);
-                const auto count = static_cast<std::streamsize>(
+                const auto count = static_cast<std::size_t>(
                     std::min<std::uint64_t>(destination - cursor, buffer.size()));
                 if (limits.context) {
                     detail::require_status(temp.temp_lease.add(static_cast<std::uint64_t>(count)), cursor);
                 }
-                if (!input.read(buffer.data(), count) || !output.write(buffer.data(), count)) {
+                auto bytes = std::span{buffer}.first(count);
+                if (source.read_exact(bytes).error || output.write_exact(bytes).error) {
                     return false;
                 }
                 cursor += static_cast<std::uint64_t>(count);
@@ -1257,7 +1274,7 @@ std::optional<DocumentError> apply_delta_file(
                 return io_error(cursor);
             }
             cursor += edit.remove_bytes; // The delta reader validates base-coordinate extents.
-            if (!input.seekg(static_cast<std::streamoff>(cursor))) {
+            if (source.seek(cursor)) {
                 return io_error(cursor);
             }
             if (edit.inserted.size() > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
@@ -1266,15 +1283,14 @@ std::optional<DocumentError> apply_delta_file(
             if (limits.context && !edit.inserted.empty()) {
                 detail::require_status(temp.temp_lease.add(edit.inserted.size()), cursor);
             }
-            if (!edit.inserted.empty() && !output.write(reinterpret_cast<const char*>(edit.inserted.data()),
-                                                        static_cast<std::streamsize>(edit.inserted.size()))) {
+            if (!edit.inserted.empty() && output.write_exact(edit.inserted).error) {
                 return io_error(cursor);
             }
         }
         if (!copy_to(base_size)) {
             return io_error(cursor);
         }
-        if (!output || !temp.finish()) {
+        if (!temp.finish()) {
             return io_error();
         }
         {
