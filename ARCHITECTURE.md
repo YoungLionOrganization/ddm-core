@@ -1669,7 +1669,7 @@ Expose capabilities, exact transfer and short I/O; avoid needless virtual dispat
 
 Keep public behavior and benchmark fast paths before/after migration.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-55 integration and measurements](docs/STORAGE-INTEGRATION.md).
 
 
 #### 5.2.3. Implement plan-stage-validate-publish mutation transaction

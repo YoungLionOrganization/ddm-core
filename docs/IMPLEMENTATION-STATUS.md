@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-55 Storage integration (5.2.2.4 and 5.2.2)
+
+At `db0f0562674c7b2f16977bc860954170ba7f639b4ef9cbec567a81f0d6ddaafb`,
+[storage integration](STORAGE-INTEGRATION.md) covers retained reader
+and lazy windows, bounded Blob output and staged Delta digest and copy
+paths. Both provider configurations passed the source and installed
+clients. Existing iostream paths remain supported.
+
 ### DDM-54 Seekable and forward-only streams (5.2.2.3)
 
 At `11a81012538df05e03a25e510ce32ed780c6605415874b48da864933cf3529cc`,

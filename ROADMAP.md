@@ -376,11 +376,11 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
 
 - [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1646–L1647](ARCHITECTURE.md#L1646-L1647)
   - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp — [Architecture L1648–L1650](ARCHITECTURE.md#L1648-L1650)
-  - [ ] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces — [Architecture L1651–L1653](ARCHITECTURE.md#L1651-L1653)
+  - [x] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces — [Architecture L1651–L1653](ARCHITECTURE.md#L1651-L1653)
     - [x] 5.2.2.1 Implement common memory and bounded section source contracts — [Architecture L1654–L1656](ARCHITECTURE.md#L1654-L1656)
     - [x] 5.2.2.2 Implement file and mapped random-access sources — [Architecture L1657–L1660](ARCHITECTURE.md#L1657-L1660)
     - [x] 5.2.2.3 Implement seekable and nonseekable stream source and sink — [Architecture L1662–L1666](ARCHITECTURE.md#L1662-L1666)
-    - [ ] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally — [Architecture L1668–L1672](ARCHITECTURE.md#L1668-L1672)
+    - [x] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally — [Architecture L1668–L1672](ARCHITECTURE.md#L1668-L1672)
   - [ ] 5.2.3 Implement plan-stage-validate-publish mutation transaction — [Architecture L1675–L1679](ARCHITECTURE.md#L1675-L1679)
   - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW — [Architecture L1681–L1685](ARCHITECTURE.md#L1681-L1685)
     - [ ] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy — [Architecture L1687–L1691](ARCHITECTURE.md#L1687-L1691)
