@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-48 Serialized sequence measurements (5.1.9.7)
+
+At `044d143866f7bbe9e89611a918239c173dd819a1a550cfa86f9557003ad68a2e`,
+[the sequence benchmark](SEQUENCE-BENCHMARK.md) compares eleven
+profile/layout combinations with complete document checks. Specialized
+sparse and tiled access measurements remain open under 5.1.9.
+
 ### DDM-47 Bit packing and frame measurements (5.1.9.6)
 
 At `6e954a7d8412bc1f751b5287cf082092bf850ca3f35399b8ac173b299d090196`,

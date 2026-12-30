@@ -169,3 +169,9 @@ boundaries and independent verification of all three byte streams.
 Run `ddm-bench-bits` with a repetition count from 1 to 20. See
 [5.1.9.6](../docs/BITS-BENCHMARK.md) for the slot and mask generators,
 retained costs and independent verification of encoded bytes.
+
+## Serialized sequences
+
+Run `ddm-bench-sequences` with a repetition count from 1 to 20. See
+[5.1.9.7](../docs/SEQUENCE-BENCHMARK.md) for file costs, input generation
+and independent reconstruction of the Standard and Packed documents.
