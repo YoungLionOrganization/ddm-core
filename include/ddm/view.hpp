@@ -41,6 +41,7 @@ public:
 
 private:
     friend class LazyReader;
+    friend class MemorySource;
     friend class DocumentReader;
     ByteView(std::shared_ptr<const void> owner, std::span<const std::byte> bytes) noexcept
         : owner_(std::move(owner)), bytes_(bytes) {}

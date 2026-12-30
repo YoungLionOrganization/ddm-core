@@ -7,6 +7,33 @@
 
 namespace ddm {
 
+// Immutable random-access window. All requests are relative to this
+// window. Errors crossing its bounds report its absolute exclusive end.
+// Keep the backing bytes stable and immutable through all aliases.
+class MemorySource {
+public:
+    [[nodiscard]] static DocumentResult<MemorySource> from_shared(
+        std::shared_ptr<const std::vector<std::byte>> bytes, std::uint64_t origin = 0) noexcept;
+    [[nodiscard]] static DocumentResult<MemorySource> from_view(
+        ByteView view, std::uint64_t origin = 0) noexcept;
+
+    [[nodiscard]] constexpr bool random_access() const noexcept { return true; }
+    [[nodiscard]] std::uint64_t origin() const noexcept { return origin_; }
+    [[nodiscard]] std::uint64_t size() const noexcept { return view_.size(); }
+
+    [[nodiscard]] DocumentResult<MemorySource> section(
+        std::uint64_t offset, std::uint64_t length) const noexcept;
+    [[nodiscard]] DocumentResult<ByteView> view_at(
+        std::uint64_t offset, std::uint64_t length) const noexcept;
+
+private:
+    MemorySource(ByteView view, std::uint64_t origin) noexcept
+        : view_(std::move(view)), origin_(origin) {}
+
+    ByteView view_;
+    std::uint64_t origin_;
+};
+
 // Publication paths require a stable caller-controlled parent directory.
 // Embedded NUL, parent traversal and empty or dot basenames are rejected.
 // Create-only publication treats a final symlink as occupied. POSIX
