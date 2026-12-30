@@ -352,6 +352,24 @@ using EncodingResult = std::variant<EncodingDescriptor, BinaryError>;
 // side buffers, excluding the descriptor, output and reader scratch.
 [[nodiscard]] EncodingResult describe_encoding(const EncodingParameters& parameters) noexcept;
 
+enum class EncodingOperation { estimate, encode, decode, validate, get, iterate };
+
+struct EncodingLimits {
+    std::size_t count;
+    std::size_t logical_bytes;
+    std::size_t stored_bytes;
+    std::size_t scratch_bytes;
+};
+
+// Standalone operations only. Indexed access does not imply iteration.
+[[nodiscard]] bool supports_encoding(EncodingKind kind, EncodingOperation operation) noexcept;
+
+// Recompute the layout before checking operation and limits. Invalid
+// metadata or unsupported operations return invalid_width. Limits apply
+// to the entire shape and scratch for the selected operation.
+[[nodiscard]] BinaryError check_encoding(const EncodingDescriptor& descriptor,
+                                         EncodingOperation operation, EncodingLimits limits) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {

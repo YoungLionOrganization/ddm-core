@@ -603,6 +603,78 @@ void test_descriptors() {
     }
 }
 
+void test_encoding_checks() {
+    using namespace ddm;
+    using enum EncodingKind;
+    using enum EncodingOperation;
+    using enum FrameOrder;
+    const std::array kinds{packed_uint, frame, delta, second_delta, varint, zigzag_varint, prefix, front};
+    const std::array operations{estimate, encode, decode, validate, get, iterate};
+    constexpr std::array<unsigned, 8> masks{19, 19, 19, 19, 15, 15, 27, 27};
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        for (std::size_t j = 0; j < operations.size(); ++j) {
+            check(supports_encoding(kinds[i], operations[j]) == ((masks[i] & (1u << j)) != 0),
+                  "encoding operation matrix");
+        }
+    }
+    check(!supports_encoding(static_cast<EncodingKind>(99), encode) &&
+          !supports_encoding(frame, static_cast<EncodingOperation>(99)), "unknown operation or kind");
+    const auto reject = [](EncodingParameters p, BinaryError expected = invalid_width) {
+        check(std::get<BinaryError>(describe_encoding(p)) == expected, "invalid encoding parameters");
+    };
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    reject(PackedUIntShape{0, 0});
+    reject(PackedUIntShape{limit, 2}, integer_overflow);
+    reject(FrameShape{{2, 1, 2}, 1, unsigned_magnitude});
+    reject(FrameShape{{1, 9, 2}, 1, unsigned_magnitude});
+    reject(FrameShape{{1, 1, 1}, 1, static_cast<FrameOrder>(99)});
+    reject(FrameShape{{limit, 1, limit / 8 + 1}, 2, unsigned_magnitude}, integer_overflow);
+    reject(IntegerDeltaPlan{4, 1, unsigned_magnitude, 0, 3, 1, 1, 2});
+    reject(IntegerDeltaPlan{4, 1, unsigned_magnitude, 3, 3, 1, 1, 2});
+    const SecondDeltaPlan shape{{4, 1, unsigned_magnitude, 3, 3, 2, 1, 1}};
+    reject(SecondDeltaPlan{shape.shape, 2});
+    reject(VarintPlan{2, 1, unsigned_magnitude, 1});
+    reject(VarintPlan{2, 1, unsigned_magnitude, 5});
+    reject(VarintPlan{2, 1, unsigned_magnitude, 3, 2});
+    reject(VarintPlan{limit, 2, unsigned_magnitude, limit}, integer_overflow);
+    reject(PrefixPlan{2, PrefixMode::anchor, 1, 3, 5, 3});
+    reject(PrefixPlan{2, PrefixMode::previous, 2, 2, 5, 3});
+    reject(PrefixPlan{1, PrefixMode::anchor, 1, limit, limit, limit}, integer_overflow);
+    reject(PrefixPlan{limit, PrefixMode::anchor, 1, 0, 0, 0}, integer_overflow);
+    for (const EncodingParameters& p : std::array<EncodingParameters, 3>{
+             PackedUIntShape{0, 257}, VarintPlan{0, 33, twos_complement, 0},
+             PrefixPlan{0, PrefixMode::previous, 1, 0, 0, 0}}) {
+        check(std::get<EncodingDescriptor>(describe_encoding(p)).layout.stored_bytes == 0, "empty layout");
+    }
+    const auto wide = std::get<EncodingDescriptor>(describe_encoding(PackedUIntShape{2, 257}));
+    check(wide.layout.logical_bytes == 66 && wide.layout.stored_bytes == 65, "wide slots");
+    const auto d = std::get<EncodingDescriptor>(describe_encoding(shape));
+    const EncodingLimits limits{4, 4, 4, 2};
+    check(check_encoding(d, get, limits) == none && check_encoding(d, encode, {4,4,4,0}) == none &&
+          check_encoding(d, validate, limits) == invalid_width, "operation preflight");
+    for (auto small : {EncodingLimits{3,4,4,2}, EncodingLimits{4,3,4,2},
+                       EncodingLimits{4,4,3,2}, EncodingLimits{4,4,4,1}}) {
+        check(check_encoding(d, get, small) == work_limit, "short encoding limits");
+    }
+    auto bad = d;
+    bad.layout.kind = delta;
+    check(check_encoding(bad, get, limits) == invalid_width, "forged kind");
+    bad = d;
+    ++bad.layout.version;
+    check(check_encoding(bad, get, limits) == invalid_width, "forged version");
+    bad = d;
+    --bad.layout.context_bytes;
+    check(check_encoding(bad, get, limits) == invalid_width, "forged context extent");
+    bad = d;
+    bad.layout.context = EncodingContext::absent;
+    check(check_encoding(bad, get, limits) == invalid_width, "forged context");
+    bad = d;
+    bad.layout.stored_bytes = 0;
+    check(check_encoding(bad, get, limits) == invalid_width, "forged total");
+    bad.parameters = PackedUIntShape{limit, 2};
+    check(check_encoding(bad, get, limits) == integer_overflow, "preflight rechecks dimensions");
+}
+
 void test_prefix_tables() {
     using Bytes = std::vector<B>;
     using enum ddm::PrefixMode;
@@ -1020,6 +1092,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_encoding_checks();
     test_descriptors();
     test_prefix_limits();
     test_prefix_tables();

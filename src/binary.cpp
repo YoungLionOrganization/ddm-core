@@ -888,6 +888,42 @@ EncodingResult describe_encoding(const EncodingParameters& parameters) noexcept 
     return EncodingDescriptor{parameters, std::get<EncodingLayout>(result)};
 }
 
+bool supports_encoding(EncodingKind kind, EncodingOperation operation) noexcept {
+    using enum EncodingKind;
+    using enum EncodingOperation;
+    switch (kind) {
+        case packed_uint:
+        case frame:
+        case delta:
+        case second_delta:
+            return operation == estimate || operation == encode || operation == get;
+        case varint:
+        case zigzag_varint:
+            return operation == estimate || operation == encode || operation == decode || operation == validate;
+        case prefix:
+        case front:
+            return operation == estimate || operation == encode || operation == validate || operation == get;
+    }
+    return false;
+}
+
+BinaryError check_encoding(const EncodingDescriptor& descriptor, EncodingOperation operation,
+                           EncodingLimits limits) noexcept {
+    const auto result = describe_encoding(descriptor.parameters);
+    if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
+    const auto& layout = std::get<EncodingDescriptor>(result).layout;
+    if (layout != descriptor.layout || !supports_encoding(layout.kind, operation)) {
+        return BinaryError::invalid_width;
+    }
+    const bool reads = operation == EncodingOperation::get || operation == EncodingOperation::validate ||
+                       operation == EncodingOperation::decode;
+    if (layout.count > limits.count || layout.logical_bytes > limits.logical_bytes ||
+        layout.stored_bytes > limits.stored_bytes || (reads && layout.scratch_bytes > limits.scratch_bytes)) {
+        return BinaryError::work_limit;
+    }
+    return BinaryError::none;
+}
+
 BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& value) noexcept {
     if (magnitude.empty()) {
         return BinaryError::invalid_width;
