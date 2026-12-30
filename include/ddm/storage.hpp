@@ -5,6 +5,8 @@
 #include "ddm/document.hpp"
 #include "ddm/transform.hpp"
 
+#include <utility>
+
 namespace ddm {
 
 // Immutable random-access window. All requests are relative to this
@@ -25,6 +27,11 @@ public:
         std::uint64_t offset, std::uint64_t length) const noexcept;
     [[nodiscard]] DocumentResult<ByteView> view_at(
         std::uint64_t offset, std::uint64_t length) const noexcept;
+
+    // Destination must be disjoint from the immutable backing storage.
+    // A failed read leaves the entire destination unchanged.
+    [[nodiscard]] std::optional<DocumentError> read_at(
+        std::uint64_t offset, std::span<std::byte> destination) const noexcept;
 
 private:
     MemorySource(ByteView view, std::uint64_t origin) noexcept

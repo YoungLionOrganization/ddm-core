@@ -2,6 +2,8 @@
 
 #include "ddm/storage.hpp"
 
+#include <cstring>
+
 namespace ddm {
 
 DocumentResult<MemorySource> MemorySource::from_shared(
@@ -31,6 +33,16 @@ DocumentResult<MemorySource> MemorySource::section(std::uint64_t offset, std::ui
     auto slice = view_at(offset, length);
     if (auto* error = std::get_if<DocumentError>(&slice)) return std::move(*error);
     return MemorySource(std::get<ByteView>(std::move(slice)), origin_ + offset);
+}
+
+std::optional<DocumentError> MemorySource::read_at(
+    std::uint64_t offset, std::span<std::byte> destination) const noexcept {
+    auto slice = view_at(offset, destination.size());
+    if (auto* error = std::get_if<DocumentError>(&slice)) return std::move(*error);
+    if (!destination.empty()) {
+        std::memcpy(destination.data(), std::get<ByteView>(slice).bytes().data(), destination.size());
+    }
+    return std::nullopt;
 }
 
 }  // namespace ddm

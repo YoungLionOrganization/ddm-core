@@ -2,6 +2,7 @@
 
 #include <ddm/storage.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <limits>
@@ -68,9 +69,80 @@ void boundaries() {
     fails(MemorySource::from_shared(std::make_shared<const Buffer>(1), maximum),
           DocumentErrorCode::invalid_structure, maximum);
 }
+
+void ranges() {
+    const auto data = std::make_shared<const Buffer>(Buffer{B{99}, B{1}, B{2}, B{3}, B{4}, B{5}, B{98}});
+    const auto root = take(MemorySource::from_shared(data, 100));
+    const auto parent = take(root.section(1, 5));
+    for (std::size_t start = 0; start <= 5; ++start) {
+        for (std::size_t count = 0; start + count <= 5; ++count) {
+            const auto child = take(parent.section(start, count));
+            check(child.origin() == 101 + start && child.size() == count);
+            for (std::size_t pos = 0; pos <= 6; ++pos) {
+                for (std::size_t length = 0; length <= 6; ++length) {
+                    std::array<B, 8> output;
+                    output.fill(B{77});
+                    auto expected = output;
+                    const auto error = child.read_at(pos, std::span{output}.subspan(1, length));
+                    const auto view = child.view_at(pos, length);
+                    if (pos + length <= count) {
+                        check(!error && std::get<ByteView>(view).size() == length);
+                        for (std::size_t i = 0; i < length; ++i) {
+                            expected[i + 1] = data->at(1 + start + pos + i);
+                            check(std::get<ByteView>(view).bytes()[i] == expected[i + 1]);
+                        }
+                    } else {
+                        check(error && error->code == DocumentErrorCode::truncated_input);
+                        check(error->offset == 101 + start + count);
+                        fails(view, error->code, error->offset);
+                    }
+                    check(output == expected);
+                }
+            }
+        }
+    }
+    std::array<B, 1> sentinel{B{88}};
+    const auto error = parent.read_at(maximum, sentinel);
+    check(error && error->offset == 106 && sentinel[0] == B{88});
+}
+
+void container_window() {
+    // Raw ddm-conformance fixtures/container-encrypted.md, section 7.
+    constexpr unsigned char fixture[]{
+        0x44, 0x44, 0x4D, 0x00, 0x01, 0x01, 0x14, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x11, 0x00, 0x00, 0x01,
+        0x07, 0x01, 0x03, 0x17, 0x36,
+        0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xA3, 0x55, 0x7F, 0x8E, 0xA4, 0xD3, 0x05, 0x28, 0x3E, 0x64, 0x1E, 0x38, 0xE1, 0xD4, 0xC8, 0x14,
+        0x8A, 0xE3, 0x0D, 0x3D, 0x4C, 0x60, 0x6A, 0x6E, 0x06, 0x4F, 0xC4, 0xD2, 0xBB, 0xF3, 0x8C, 0x18, 0x72, 0x60,
+    };
+    const auto raw = std::as_bytes(std::span{fixture});
+    std::weak_ptr<const Buffer> owner;
+    {
+        const auto retained = [&] {
+            auto bytes = std::make_shared<const Buffer>(raw.begin(), raw.end());
+            owner = bytes;
+            const auto root = take(MemorySource::from_shared(bytes));
+            const auto section = take(root.section(fixture[21], fixture[22]));
+            check(section.origin() == 23 && section.size() == 54);
+            fails(section.view_at(54, 1), DocumentErrorCode::truncated_input, 77);
+            return take(section.view_at(20, 18));
+        }();
+        check(!owner.expired() && retained.bytes().data() == owner.lock()->data() + 43);
+        const auto part = take(MemorySource::from_view(retained, 43));
+        std::array<B, 18> output{};
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            check(!part.read_at(0, output));
+            check(std::ranges::equal(output, raw.subspan(43, 18)));
+        }
+    }
+    check(owner.expired());
+}
 }  // namespace
 
 int main() {
     lifetime();
     boundaries();
+    ranges();
+    container_window();
 }

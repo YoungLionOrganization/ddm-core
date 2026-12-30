@@ -36,13 +36,14 @@ else
 test_sources = $(1)
 endif
 
-TEST_TARGETS = test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
+TEST_TARGETS = test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
                test-decimal test-blob-stream test-revisions test-compression test-numeric test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
 .PHONY: test-suite $(TEST_TARGETS)
 test-suite: $(TEST_TARGETS)
 
 test-pipeline: $(call test_sources,src/pipeline.cpp src/binary.cpp src/transform.cpp) tests/pipeline.cpp
 test-binary: $(call test_sources,src/binary.cpp) tests/binary.cpp
+test-memory-source: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp) tests/memory_source.cpp
 test-document: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/document.cpp
 test-transforms: $(call test_sources,src/transform.cpp) tests/transform.cpp
 test-lazy: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/lazy.cpp) tests/lazy.cpp
