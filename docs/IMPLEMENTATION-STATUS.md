@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-34 Second differences (5.1.6.3)
+
+At `94f61bbd26d515cd7a595427a38b3fb2a71806648a7ed0a61030795884fd971a`,
+[second differences](SECOND-DELTAS.md) reset the predictor at each
+checkpoint and validate every replayed slot with two slots of scratch.
+Revision 1 applies to the in-memory plan only. File formats are unchanged.
+
 ### DDM-33 Integer deltas (5.1.6.2 and 5.1.6.4)
 
 At `7c40b13324481c7c32b71e38404f1d54243691df60622ba64e8adbf00ea4ccbe`,

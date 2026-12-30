@@ -1570,7 +1570,7 @@ Example base 1000000, residuals 0,1,5,9; both may exceed native width.
 
 Base 100, first delta 2, second differences 1,1; version parameters and validate reconstruction.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-34 checks](docs/SECOND-DELTAS.md).
 
 ##### 5.1.6.4. Implement random lookup checkpoints and bound reconstruction work
 
