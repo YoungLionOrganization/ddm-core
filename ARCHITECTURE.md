@@ -1623,7 +1623,7 @@ Validate dictionary references and run totals under explicit limits. Verify exac
 
 Define markers, actual length, zero fill and relocation; validate target extent and prevent overlap.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-41 checks](docs/CAPACITY-POLICIES.md).
 
 #### 5.1.9. Benchmark all encodings on representative distributions
 

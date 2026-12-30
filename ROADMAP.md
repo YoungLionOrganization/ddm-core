@@ -363,7 +363,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.1.7.4 Specify SMALL_INLINE, sparse and tiled encoding descriptors — [Architecture L1606–L1610](ARCHITECTURE.md#L1606-L1610)
     - [x] 5.1.7.5 Implement ordered composition — [Architecture L1612–L1616](ARCHITECTURE.md#L1612-L1616)
     - [x] 5.1.7.6 Compose native dictionary and RLE stages — [Architecture L1618–L1620](ARCHITECTURE.md#L1618-L1620)
-  - [ ] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies — [Architecture L1622–L1626](ARCHITECTURE.md#L1622-L1626)
+  - [x] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies — [Architecture L1622–L1626](ARCHITECTURE.md#L1622-L1626)
   - [ ] 5.1.9 Benchmark all encodings on representative distributions — [Architecture L1628–L1632](ARCHITECTURE.md#L1628-L1632)
 
 - [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1634–L1636](ARCHITECTURE.md#L1634-L1636)

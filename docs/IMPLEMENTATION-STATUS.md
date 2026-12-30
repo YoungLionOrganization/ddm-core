@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-41 Capacity policies (5.1.8)
+
+At `6b9032c8fb7b9c28fdc7cb3358ac3f9f652b08cbb4f54659cef450c6293b3ce7`,
+[capacity policies](CAPACITY-POLICIES.md) place small values inline,
+validate whole and chunked overflow and relocate values across disjoint
+buffers. The policies operate in memory. File formats are unchanged.
+
 ### DDM-40 Native dictionary and RLE stages (5.1.7.6 and 5.1.7)
 
 At `df1d4aadd7d5aa433658568862183a8f70d5360fcfc5af290746a143356b6c00`,
