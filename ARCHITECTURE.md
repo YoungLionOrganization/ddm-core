@@ -1564,7 +1564,7 @@ Example base 1000000, residuals 0,1,5,9; both may exceed native width.
 
 [100,102,105,109] -> base 100, deltas 2,3,4; support negative differences without loss.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-33 delta checks](docs/INTEGER-DELTAS.md).
 
 ##### 5.1.6.3. Implement delta-of-delta encoding
 
@@ -1576,7 +1576,7 @@ Base 100, first delta 2, second differences 1,1; version parameters and validate
 
 Compare each index against sequential logical oracle.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-33 bounded replay checks](docs/INTEGER-DELTAS.md).
 
 
 #### 5.1.7. Support dictionary, RLE, bitpack, delta and compression composition
