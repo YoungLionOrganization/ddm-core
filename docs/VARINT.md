@@ -68,7 +68,7 @@ This avoids native signed shifts and temporary wide integers.
 ## Evidence and reproduction
 
 Linux x86-64, GCC 14.2, ddm-core
-`dac7d029cc96b951ce57b6e5b98a9d0eac3eeaeef7abd70e111f3d6f4db4b993`.
+`f799dbfe25d73781bb0dba6d2e74a353a561414f4b3fc6db9d2f66539417cc66`.
 The [1.1 specification](https://github.com/YoungLionOrganization/ddm-spec/blob/104b8e5a82408d93ae3fb1a284bf5ebbf1ba3f5559035a189fd2dae6f57f33b0/FORMAT-1.1.md)
 and [independent packed vector](https://github.com/YoungLionOrganization/ddm-conformance/blob/8821845dbca87f16e33603fca06f262119860a929c8903d42ef7c3dd5196913e/fixtures/packed-bits.md)
 cover existing mode 8. File conformance is regression evidence only.
@@ -115,3 +115,11 @@ passed 20 CTests, seven installed consumers, 397 independent file cases
 without errors or skips, 19 lazy cases, 19 each mapped and buffered
 and 35 Blob checks including large cases at each of one and four workers.
 With mapping disabled the mapped request used buffered fallback.
+
+The initial [CI run](https://github.com/YoungLionOrganization/ddm-core/actions/runs/52672605266)
+failed during the Clang test build. Local strict Clang compilation
+reported a signedness conversion from std::bit_width to size_t in
+group_count. The revision above makes the conversion explicit. Both
+binary translation units compiled with Clang and -Wall -Wextra
+-Wconversion -Werror. The full local matrix above was rerun after
+the fix.

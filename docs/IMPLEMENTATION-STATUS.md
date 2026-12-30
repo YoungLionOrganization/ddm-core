@@ -29,7 +29,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 ### DDM-35 Canonical VARINT and ZigZag (5.1.7.2)
 
-At `dac7d029cc96b951ce57b6e5b98a9d0eac3eeaeef7abd70e111f3d6f4db4b993`,
+At `f799dbfe25d73781bb0dba6d2e74a353a561414f4b3fc6db9d2f66539417cc66`,
 [variable-length integer helpers](VARINT.md) measure, encode, validate
 and restore fixed-width signed and unsigned slots. The plan is local
 to memory. WD-013 and ordered composition remain open.
