@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-46 Integer delta measurements (5.1.9.5)
+
+At `e93525073dedc7509103648c4472c4b56a9bb5d1d21c9110ef917f516bddbf7b`,
+[the delta benchmark](DELTA-BENCHMARK.md) compares both predictors
+across four restart intervals with independent byte checks. Other
+standalone encoding measurements remain open under 5.1.9.
+
 ### DDM-45 VARINT access measurements (5.1.9.4)
 
 At `8ea49afa6b98e2759bf4f885353d28616f150b65ccd091901b72e7a4358f09ee`,

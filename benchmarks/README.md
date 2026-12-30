@@ -157,3 +157,9 @@ accounting and the two-build CSV check.
 Run `ddm-bench-varint` with a repetition count from 1 to 20. See
 [5.1.9.4](../docs/VARINT-BENCHMARK.md) for offset policies, measurement
 boundaries and the two-build CSV check.
+
+## Integer differences
+
+Run `ddm-bench-deltas` with a repetition count from 1 to 20. See
+[5.1.9.5](../docs/DELTA-BENCHMARK.md) for restart costs, timing
+boundaries and independent verification of all three byte streams.
