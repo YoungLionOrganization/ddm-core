@@ -342,7 +342,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 5.1.1 Support existing fixed, inline, adaptive and offset-indexed layouts — baseline evidence: src/profile_writer.cpp; src/compression.cpp; ddm-spec/FORMAT-1.1.md — [Architecture L1484–L1488](ARCHITECTURE.md#L1484-L1488)
   - [x] 5.1.2 Support existing RLE, dictionary and machine-width UINT bit packing — baseline evidence: src/profile_writer.cpp; src/compression.cpp; ddm-spec/FORMAT-1.1.md — [Architecture L1490–L1494](ARCHITECTURE.md#L1490-L1494)
   - [ ] 5.1.3 Define shared encoding registry and capability descriptors — [Architecture L1496–L1500](ARCHITECTURE.md#L1496-L1500)
-  - [ ] 5.1.4 Implement width tables and prefix checkpoints — [Architecture L1502–L1506](ARCHITECTURE.md#L1502-L1506)
+  - [x] 5.1.4 Implement width tables and prefix checkpoints — [Architecture L1502–L1506](ARCHITECTURE.md#L1502-L1506)
   - [ ] 5.1.5 Implement signed and arbitrary-precision bit packing — [Architecture L1508–L1512](ARCHITECTURE.md#L1508-L1512)
     - [x] 5.1.5.1 Implement explicit unsigned arbitrary-width bitpack writer and reader — [Architecture L1514–L1518](ARCHITECTURE.md#L1514-L1518)
       - [x] 5.1.5.1.1 Implement arbitrary-width extraction — [Architecture L1520–L1522](ARCHITECTURE.md#L1520-L1522)

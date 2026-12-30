@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-50 Width tables and prefix checkpoints (5.1.4)
+
+At `3a544159ba1510bc1ff5d45e7e5cb4eef4f683ba048e956bb3ad72ad88c7f62f`,
+[width tables](WIDTH-TABLES.md) validate exact payload sums and
+checkpoint offsets once before bounded ordinal lookup. The caller
+keeps the borrowed metadata stable. No persisted grammar was added.
+
 ### DDM-49 Physical access and shared encoding coverage (5.1.9.8, 5.1.9)
 
 At `3057de5e33cb16c46ff40d90f7efbcb3359d55608724cfb1309823a2ad5686f4`,

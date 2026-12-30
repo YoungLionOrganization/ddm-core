@@ -1503,7 +1503,7 @@ Each encoding declares admissible types, count, framing, parameters, canonical r
 
 Per-value widths must be bounded and their sum exact; random access cannot require unbounded scanning.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-50 width table checks](docs/WIDTH-TABLES.md).
 
 #### 5.1.5. Implement signed and arbitrary-precision bit packing
 
