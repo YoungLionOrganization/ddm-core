@@ -555,10 +555,82 @@ void test_integer_deltas() {
     }
 }
 
+void test_delta_limits() {
+    using enum ddm::FrameOrder;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    std::array source{B{255}, B{254}, B{255}, B{8}, B{9}};
+    const auto saved = source;
+    std::array starts{B{99}, B{99}};
+    std::array flags{B{99}}, data{B{99}};
+    const auto reject = [&](auto result, BinaryError expected) {
+        check(std::get<BinaryError>(result) == expected && source == saved &&
+              starts == std::array{B{99}, B{99}} && flags[0] == B{99} && data[0] == B{99},
+              "invalid delta writes nothing");
+    };
+    reject(ddm::plan_integer_deltas({}, 1, unsigned_magnitude, 1), invalid_width);
+    reject(ddm::plan_integer_deltas(source, 1, unsigned_magnitude, 0), invalid_width);
+    reject(ddm::plan_integer_deltas(source, 0, unsigned_magnitude, 1), invalid_width);
+    reject(ddm::plan_integer_deltas(source, 2, unsigned_magnitude, 1), invalid_width);
+    reject(ddm::plan_integer_deltas(source, 1, static_cast<ddm::FrameOrder>(99), 1), invalid_width);
+    reject(ddm::pack_integer_deltas(source, 1, unsigned_magnitude, 3, {}, flags, data), insufficient_output);
+    reject(ddm::pack_integer_deltas(source, 1, unsigned_magnitude, 3, starts, {}, data), insufficient_output);
+    reject(ddm::pack_integer_deltas(source, 1, unsigned_magnitude, 3, starts, flags, {}), insufficient_output);
+    reject(ddm::pack_integer_deltas(source, 1, unsigned_magnitude, 3, source, flags, data), invalid_width);
+    reject(ddm::pack_integer_deltas(source, 1, unsigned_magnitude, 3, starts, flags, flags), invalid_width);
+
+    const auto plan = std::get<ddm::IntegerDeltaPlan>(
+        ddm::pack_integer_deltas(source, 1, unsigned_magnitude, 3, starts, flags, data));
+    check(starts == std::array{B{255}, B{8}} && flags[0] == B{1} && data[0] == B{7},
+          "delta compact stream");
+    std::array out{B{99}}, scratch{B{0}};
+    auto read = [&](auto shape, std::size_t i) {
+        return ddm::read_integer_delta_at(starts, flags, data, shape, i, limit, scratch, out);
+    };
+    auto bad = plan;
+    bad.interval = 0;
+    check(read(bad, 0) == invalid_width, "invalid restart interval");
+    bad = plan;
+    bad.count = limit;
+    bad.bits = 8;
+    check(read(bad, 0) == integer_overflow, "overflow in packed difference count");
+    bad = plan;
+    ++bad.sign_bytes;
+    check(read(bad, 0) == invalid_width && read(plan, limit) == truncated_input &&
+          ddm::read_integer_delta_at(starts, flags, {}, plan, 2, 2, scratch, out) == truncated_input &&
+          ddm::read_integer_delta_at(starts, flags, data, plan, 2, 2, {}, out) == insufficient_output &&
+          ddm::read_integer_delta_at(starts, flags, data, plan, 2, 2, scratch, {}) == insufficient_output &&
+          ddm::read_integer_delta_at(starts, flags, data, plan, 2, 2, out, out) == invalid_width &&
+          ddm::read_integer_delta_at(starts, flags, data, plan, 2, 2, data, out) == invalid_width &&
+          ddm::read_integer_delta_at(starts, flags, data, plan, 2, 2, scratch, flags) == invalid_width &&
+          out[0] == B{99}, "delta lookup shapes and overlap");
+    flags[0] = B{9};
+    check(read(plan, 0) == invalid_width, "dirty sign padding");
+    flags[0] = B{1};
+    data[0] = B{15};
+    check(read(plan, 0) == invalid_width, "dirty magnitude padding");
+    data[0] = B{6};
+    check(read(plan, 1) == invalid_width, "negative zero");
+    data[0] = B{7};
+    starts[0] = B{0};
+    check(read(plan, 2) == integer_overflow, "underflow before later recovery");
+    starts[0] = B{255};
+    flags[0] = B{2};
+    check(read(plan, 2) == integer_overflow && out[0] == B{99}, "intermediate overflow");
+    check(read(plan, 4) == none && out[0] == B{9}, "skip damaged preceding block");
+    bad = plan;
+    bad.order = twos_complement;
+    starts[0] = B{127};
+    check(read(bad, 1) == integer_overflow && out[0] == B{9}, "signed delta overflow");
+    starts[0] = B{128};
+    flags[0] = B{1};
+    check(read(bad, 1) == integer_overflow && out[0] == B{9}, "signed delta underflow");
+}
+
 }  // namespace
 
 int main() {
     test_integer_deltas();
+    test_delta_limits();
     test_integer_frames();
     test_frame_limits();
     test_optional_uint_bits();
