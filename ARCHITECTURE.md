@@ -1653,7 +1653,7 @@ Expose length/seek capabilities and ownership; no assumption that all streams ar
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 ##### 5.2.2.1. Implement common memory and bounded section source contracts
 Fast paths retain spans and lifetime; subsource extent is absolute/bounded.
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-52 memory source evidence](docs/MEMORY-SOURCE.md).
 ##### 5.2.2.2. Implement file and mapped random-access sources
 Checked read_at, length and platform fallback; no mandatory whole-file allocation.
 
