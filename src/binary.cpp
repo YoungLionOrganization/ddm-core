@@ -938,9 +938,16 @@ const EncodingCapability* find_encoding(EncodingKind kind) noexcept {
     return nullptr;
 }
 
-bool supports_encoding(EncodingKind kind, EncodingOperation operation) noexcept {
-    const auto* entry = find_encoding(kind);
+namespace {
+
+bool supports(const EncodingCapability* entry, EncodingOperation operation) noexcept {
     return entry && std::ranges::find(entry->operations, operation) != entry->operations.end();
+}
+
+}  // namespace
+
+bool supports_encoding(EncodingKind kind, EncodingOperation operation) noexcept {
+    return supports(find_encoding(kind), operation);
 }
 
 BinaryError check_encoding(const EncodingDescriptor& descriptor, EncodingOperation operation,
@@ -948,7 +955,10 @@ BinaryError check_encoding(const EncodingDescriptor& descriptor, EncodingOperati
     const auto result = describe_encoding(descriptor.parameters);
     if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
     const auto& layout = std::get<EncodingDescriptor>(result).layout;
-    if (layout != descriptor.layout || !supports_encoding(layout.kind, operation)) {
+    const auto* entry = find_encoding(layout.kind);
+    if (layout != descriptor.layout || !supports(entry, operation) || layout.version != entry->version ||
+        layout.count < entry->minimum_count || layout.context != entry->context ||
+        descriptor.parameters.index() != entry->parameter_index) {
         return BinaryError::invalid_width;
     }
     const bool reads = operation == EncodingOperation::get || operation == EncodingOperation::validate ||
@@ -958,6 +968,24 @@ BinaryError check_encoding(const EncodingDescriptor& descriptor, EncodingOperati
         return BinaryError::work_limit;
     }
     return BinaryError::none;
+}
+
+BinaryError check_encoding_for(const EncodingDescriptor& descriptor, EncodingDomain domain,
+                               EncodingOperation operation, EncodingLimits limits) noexcept {
+    const auto error = check_encoding(descriptor, operation, limits);
+    if (error != BinaryError::none) return error;
+    const auto domains = find_encoding(descriptor.layout.kind)->domains;
+    if (std::ranges::find(domains, domain) == domains.end()) return BinaryError::invalid_width;
+
+    const auto matches = [domain](FrameOrder order) {
+        return domain == (order == FrameOrder::twos_complement ? EncodingDomain::signed_integer
+                                                               : EncodingDomain::unsigned_integer);
+    };
+    return std::visit([&](const auto& plan) {
+        if constexpr (requires { plan.order; }) return matches(plan.order);
+        else if constexpr (requires { plan.shape.order; }) return matches(plan.shape.order);
+        else return true;
+    }, descriptor.parameters) ? BinaryError::none : BinaryError::invalid_width;
 }
 
 namespace {

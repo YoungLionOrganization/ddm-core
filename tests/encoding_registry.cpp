@@ -53,8 +53,62 @@ void registry() {
     const auto unknown = static_cast<EncodingKind>(99);
     check(!find_encoding(unknown) && !supports_encoding(unknown, estimate));
 }
+
+void domains() {
+    using enum EncodingDomain;
+    using enum EncodingOperation;
+    using enum BinaryError;
+    using enum FrameOrder;
+    const auto verify = [](EncodingParameters plan, EncodingDomain domain) {
+        auto d = std::get<EncodingDescriptor>(describe_encoding(plan));
+        const auto& l = d.layout;
+        EncodingLimits limits{l.count, l.logical_bytes, l.stored_bytes, l.scratch_bytes};
+        for (auto candidate : {unsigned_integer, signed_integer, byte_strings, static_cast<EncodingDomain>(99)}) {
+            check(check_encoding_for(d, candidate, estimate, limits) == (domain == candidate ? none : invalid_width));
+        }
+        check(check_encoding_for(d, domain, iterate, limits) == invalid_width);
+        if (limits.count) {
+            --limits.count;
+            check(check_encoding_for(d, domain, encode, limits) == work_limit);
+            ++limits.count;
+        }
+        if (limits.scratch_bytes) {
+            check(check_encoding_for(d, domain, get, limits) == none);
+            --limits.scratch_bytes;
+            check(check_encoding_for(d, domain, get, limits) == work_limit);
+        }
+        ++d.layout.version;
+        check(check_encoding_for(d, domain, estimate, limits) == invalid_width);
+        --d.layout.version;
+        d.layout.kind = static_cast<EncodingKind>(99);
+        check(check_encoding_for(d, domain, estimate, limits) == invalid_width);
+    };
+    verify(PackedUIntShape{0, 3}, unsigned_integer);
+    verify(PackedUIntShape{4, 3}, unsigned_integer);
+    for (auto order : {unsigned_magnitude, twos_complement}) {
+        const auto domain = order == unsigned_magnitude ? unsigned_integer : signed_integer;
+        verify(FrameShape{{1, 1, 1}, 1, order}, domain);
+        const IntegerDeltaPlan singleton{1, 1, order, 1, 1, 1, 0, 0};
+        verify(singleton, domain);
+        verify(SecondDeltaPlan{singleton}, domain);
+        verify(VarintPlan{0, 1, order, 0}, domain);
+        verify(VarintPlan{1, 1, order, 1}, domain);
+    }
+    for (auto mode : {PrefixMode::anchor, PrefixMode::previous}) {
+        verify(PrefixPlan{0, mode, 1, 0, 0, 0}, byte_strings);
+        verify(PrefixPlan{1, mode, 1, 2, 2, 2}, byte_strings);
+    }
+    for (const EncodingParameters& plan : {EncodingParameters{FrameShape{{0, 1, 0}, 1, unsigned_magnitude}},
+                                            EncodingParameters{IntegerDeltaPlan{0, 1, unsigned_magnitude, 1, 1, 0, 0, 0}},
+                                            EncodingParameters{SecondDeltaPlan{{0, 1, unsigned_magnitude, 1, 1, 0, 0, 0}}}}) {
+        check(check_encoding_for({plan, {}}, unsigned_integer, estimate, {}) == invalid_width);
+    }
+    check(check_encoding_for({PackedUIntShape{std::numeric_limits<std::size_t>::max(), 2}, {}},
+                             unsigned_integer, estimate, {}) == integer_overflow);
+}
 }  // namespace
 
 int main() {
     registry();
+    domains();
 }

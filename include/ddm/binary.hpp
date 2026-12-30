@@ -393,6 +393,11 @@ struct EncodingLimits {
 [[nodiscard]] BinaryError check_encoding(const EncodingDescriptor& descriptor,
                                          EncodingOperation operation, EncodingLimits limits) noexcept;
 
+// After check_encoding succeeds, require the concrete input domain,
+// including the selected integer order. Mismatches return invalid_width.
+[[nodiscard]] BinaryError check_encoding_for(const EncodingDescriptor& descriptor, EncodingDomain domain,
+                                             EncodingOperation operation, EncodingLimits limits) noexcept;
+
 // Physical memory only. Native metadata spans are borrowed and must
 // remain stable for each call. No arrangement implies a logical type.
 struct SmallInlineLayout {
