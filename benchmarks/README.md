@@ -175,3 +175,41 @@ retained costs and independent verification of encoded bytes.
 Run `ddm-bench-sequences` with a repetition count from 1 to 20. See
 [5.1.9.7](../docs/SEQUENCE-BENCHMARK.md) for file costs, input generation
 and independent reconstruction of the Standard and Packed documents.
+
+## Shared encoding coverage
+
+From the root, with Python 3.8+, a single-configuration CMake generator,
+C++20, OpenSSL and Zstd development packages, run the 5.1.9 checks:
+
+~~~sh
+python3 benchmarks/check_encodings.py build-encoding-checks
+~~~
+
+Use a dedicated build root. The script configures ON and OFF subtrees
+for Release with OpenSSL and Zstd switched together. It builds the eight
+drivers, runs their smoke tests and invokes each checker for three
+repetitions and seven malformed calls per executable. A failure stops
+the run. Individual drivers take a repetition count from 1 to 20 and
+emit CSV. The checkers never gate on speed.
+
+| ID | Driver suffix | Exercised operations | Rows per repetition |
+| --- | --- | --- | ---: |
+| [5.1.9.1](../docs/PIPELINE-BENCHMARK.md) | pipeline | Encode and decode all five starts with optional Zstd and AES-GCM, whole-block probes | 100 |
+| [5.1.9.2](../docs/CAPACITY-BENCHMARK.md) | capacity | Plan, pack, validate, read and relocate fixed, whole and chunked values | 25 |
+| [5.1.9.3](../docs/PREFIX-BENCHMARK.md) | prefix | Plan, pack, validate and get anchor and previous prefix values | 40 |
+| [5.1.9.4](../docs/VARINT-BENCHMARK.md) | varint | Plan, pack, validate and decode unsigned and ZigZag streams, caller-side indexing | 72 |
+| [5.1.9.5](../docs/DELTA-BENCHMARK.md) | deltas | Plan, pack and get first and second differences | 240 |
+| [5.1.9.6](../docs/BITS-BENCHMARK.md) | bits | Size, pack and get direct and masked UINTs and both frame orders | 144 |
+| [5.1.9.7](../docs/SEQUENCE-BENCHMARK.md) | sequences | Write, open, validate, list and get all eleven supported Standard and Packed layout combinations | 55 |
+| [5.1.9.8](../docs/PHYSICAL-BENCHMARK.md) | physical | Measure and locate inline, sparse and tiled ranges | 36 |
+
+This inventory covers the eight EncodingKind alternatives exposed by
+supports_encoding in src/binary.cpp and the implemented shared layouts
+and pipelines at this revision. The 712 rows include unavailable
+provider combinations. Only the pipeline checker expects those rows,
+with explicit errors and blank metrics. Other checkers compare all
+deterministic columns across builds. File sizes and native retained
+memory have separate definitions in the linked records. The scope
+excludes future codecs, profile-specific extensions and unresolved
+decisions under 5.1.3, 5.1.4 and 5.1.5.2. Extend the inventory when
+another shared encoding becomes executable.
