@@ -42,3 +42,6 @@ add_test(NAME installed_encoding_registry COMMAND ddm-encoding-registry-consumer
 add_executable(ddm-memory-source-consumer ../memory_source.cpp)
 target_link_libraries(ddm-memory-source-consumer PRIVATE DDM::Core)
 add_test(NAME installed_memory_source COMMAND ddm-memory-source-consumer)
+add_executable(ddm-file-source-consumer ../file_source.cpp)
+target_link_libraries(ddm-file-source-consumer PRIVATE DDM::Core)
+add_test(NAME installed_file_source COMMAND ddm-file-source-consumer "${CMAKE_CURRENT_BINARY_DIR}/file-source.bin")

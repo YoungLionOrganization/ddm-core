@@ -9,6 +9,34 @@
 
 namespace ddm {
 
+// A stable regular file shared by all sections. Do not modify or truncate
+// its bytes while in use. Zero mapping_window_bytes selects buffered IO.
+class FileSource {
+public:
+    [[nodiscard]] static DocumentResult<FileSource> open(
+        const std::filesystem::path& path, ReadLimits limits = {});
+    [[nodiscard]] constexpr bool random_access() const noexcept { return true; }
+    [[nodiscard]] std::uint64_t size() const noexcept { return length_; }
+    [[nodiscard]] std::uint64_t origin() const noexcept { return origin_; }
+    // Whether the shared cache currently holds a mapped window.
+    [[nodiscard]] bool is_mapped() const;
+    [[nodiscard]] DocumentResult<FileSource> section(
+        std::uint64_t offset, std::uint64_t length) const noexcept;
+    // Relative range failures report the absolute section end. Discard
+    // destination on IO failure or cancellation during transfer.
+    [[nodiscard]] std::optional<DocumentError> read_at(
+        std::uint64_t offset, std::span<std::byte> destination) const;
+
+private:
+    struct State;
+    FileSource(std::shared_ptr<State> state, std::uint64_t origin, std::uint64_t length) noexcept
+        : state_(std::move(state)), origin_(origin), length_(length) {}
+    std::shared_ptr<State> state_;
+    std::uint64_t origin_;
+    std::uint64_t length_;
+};
+
+
 // Immutable random-access window. All requests are relative to this
 // window. Errors crossing its bounds report its absolute exclusive end.
 // Keep the backing bytes stable and immutable through all aliases.
