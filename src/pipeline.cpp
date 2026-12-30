@@ -3,6 +3,7 @@
 #include "ddm/pipeline.hpp"
 
 #include <algorithm>
+#include <map>
 #include <new>
 #include <utility>
 
@@ -31,6 +32,8 @@ TransformResult<Order> parse(PipelineSpec spec, PipelineProtection protection) {
     };
     if (first == opaque) {
         if (spec.width || spec.interval) return invalid_input;
+    } else if (first == dictionary || first == rle) {
+        if (!spec.width || spec.interval) return invalid_input;
     } else if ((first != frame && first != delta) || !spec.width ||
                (first == delta) != (spec.interval != 0) || !take(bitpack)) {
         return invalid_input;
@@ -61,6 +64,91 @@ struct Extents {
     std::size_t inner;
 };
 
+struct SlotLess {
+    bool operator()(Input a, Input b) const noexcept {
+        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+    }
+};
+
+using Index = std::map<Input, std::size_t, SlotLess>;
+
+std::size_t code_width(RepetitionShape p) noexcept {
+    return min_uint_width(p.stage == dictionary ? p.entries - 1 : p.count);
+}
+
+// The planning and writing passes use the same first-use and run rules.
+// Keys borrow input slots, so the index holds no copies of their bytes.
+template<class Emit>
+std::size_t enumerate(Input input, PipelineStage stage, std::size_t width, Emit emit) {
+    if (stage == dictionary) {
+        Index index;
+        while (!input.empty()) {
+            const auto slot = input.first(width);
+            const auto [it, fresh] = index.try_emplace(slot, index.size());
+            emit(slot, fresh, it->second);
+            input = input.subspan(width);
+        }
+        return index.size();
+    }
+    std::size_t runs = 0;
+    while (!input.empty()) {
+        const auto slot = input.first(width);
+        std::size_t repeat = 0;
+        do {
+            ++repeat;
+            input = input.subspan(width);
+        } while (!input.empty() && std::equal(slot.begin(), slot.end(), input.begin()));
+        emit(slot, true, repeat);
+        ++runs;
+    }
+    return runs;
+}
+
+bool pack_repetition(Input input, RepetitionShape p, std::span<std::byte> dest) {
+    const auto split = p.entries * p.width;
+    BinaryWriter values(dest.first(split));
+    BinaryWriter codes(dest.subspan(split));
+    bool ok = true;
+    const auto entries = enumerate(input, p.stage, p.width, [&](Input slot, bool fresh, std::size_t code) {
+        if (fresh && values.write_bytes(slot) != BinaryError::none) ok = false;
+        if (codes.write_uint_le(code_width(p), code) != BinaryError::none) ok = false;
+    });
+    return ok && entries == p.entries;
+}
+
+bool unpack_repetition(Input input, RepetitionShape p, std::span<std::byte> dest) {
+    const auto split = p.entries * p.width;
+    const auto values = input.first(split);
+    auto codes = input.subspan(split);
+    const auto width = code_width(p);
+    Index seen;
+    std::size_t run = 0;
+    while (!codes.empty()) {
+        std::size_t code = 0;
+        if (narrow_uint_le_size(codes.first(width), code) != BinaryError::none) return false;
+        codes = codes.subspan(width);
+        if (p.stage == dictionary) {
+            if (code >= p.entries || code > seen.size()) return false;
+            const auto slot = values.subspan(code * p.width, p.width);
+            if (code == seen.size() && !seen.try_emplace(slot, code).second) return false;
+            std::copy(slot.begin(), slot.end(), dest.begin());
+            dest = dest.subspan(p.width);
+        } else {
+            if (!code || code > dest.size() / p.width) return false;
+            const auto slot = values.subspan(run * p.width, p.width);
+            if (run && std::equal(slot.begin(), slot.end(), values.subspan((run - 1) * p.width).begin())) {
+                return false;
+            }
+            ++run;
+            for (std::size_t i = 0; i < code; ++i) {
+                std::copy(slot.begin(), slot.end(), dest.begin());
+                dest = dest.subspan(p.width);
+            }
+        }
+    }
+    return dest.empty() && (p.stage == rle || seen.size() == p.entries);
+}
+
 TransformResult<Extents> inspect(const PipelineShape& shape, PipelineSpec spec, PipelineLimits limits) {
     std::size_t count = 0;
     Extents sizes{};
@@ -68,6 +156,16 @@ TransformResult<Extents> inspect(const PipelineShape& shape, PipelineSpec spec, 
         if (spec.stages.front() != opaque) return invalid_input;
         count = *bytes;
         sizes = {*bytes, *bytes};
+    } else if (const auto* p = std::get_if<RepetitionShape>(&shape)) {
+        if ((p->stage != dictionary && p->stage != rle) || spec.stages.front() != p->stage ||
+            p->width != spec.width || !p->entries || p->entries > p->count) return invalid_input;
+        count = p->count;
+        std::size_t values = 0, codes = 0;
+        const auto n = p->stage == dictionary ? count : p->entries;
+        if (checked_mul(count, p->width, sizes.logical) != BinaryError::none ||
+            checked_mul(p->entries, p->width, values) != BinaryError::none ||
+            checked_mul(n, code_width(*p), codes) != BinaryError::none ||
+            checked_add(values, codes, sizes.inner) != BinaryError::none) return invalid_input;
     } else {
         EncodingParameters parameters;
         if (const auto* f = std::get_if<FrameShape>(&shape)) {
@@ -98,6 +196,13 @@ TransformResult<PipelineShape> plan(Input input, PipelineSpec spec, PipelineLimi
     if (!spec.width) return PipelineShape{input.size()};
     if (input.size() % spec.width || input.empty()) return invalid_input;
     if (input.size() / spec.width > limits.elements) return resource_limit;
+    const auto stage = spec.stages.front();
+    if (stage == dictionary || stage == rle) {
+        const auto count = input.size() / spec.width;
+        if (stage == dictionary && count > limits.intermediate_bytes) return resource_limit;
+        const auto entries = enumerate(input, stage, spec.width, [](Input, bool, std::size_t) {});
+        return PipelineShape{RepetitionShape{stage, count, spec.width, entries}};
+    }
     constexpr auto order = FrameOrder::unsigned_magnitude;
     if (spec.interval) {
         const auto result = plan_integer_deltas(input, spec.width, order, spec.interval);
@@ -120,6 +225,7 @@ bool pack(Input input, const PipelineShape& shape, std::span<std::byte> dest) {
             dest.subspan(d->checkpoint_bytes + d->sign_bytes));
         return result == IntegerDeltaResult{*d};
     }
+    if (const auto* p = std::get_if<RepetitionShape>(&shape)) return pack_repetition(input, *p, dest);
     std::copy(input.begin(), input.end(), dest.begin());
     return true;
 }
@@ -128,7 +234,9 @@ TransformResult<Bytes> unpack(Input input, const PipelineShape& shape, std::size
     if (std::holds_alternative<std::size_t>(shape)) return Bytes(input.begin(), input.end());
     Bytes output(logical);
     auto dest = std::span(output);
-    if (const auto* f = std::get_if<FrameShape>(&shape)) {
+    if (const auto* p = std::get_if<RepetitionShape>(&shape)) {
+        if (!unpack_repetition(input, *p, dest)) return invalid_input;
+    } else if (const auto* f = std::get_if<FrameShape>(&shape)) {
         for (std::size_t i = 0; i < f->plan.count; ++i) {
             if (read_integer_frame_at(input.first(f->width), input.subspan(f->width), f->plan, f->order,
                                       i, dest.subspan(i * f->width, f->width)) != BinaryError::none) return invalid_input;

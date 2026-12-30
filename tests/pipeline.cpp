@@ -39,6 +39,27 @@ void test_numeric() {
         check(std::get<Bytes>(decode_pipeline(block, spec, limits)) == wide, "wide slots");
     }
 }
+void test_repetition() {
+    const std::array dict{dictionary};
+    const std::array runs{rle};
+    const auto exact = [](PipelineSpec spec, const Bytes& raw, const Bytes& expected) {
+        auto block = std::get<PipelineBlock>(encode_pipeline(raw, spec, limits));
+        check(std::get<Bytes>(block.data) == expected, "repetition bytes");
+        block.data = expected;
+        check(std::get<Bytes>(decode_pipeline(block, spec, limits)) == raw, "repetition inverse");
+    };
+    const Bytes raw{B{7},B{7},B{0},B{7},B{7}};
+    exact({dict,1}, raw, {B{7},B{0}, B{0},B{0},B{1},B{0},B{0}});
+    exact({runs,1}, raw, {B{7},B{0},B{7}, B{2},B{1},B{2}});
+    Bytes wide(17, B{255});
+    Bytes repeated(51, B{255});
+    wide.push_back(B{3});
+    exact({runs,17}, repeated, wide);
+    wide.back() = B{0};
+    wide.resize(20);
+    exact({dict,17}, repeated, wide);
+}
+
 void test_limits() {
     const Bytes raw{B{1}, B{2}, B{7}, B{4}};
     const std::array stages{delta, bitpack};
@@ -128,6 +149,7 @@ void test_providers() {
 }  // namespace
 
 int main() {
+    test_repetition();
     test_limits();
     test_providers();
     test_numeric();
