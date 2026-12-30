@@ -1637,6 +1637,8 @@ Account for suffixes, native metadata, scratch and replay costs. See [DDM-44 evi
 Compare encoded lengths and offset storage against bounded scan work. See [DDM-45 evidence](docs/VARINT-BENCHMARK.md).
 ##### 5.1.9.5. Measure first and second differences across restart intervals
 Verify packed streams and account for checkpoint costs and bounded replay. See [DDM-46 evidence](docs/DELTA-BENCHMARK.md).
+##### 5.1.9.6. Measure direct and masked packing and integer frames
+Verify masks, bases and packed bytes and count retained controls. See [DDM-47 evidence](docs/BITS-BENCHMARK.md).
 ### 5.2. Storage abstraction and mutation planning
 **Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp.
 #### 5.2.1. Share checked stream transfers in parser, Blob and staged delta paths
@@ -1644,9 +1646,7 @@ Handle partial I/O and validate output before publish in observed paths.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 #### 5.2.2. Unify memory, file, mmap, stream and bounded section Source/Sink interfaces
 Expose length/seek capabilities and ownership; no assumption that all streams are seekable.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 ##### 5.2.2.1. Implement common memory and bounded section source contracts
 
 Fast paths retain spans and lifetime; subsource extent is absolute/bounded.
