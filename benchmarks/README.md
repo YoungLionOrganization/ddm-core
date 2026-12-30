@@ -139,3 +139,9 @@ save a demand miss while still adding work to the measured scan.
 Build the optional target `ddm-bench-pipeline` and run it with a repetition
 count from 1 to 20. See [5.1.9.1](../docs/PIPELINE-BENCHMARK.md) for the
 CSV columns, provider matrix, checks and sample results.
+
+## Capacity tables
+
+Run `ddm-bench-capacity` with a repetition count from 1 to 20. See
+[5.1.9.2](../docs/CAPACITY-BENCHMARK.md) for placement, access and
+relocation costs and the two-build CSV check.

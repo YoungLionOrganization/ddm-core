@@ -365,7 +365,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.1.7.6 Compose native dictionary and RLE stages — [Architecture L1618–L1620](ARCHITECTURE.md#L1618-L1620)
   - [x] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies — [Architecture L1622–L1626](ARCHITECTURE.md#L1622-L1626)
   - [ ] 5.1.9 Benchmark all encodings on representative distributions — [Architecture L1628–L1629](ARCHITECTURE.md#L1628-L1629)
-    - [x] 5.1.9.1 Measure ordered pipelines across distributions — [Architecture L1631–L1632](ARCHITECTURE.md#L1631-L1632)
+    - [x] 5.1.9.1 Measure ordered pipelines across distributions — [Architecture L1630–L1631](ARCHITECTURE.md#L1630-L1631)
+    - [x] 5.1.9.2 Measure capacity table placement and relocation — [Architecture L1632–L1633](ARCHITECTURE.md#L1632-L1633)
 
 - [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1634–L1636](ARCHITECTURE.md#L1634-L1636)
   - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp — [Architecture L1638–L1642](ARCHITECTURE.md#L1638-L1642)

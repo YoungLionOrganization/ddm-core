@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-43 Capacity table measurements (5.1.9.2)
+
+At `213217a37eb8d0cc2e9e04914aeb71fbfb21f76bdcaabf4fbb816e783bcbe2d2`,
+[the capacity benchmark](CAPACITY-BENCHMARK.md) compares five placements
+across five size distributions, including checked reads and relocation.
+Other standalone encoding measurements remain open under 5.1.9.
+
 ### DDM-42 Ordered pipeline benchmarks (5.1.9.1)
 
 At `e6b3fcfbe78398d2d204d05b550cd67c296a21c2385d08ea218812f80911c7c4`,

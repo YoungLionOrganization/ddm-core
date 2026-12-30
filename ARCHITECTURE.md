@@ -1627,10 +1627,10 @@ Define markers, actual length, zero fill and relocation; validate target extent 
 
 #### 5.1.9. Benchmark all encodings on representative distributions
 Count all metadata, index and transform costs; verify logical equality and random access against sequential oracle. **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 ##### 5.1.9.1. Measure ordered pipelines across distributions
 Include every revision 1 start and wrapper combination, retained metadata and full-block lookup costs. See [DDM-42 evidence](docs/PIPELINE-BENCHMARK.md).
-
+##### 5.1.9.2. Measure capacity table placement and relocation
+Compare fixed, whole and chunked policies including unused space, native records and checked accesses. See [DDM-43 evidence](docs/CAPACITY-BENCHMARK.md).
 ### 5.2. Storage abstraction and mutation planning
 
 **Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp.
