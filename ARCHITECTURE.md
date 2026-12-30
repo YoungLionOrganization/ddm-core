@@ -1601,7 +1601,7 @@ Numeric/metadata transformation not a profile; version rules, bounds and canonic
 
 Restart points, prefix length and dictionary/context validation.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-36 checks](docs/PREFIX-CODING.md).
 
 ##### 5.1.7.4. Specify SMALL_INLINE, sparse and tiled encoding descriptors
 

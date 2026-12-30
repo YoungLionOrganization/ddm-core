@@ -359,7 +359,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 5.1.7 Support dictionary, RLE, bitpack, delta and compression composition — [Architecture L1582–L1586](ARCHITECTURE.md#L1582-L1586)
     - [ ] 5.1.7.1 Define reusable encoding descriptor and supported-operation matrix — [Architecture L1588–L1592](ARCHITECTURE.md#L1588-L1592)
     - [x] 5.1.7.2 Specify and implement ZigZag and VARINT where applicable — [Architecture L1594–L1598](ARCHITECTURE.md#L1594-L1598)
-    - [ ] 5.1.7.3 Specify and implement prefix and front coding where applicable — [Architecture L1600–L1604](ARCHITECTURE.md#L1600-L1604)
+    - [x] 5.1.7.3 Specify and implement prefix and front coding where applicable — [Architecture L1600–L1604](ARCHITECTURE.md#L1600-L1604)
     - [ ] 5.1.7.4 Specify SMALL_INLINE, sparse and tiled encoding descriptors — [Architecture L1606–L1610](ARCHITECTURE.md#L1606-L1610)
     - [ ] 5.1.7.5 Implement ordered composition — [Architecture L1612–L1616](ARCHITECTURE.md#L1612-L1616)
   - [ ] 5.1.8 Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies — [Architecture L1619–L1623](ARCHITECTURE.md#L1619-L1623)

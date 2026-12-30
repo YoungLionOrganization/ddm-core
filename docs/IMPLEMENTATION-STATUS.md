@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-36 Prefix and front coding (5.1.7.3)
+
+At `66a4bc2a7f02239a53781d3c793986dda083634a2b9c9b2138331d51bd571588`,
+[byte dictionary helpers](PREFIX-CODING.md) share prefixes with a block
+anchor or the preceding value. Full validation and bounded lookup use
+one scratch entry. PackedDDM mode 9 remains unchanged.
+
 ### DDM-35 Canonical VARINT and ZigZag (5.1.7.2)
 
 At `f799dbfe25d73781bb0dba6d2e74a353a561414f4b3fc6db9d2f66539417cc66`,
