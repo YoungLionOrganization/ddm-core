@@ -598,6 +598,78 @@ void test_capacity() {
           "schema capacity example");
 }
 
+void test_capacity_limits() {
+    using namespace ddm;
+    using enum OverflowPolicy;
+    using enum CapacityKind;
+    using View = std::span<const B>;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    constexpr EncodingLimits all{limit,limit,limit,0};
+    constexpr auto stored = 10 + 2 * sizeof(CapacityRecord);
+    constexpr EncodingLimits exact{2,5,stored,0};
+    constexpr CapacityPolicy policy{1,chunked,4};
+    std::array<CapacityRecord, 2> records{CapacityRecord{chunks,2,0}, CapacityRecord{chunks,3,4}};
+    std::array<B, 10> data{B{0},B{0},B{1},B{2},B{0},B{0},B{3},B{4},B{5},B{0}};
+    const CapacityTable source{policy, records, data};
+    check(std::get<CapacityPlan>(validate_capacity(source, exact)).stored_bytes == stored &&
+          std::get<View>(read_capacity_chunk(source, 0, 0, exact)).size() == 2 &&
+          std::get<BinaryError>(read_capacity_chunk(source, 0, limit, exact)) == truncated_input &&
+          std::get<BinaryError>(read_capacity(source, 2, exact)) == truncated_input, "exact capacity bounds");
+    for (const auto small : {EncodingLimits{1,5,stored,0}, EncodingLimits{2,4,stored,0},
+                             EncodingLimits{2,5,stored-1,0}}) {
+        check(std::get<BinaryError>(validate_capacity(source, small)) == work_limit, "capacity budget");
+    }
+    const auto original = records;
+    const auto saved = data;
+    auto index = records;
+    auto out = data;
+    out.fill(B{99});
+    const auto sentinel = out;
+    const auto reject = [&](auto result, BinaryError expected = invalid_width) {
+        check(std::get<BinaryError>(result) == expected && index == original && out == sentinel,
+              "capacity failure preserves destination");
+    };
+    for (auto bad : {CapacityPolicy{0,whole}, CapacityPolicy{1,chunked}, CapacityPolicy{1,fixed,2},
+                     CapacityPolicy{1,static_cast<OverflowPolicy>(99)}, CapacityPolicy{2,fixed}}) {
+        reject(pack_capacity(source, bad, all, index, out));
+    }
+    reject(pack_capacity(source, {limit,whole}, all, index, out), integer_overflow);
+    reject(pack_capacity(source, {1,chunked,limit}, all, index, out), integer_overflow);
+    reject(pack_capacity(source, policy, all, index, std::span(out).first(9)), insufficient_output);
+    reject(pack_capacity(source, policy, all, {}, out), insufficient_output);
+    reject(pack_capacity(source, policy, all, records, out));
+    reject(pack_capacity(source, policy, all, index, data));
+    reject(pack_capacity(source, policy, all, index, std::as_writable_bytes(std::span(index))));
+    std::array<View, 2> raw{View(data).first(2), View(out).first(3)};
+    reject(pack_capacity(std::span(raw), policy, all, index, out));
+    reject(pack_capacity(std::span(raw), policy, all, index, std::as_writable_bytes(std::span(raw))));
+    check(records == original && data == saved, "capacity alias protection");
+    for (auto bad : {CapacityRecord{chunks,3,3}, CapacityRecord{chunks,3,5}, CapacityRecord{chunks,3,limit},
+                     CapacityRecord{external,3,4}, CapacityRecord{static_cast<CapacityKind>(99),3,4}}) {
+        records[1] = bad;
+        reject(read_capacity(source, 0, all));
+        reject(pack_capacity(source, policy, all, index, out));
+    }
+    records = original;
+    records[1].length = limit;
+    reject(validate_capacity(source, all), integer_overflow);
+    records = original;
+    for (auto i : {0u, 1u, 4u, 9u}) {
+        data[i] = B{1};
+        reject(pack_capacity(source, policy, all, index, out));
+        data[i] = B{0};
+    }
+    reject(validate_capacity({policy, records, View(data).first(9)}, all), truncated_input);
+    reject(validate_capacity({policy, std::span(records).first(1), data}, all));
+    records[0] = {local,0,0};
+    const CapacityTable empty_slot{{1,fixed}, std::span(records).first(1), View(data).first(1)};
+    reject(read_capacity_chunk(empty_slot, 0, 0, all));
+    data[0] = B{1};
+    reject(validate_capacity(empty_slot, all));
+    check(std::get<CapacityPlan>(pack_capacity(std::span<const View>{}, policy, {}, {}, {})) ==
+          CapacityPlan{}, "empty capacity table");
+}
+
 void test_physical_layouts() {
     using namespace ddm;
     constexpr EncodingLimits limits{20, 100, 256, 0};
@@ -1228,6 +1300,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_capacity_limits();
     test_capacity();
     test_physical_limits();
     test_physical_layouts();
