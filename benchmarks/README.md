@@ -133,3 +133,9 @@ speculative insertions, final entry count, retained charge and configured
 budget. Retained charge includes metadata and differs from process RSS.
 Compare elapsed times on the same machine. A speculative insertion can
 save a demand miss while still adding work to the measured scan.
+
+## Ordered encoding pipelines
+
+Build the optional target `ddm-bench-pipeline` and run it with a repetition
+count from 1 to 20. See [5.1.9.1](../docs/PIPELINE-BENCHMARK.md) for the
+CSV columns, provider matrix, checks and sample results.

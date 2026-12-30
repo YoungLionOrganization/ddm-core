@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-42 Ordered pipeline benchmarks (5.1.9.1)
+
+At `e6b3fcfbe78398d2d204d05b550cd67c296a21c2385d08ea218812f80911c7c4`,
+[the benchmark](PIPELINE-BENCHMARK.md) checks 100 combinations per sample.
+It measures retained block costs and whole-block reconstruction for random
+probes. Other shared encoding measurements remain open under 5.1.9.
+
 ### DDM-41 Capacity policies (5.1.8)
 
 At `6b9032c8fb7b9c28fdc7cb3358ac3f9f652b08cbb4f54659cef450c6293b3ce7`,

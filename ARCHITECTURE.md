@@ -1626,10 +1626,10 @@ Define markers, actual length, zero fill and relocation; validate target extent 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-41 checks](docs/CAPACITY-POLICIES.md).
 
 #### 5.1.9. Benchmark all encodings on representative distributions
+Count all metadata, index and transform costs; verify logical equality and random access against sequential oracle. **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
-Count all metadata, index and transform costs; verify logical equality and random access against sequential oracle.
-
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+##### 5.1.9.1. Measure ordered pipelines across distributions
+Include every revision 1 start and wrapper combination, retained metadata and full-block lookup costs. See [DDM-42 evidence](docs/PIPELINE-BENCHMARK.md).
 
 ### 5.2. Storage abstraction and mutation planning
 
