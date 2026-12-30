@@ -602,6 +602,84 @@ void test_prefix_tables() {
           {{0,0,2}, {2,2,0}, {2,0,0}, {2,0,2}, {4,1,0}}, {B{255}, B{0}, B{255}, B{0}});
 }
 
+void test_prefix_limits() {
+    using enum ddm::PrefixMode;
+    using R = ddm::PrefixRecord;
+    using Bytes = std::vector<B>;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    const auto bad_mode = static_cast<ddm::PrefixMode>(99);
+    Bytes data{B{1}, B{2}, B{3}, B{4}}, scratch(2), out(2, B{99});
+    std::array records{R{0,0,2}, R{2,1,1}, R{3,0,1}};
+    const ddm::PrefixPlan plan{3, previous, 2, 2, 5, 4};
+    const ddm::PrefixTable table{plan, records, data};
+    const auto validate = [&](ddm::PrefixTable t) { return ddm::validate_prefixes(t, 3, 4, scratch); };
+    const auto read = [&](std::size_t i) { return ddm::read_prefix_at(table, i, 1, scratch, out); };
+    check(validate(table) == none && ddm::validate_prefixes(table, 2, 4, scratch) == work_limit &&
+          ddm::validate_prefixes(table, 3, 3, scratch) == work_limit &&
+          ddm::validate_prefixes(table, 3, 4, {}) == insufficient_output &&
+          ddm::validate_prefixes(table, 3, 4, data) == invalid_width, "prefix budgets");
+    auto bad = table;
+    bad.plan.mode = bad_mode;
+    check(validate(bad) == invalid_width, "unknown prefix mode");
+    bad = table;
+    bad.plan.version = 2;
+    check(validate(bad) == invalid_width, "prefix revision");
+    bad = table;
+    bad.plan.count = limit;
+    check(validate(bad) == integer_overflow, "prefix index overflow");
+    bad.plan.count = 2;
+    check(validate(bad) == invalid_width, "extra prefix records");
+    bad.plan.count = 4;
+    check(validate(bad) == truncated_input, "short prefix records");
+    bad = table;
+    ++bad.plan.logical_bytes;
+    check(validate(bad) == invalid_width, "prefix logical total");
+    bad = table;
+    ++bad.plan.max_length;
+    Bytes extra(3);
+    check(ddm::validate_prefixes(bad, 3, 4, extra) == invalid_width, "inflated prefix maximum");
+    bad = table;
+    bad.suffixes = std::span(data).first(3);
+    check(validate(bad) == truncated_input, "short suffix buffer");
+    bad = table;
+    --bad.plan.suffix_bytes;
+    check(validate(bad) == invalid_width, "extra suffix buffer");
+    check(std::get<BinaryError>(read(3)) == truncated_input &&
+          std::get<BinaryError>(ddm::read_prefix_at(table, 1, 1, scratch, {})) == insufficient_output &&
+          std::get<BinaryError>(ddm::read_prefix_at(table, 1, 1, scratch, scratch)) == invalid_width &&
+          std::get<BinaryError>(ddm::read_prefix_at(table, 1, 1, scratch, data)) == invalid_width &&
+          std::get<BinaryError>(ddm::read_prefix_at(table, 1, 1, {}, out)) == insufficient_output,
+          "prefix read buffers");
+    records[1] = R{2,1,limit};
+    check(validate(table) == integer_overflow, "suffix end overflow");
+    records[1] = R{2,1,3};
+    check(validate(table) == truncated_input, "past suffix extent");
+    records[1] = R{1,1,1};
+    check(validate(table) == invalid_width, "discontinuous suffix");
+    records[1] = R{2,3,0};
+    check(validate(table) == invalid_width, "prefix past base");
+    records[1] = R{2,1,1};
+    data[2] = B{2};
+    check(validate(table) == invalid_width && std::get<BinaryError>(read(1)) == invalid_width &&
+          out == Bytes(2, B{99}), "nonmaximal prefix preserves output");
+    check(std::get<std::size_t>(read(2)) == 1 && out == Bytes({B{4}, B{99}}), "isolated restart");
+    records[2].prefix = 1;
+    check(std::get<BinaryError>(read(2)) == invalid_width, "restart has no base");
+
+    const Bytes saved = data;
+    std::array<std::span<const B>, 1> entries{data};
+    const auto before = records;
+    const auto pack = [&](std::span<B> dest) {
+        return std::get<BinaryError>(ddm::pack_prefixes(entries, anchor, 1, records, dest));
+    };
+    check(std::get<BinaryError>(ddm::plan_prefixes(entries, anchor, 0)) == invalid_width &&
+          std::get<BinaryError>(ddm::plan_prefixes(entries, bad_mode, 1)) == invalid_width &&
+          pack(out) == insufficient_output && pack(data) == invalid_width &&
+          pack(std::as_writable_bytes(std::span(records))) == invalid_width &&
+          pack(std::as_writable_bytes(std::span(entries))) == invalid_width &&
+          data == saved && records == before && out == Bytes({B{4}, B{99}}), "prefix pack preflight");
+}
+
 void test_varints() {
     using Bytes = std::vector<B>;
     using enum ddm::FrameOrder;
@@ -894,6 +972,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_prefix_limits();
     test_prefix_tables();
     test_varint_limits();
     test_varints();
