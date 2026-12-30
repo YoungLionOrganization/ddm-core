@@ -124,6 +124,37 @@ private:
 // Order selects how the top bit participates in comparisons and range checks.
 enum class FrameOrder { unsigned_magnitude, twos_complement };
 
+// Revision 1 is an in-memory transform. Unsigned slots use minimal
+// base-128 groups, signed slots first use ZigZag. No DDM wire ID.
+struct VarintPlan {
+    std::size_t count;
+    std::size_t width;
+    FrameOrder order;
+    std::size_t encoded_bytes;
+    unsigned version = 1;
+    constexpr bool operator==(const VarintPlan&) const = default;
+};
+
+using VarintResult = std::variant<VarintPlan, BinaryError>;
+
+// Zero or more little-endian slots of a common positive width.
+[[nodiscard]] VarintResult plan_varints(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order) noexcept;
+
+// Written prefixes must be disjoint from input. Errors leave output intact.
+[[nodiscard]] VarintResult pack_varints(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order,
+    std::span<std::byte> output) noexcept;
+
+// Both operations require exact encoded input and check max_bytes before
+// scanning. Unpack validates all values before writing count * width bytes.
+[[nodiscard]] BinaryError validate_varints(
+    std::span<const std::byte> encoded, VarintPlan plan, std::size_t max_bytes) noexcept;
+
+[[nodiscard]] BinaryError unpack_varints(
+    std::span<const std::byte> encoded, VarintPlan plan, std::size_t max_bytes,
+    std::span<std::byte> output) noexcept;
+
 struct IntegerFramePlan {
     std::size_t count;
     std::size_t residual_bits;

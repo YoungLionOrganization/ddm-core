@@ -304,6 +304,122 @@ BinaryError read_integer_frame_at(Slot base, Slot residuals, IntegerFramePlan pl
 
 namespace {
 
+// Compute one byte of (x << 1) XOR sign_mask directly from adjacent
+// unsigned bytes. The discarded high bit is the original sign.
+unsigned varint_digit(Slot slot, std::size_t i, FrameOrder order) noexcept {
+    const auto x = std::to_integer<unsigned>(slot[i]);
+    if (order == FrameOrder::unsigned_magnitude) return x;
+    const auto carry = i ? std::to_integer<unsigned>(slot[i - 1]) >> 7 : 0u;
+    const auto mask = (slot.back() & std::byte{128}) == std::byte{} ? 0u : 255u;
+    return (((x << 1) & 255u) | carry) ^ mask;
+}
+
+std::size_t group_count(Slot slot, FrameOrder order) noexcept {
+    for (auto i = slot.size(); i-- > 0;) {
+        const auto digit = varint_digit(slot, i, order);
+        if (digit) return 1 + (i * 8 + std::bit_width(digit) - 1) / 7;
+    }
+    return 1;
+}
+
+}  // namespace
+
+VarintResult plan_varints(Slot slots, std::size_t width, FrameOrder order) noexcept {
+    if (!width || slots.size() % width || !valid_order(order)) return BinaryError::invalid_width;
+    if (width > std::numeric_limits<std::size_t>::max() / 8) return BinaryError::integer_overflow;
+    VarintPlan plan{slots.size() / width, width, order, 0};
+    while (!slots.empty()) {
+        const auto groups = group_count(slots.first(width), order);
+        const auto error = checked_add(plan.encoded_bytes, groups, plan.encoded_bytes);
+        if (error != BinaryError::none) return error;
+        slots = slots.subspan(width);
+    }
+    return plan;
+}
+
+VarintResult pack_varints(Slot slots, std::size_t width, FrameOrder order,
+                          std::span<std::byte> output) noexcept {
+    const auto result = plan_varints(slots, width, order);
+    const auto* plan = std::get_if<VarintPlan>(&result);
+    if (!plan) return result;
+    if (output.size() < plan->encoded_bytes) return BinaryError::insufficient_output;
+    if (overlaps(slots, output.first(plan->encoded_bytes))) return BinaryError::invalid_width;
+    std::size_t pos = 0;
+    while (!slots.empty()) {
+        const auto slot = slots.first(width);
+        const auto groups = group_count(slot, order);
+        for (std::size_t g = 0; g < groups; ++g) {
+            const auto i = g * 7 / 8;
+            const auto shift = g * 7 % 8;
+            unsigned pair = varint_digit(slot, i, order);
+            if (i + 1 < width) pair |= varint_digit(slot, i + 1, order) << 8;
+            const auto more = g + 1 < groups ? 128u : 0u;
+            output[pos++] = static_cast<std::byte>(((pair >> shift) & 127u) | more);
+        }
+        slots = slots.subspan(width);
+    }
+    return result;
+}
+
+BinaryError validate_varints(Slot encoded, VarintPlan plan, std::size_t max_bytes) noexcept {
+    if (plan.version != 1 || !plan.width || !valid_order(plan.order)) return BinaryError::invalid_width;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    if (plan.width > limit / 8 || plan.count > limit / plan.width) return BinaryError::integer_overflow;
+    if (encoded.size() < plan.encoded_bytes) return BinaryError::truncated_input;
+    if (encoded.size() > plan.encoded_bytes) return BinaryError::invalid_width;
+    if (encoded.size() > max_bytes) return BinaryError::work_limit;
+    for (std::size_t n = 0; n < plan.count; ++n) {
+        auto left = plan.width * 8;
+        for (;;) {
+            if (encoded.empty()) return BinaryError::truncated_input;
+            const auto group = std::to_integer<unsigned>(encoded.front());
+            encoded = encoded.subspan(1);
+            if (left <= 7 && group >= (1u << left)) return BinaryError::integer_overflow;
+            if (group < 128) {
+                if (!group && left != plan.width * 8) return BinaryError::invalid_width;
+                break;
+            }
+            left -= 7;
+        }
+    }
+    return encoded.empty() ? BinaryError::none : BinaryError::invalid_width;
+}
+
+BinaryError unpack_varints(Slot encoded, VarintPlan plan, std::size_t max_bytes,
+                           std::span<std::byte> output) noexcept {
+    const auto error = validate_varints(encoded, plan, max_bytes);
+    if (error != BinaryError::none) return error;
+    const auto bytes = plan.count * plan.width;
+    if (output.size() < bytes) return BinaryError::insufficient_output;
+    if (overlaps(encoded, output.first(bytes))) return BinaryError::invalid_width;
+    while (!encoded.empty()) {
+        auto slot = output.first(plan.width);
+        std::fill(slot.begin(), slot.end(), std::byte{});
+        std::size_t bit = 0;
+        for (;;) {
+            const auto take = std::min<std::size_t>(7, plan.width * 8 - bit);
+            copy_bits(encoded, 0, slot, bit, take);
+            bit += take;
+            const auto group = encoded.front();
+            encoded = encoded.subspan(1);
+            if (group < std::byte{128}) break;
+        }
+        if (plan.order == FrameOrder::twos_complement) {
+            const auto mask = mask_bit(slot, 0) ? 255u : 0u;
+            unsigned carry = 0;
+            for (auto i = slot.size(); i-- > 0;) {
+                const auto x = std::to_integer<unsigned>(slot[i]);
+                slot[i] = static_cast<std::byte>(((x >> 1) | carry) ^ mask);
+                carry = (x & 1u) << 7;
+            }
+        }
+        output = output.subspan(plan.width);
+    }
+    return BinaryError::none;
+}
+
+namespace {
+
 IntegerDeltaResult delta_shape(std::size_t count, std::size_t width, FrameOrder order,
                                std::size_t interval, std::size_t bits, bool second) noexcept {
     if (!count || !width || !interval || !valid_order(order) || !bits || slot_bytes(bits - unsigned(second)) > width) {

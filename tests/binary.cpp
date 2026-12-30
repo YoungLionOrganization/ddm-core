@@ -555,6 +555,48 @@ void test_integer_deltas() {
     }
 }
 
+void test_varints() {
+    using Bytes = std::vector<B>;
+    using enum ddm::FrameOrder;
+    const auto exact = [](const Bytes& slots, std::size_t width, ddm::FrameOrder order, const Bytes& expected) {
+        const ddm::VarintPlan plan{slots.size() / width, width, order, expected.size()};
+        check(std::get<ddm::VarintPlan>(ddm::plan_varints(slots, width, order)) == plan, "varint plan");
+        Bytes packed(expected.size() + 1, B{99}), out(slots.size() + 1, B{99});
+        check(std::get<ddm::VarintPlan>(ddm::pack_varints(slots, width, order, packed)) == plan &&
+              packed.back() == B{99} && std::equal(expected.begin(), expected.end(), packed.begin()),
+              "varint bytes");
+        check(ddm::validate_varints(expected, plan, expected.size()) == none &&
+              ddm::unpack_varints(expected, plan, expected.size(), out) == none &&
+              out.back() == B{99} && std::equal(slots.begin(), slots.end(), out.begin()), "varint slots");
+    };
+    exact({}, 1, unsigned_magnitude, {});
+    exact({B{0}, B{0}, B{127}, B{0}, B{128}, B{0}, B{44}, B{1}, B{0}, B{64}}, 2,
+          unsigned_magnitude, {B{0}, B{127}, B{128}, B{1}, B{172}, B{2}, B{128}, B{128}, B{1}});
+    exact({B{0}, B{255}, B{1}, B{254}, B{64}, B{128}, B{127}}, 1, twos_complement,
+          {B{0}, B{1}, B{2}, B{3}, B{128}, B{1}, B{255}, B{1}, B{254}, B{1}});
+    for (auto order : {unsigned_magnitude, twos_complement}) {
+        Bytes slots, encoded;
+        for (unsigned i = 0; i < 256; ++i) {
+            slots.push_back(static_cast<B>(i));
+            const auto n = order == unsigned_magnitude ? i : (i < 128 ? 2 * i : 511 - 2 * i);
+            encoded.push_back(static_cast<B>(n));
+            if (n >= 128) encoded.push_back(B{1});
+        }
+        exact(slots, 1, order, encoded);
+    }
+    for (std::size_t w : {9u, 17u, 33u}) {
+        Bytes low(w), high(w, B{255}), full(w * 8 / 7, B{255});
+        low.back() = B{128};
+        high.back() = B{127};
+        full.push_back(static_cast<B>((1u << (w * 8 % 7)) - 1));
+        exact(low, w, twos_complement, full);
+        exact(Bytes(w, B{255}), w, unsigned_magnitude, full);
+        full.front() = B{254};
+        exact(high, w, twos_complement, full);
+        exact(Bytes(w, B{255}), w, twos_complement, {B{1}});
+    }
+}
+
 void test_second_deltas() {
     using Bytes = std::vector<B>;
     using enum ddm::FrameOrder;
@@ -758,6 +800,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_varints();
     test_second_limits();
     test_second_deltas();
     test_integer_deltas();
