@@ -11,7 +11,7 @@ namespace ddm {
 
 namespace {
 
-bool overlaps(std::span<const std::byte> input, std::span<std::byte> output) noexcept {
+bool overlaps(std::span<const std::byte> input, std::span<const std::byte> output) noexcept {
     if (input.empty() || output.empty()) return false;
     const std::less<const std::byte*> before;
     return before(input.data(), output.data() + output.size()) &&
@@ -1016,6 +1016,165 @@ PhysicalRangeResult locate_physical(PhysicalDescriptor descriptor, std::size_t p
     if (ordinal >= size.count || payload_bytes < size.payload_bytes) return BinaryError::truncated_input;
     if (payload_bytes > size.payload_bytes) return BinaryError::invalid_width;
     return std::visit([&](auto p) { return locate_slot(p, ordinal); }, descriptor.parameters);
+}
+
+namespace {
+
+bool valid_policy(CapacityPolicy p) noexcept {
+    if (!p.capacity) return false;
+    if (p.overflow == OverflowPolicy::chunked) return p.chunk_size != 0;
+    return !p.chunk_size && (p.overflow == OverflowPolicy::fixed || p.overflow == OverflowPolicy::whole);
+}
+
+CapacityRecord placement(CapacityPolicy p, std::size_t length, std::size_t tail) noexcept {
+    if (length <= p.capacity) return {CapacityKind::local, length, 0};
+    const auto kind = p.chunk_size ? CapacityKind::chunks : CapacityKind::external;
+    return {kind, length, tail};
+}
+
+std::size_t padding(CapacityPolicy p, std::size_t length) noexcept {
+    if (!p.chunk_size || length % p.chunk_size == 0) return 0;
+    return p.chunk_size - length % p.chunk_size;
+}
+
+template<class Length>
+CapacityResult capacity_shape(CapacityPolicy p, std::size_t count, EncodingLimits limits,
+                              Length length_at) noexcept {
+    if (!valid_policy(p)) return BinaryError::invalid_width;
+    CapacityPlan plan{count, 0, 0, 0, 0};
+    std::size_t metadata = 0;
+    if (checked_mul(count, sizeof(CapacityRecord), metadata) != BinaryError::none ||
+        checked_mul(count, p.capacity, plan.inline_bytes) != BinaryError::none ||
+        checked_add(metadata, plan.inline_bytes, plan.stored_bytes) != BinaryError::none) {
+        return BinaryError::integer_overflow;
+    }
+    if (count > limits.count || plan.stored_bytes > limits.stored_bytes) return BinaryError::work_limit;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto length = length_at(i);
+        if (checked_add(plan.logical_bytes, length, plan.logical_bytes) != BinaryError::none) {
+            return BinaryError::integer_overflow;
+        }
+        if (plan.logical_bytes > limits.logical_bytes) return BinaryError::work_limit;
+        if (length <= p.capacity) continue;
+        if (p.overflow == OverflowPolicy::fixed) return BinaryError::invalid_width;
+        std::size_t extent = 0;
+        if (checked_add(length, padding(p, length), extent) != BinaryError::none ||
+            checked_add(plan.stored_bytes, extent, plan.stored_bytes) != BinaryError::none) {
+            return BinaryError::integer_overflow;
+        }
+        if (plan.stored_bytes > limits.stored_bytes) return BinaryError::work_limit;
+        plan.tail_bytes += extent;  // Included in checked stored_bytes.
+    }
+    return plan;
+}
+
+bool zero_bytes(Slot bytes) noexcept {
+    return std::all_of(bytes.begin(), bytes.end(), [](auto b) { return b == std::byte{}; });
+}
+
+// Only called after checking the entire table and ordinal.
+Slot capacity_value(CapacityTable table, std::size_t i) noexcept {
+    const auto& r = table.records[i];
+    const auto start = r.kind == CapacityKind::local ? i * table.policy.capacity
+        : table.records.size() * table.policy.capacity + r.offset;
+    return table.payload.subspan(start, r.length);
+}
+
+}  // namespace
+
+CapacityResult validate_capacity(CapacityTable table, EncodingLimits limits) noexcept {
+    const auto p = table.policy;
+    const auto result = capacity_shape(p, table.records.size(), limits,
+                                       [&](std::size_t i) { return table.records[i].length; });
+    const auto* plan = std::get_if<CapacityPlan>(&result);
+    if (!plan) return result;
+    const auto size = plan->inline_bytes + plan->tail_bytes;
+    if (table.payload.size() < size) return BinaryError::truncated_input;
+    if (table.payload.size() != size || overlaps(std::as_bytes(table.records), table.payload)) {
+        return BinaryError::invalid_width;
+    }
+    // Recompute canonical offsets from checked lengths. Never use an
+    // untrusted offset to address the tail.
+    std::size_t tail = 0;
+    for (std::size_t i = 0; i < plan->count; ++i) {
+        const auto r = table.records[i];
+        if (r != placement(p, r.length, tail)) return BinaryError::invalid_width;
+        const auto slot = table.payload.subspan(i * p.capacity, p.capacity);
+        const auto used = r.kind == CapacityKind::local ? r.length : 0;
+        if (!zero_bytes(slot.subspan(used))) return BinaryError::invalid_width;
+        if (r.kind == CapacityKind::local) continue;
+        const auto pad = padding(p, r.length);
+        tail += r.length;
+        if (!zero_bytes(table.payload.subspan(plan->inline_bytes + tail, pad))) return BinaryError::invalid_width;
+        tail += pad;
+    }
+    return result;
+}
+
+CapacityResult plan_capacity(CapacitySource source, CapacityPolicy policy, EncodingLimits limits) noexcept {
+    if (const auto* table = std::get_if<CapacityTable>(&source)) {
+        const auto checked = validate_capacity(*table, limits);
+        if (const auto* error = std::get_if<BinaryError>(&checked)) return *error;
+        return capacity_shape(policy, table->records.size(), limits,
+                              [&](std::size_t i) { return table->records[i].length; });
+    }
+    const auto entries = std::get<Entries>(source);
+    return capacity_shape(policy, entries.size(), limits, [&](std::size_t i) { return entries[i].size(); });
+}
+
+CapacityResult pack_capacity(CapacitySource source, CapacityPolicy policy, EncodingLimits limits,
+                             std::span<CapacityRecord> records, std::span<std::byte> payload) noexcept {
+    const auto result = plan_capacity(source, policy, limits);
+    const auto* plan = std::get_if<CapacityPlan>(&result);
+    if (!plan) return result;
+    const auto size = plan->inline_bytes + plan->tail_bytes;
+    if (records.size() < plan->count || payload.size() < size) return BinaryError::insufficient_output;
+    const auto index = std::as_bytes(records.first(plan->count));
+    payload = payload.first(size);
+    if (overlaps(index, payload)) return BinaryError::invalid_width;
+    const auto aliases = [&](Slot bytes) { return overlaps(bytes, index) || overlaps(bytes, payload); };
+    const auto* table = std::get_if<CapacityTable>(&source);
+    if (table) {
+        if (aliases(std::as_bytes(table->records)) || aliases(table->payload)) return BinaryError::invalid_width;
+    } else {
+        const auto entries = std::get<Entries>(source);
+        if (aliases(std::as_bytes(entries))) return BinaryError::invalid_width;
+        for (auto value : entries) {
+            if (aliases(value)) return BinaryError::invalid_width;
+        }
+    }
+    std::fill(payload.begin(), payload.end(), std::byte{});
+    std::size_t tail = 0;
+    for (std::size_t i = 0; i < plan->count; ++i) {
+        const auto value = table ? capacity_value(*table, i) : std::get<Entries>(source)[i];
+        records[i] = placement(policy, value.size(), tail);
+        auto start = i * policy.capacity;
+        if (records[i].kind != CapacityKind::local) {
+            start = plan->inline_bytes + tail;
+            tail += value.size() + padding(policy, value.size());
+        }
+        if (!value.empty()) std::copy(value.begin(), value.end(), payload.data() + start);
+    }
+    return result;
+}
+
+CapacityView read_capacity(CapacityTable table, std::size_t ordinal, EncodingLimits limits) noexcept {
+    const auto result = validate_capacity(table, limits);
+    if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
+    if (ordinal >= table.records.size()) return BinaryError::truncated_input;
+    return capacity_value(table, ordinal);
+}
+
+CapacityView read_capacity_chunk(CapacityTable table, std::size_t ordinal, std::size_t chunk,
+                                 EncodingLimits limits) noexcept {
+    const auto result = read_capacity(table, ordinal, limits);
+    if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
+    if (table.records[ordinal].kind != CapacityKind::chunks) return BinaryError::invalid_width;
+    const auto value = std::get<Slot>(result);
+    const auto width = table.policy.chunk_size;
+    if (chunk > (value.size() - 1) / width) return BinaryError::truncated_input;
+    const auto offset = chunk * width;
+    return value.subspan(offset, std::min(width, value.size() - offset));
 }
 
 BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& value) noexcept {

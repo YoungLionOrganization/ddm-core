@@ -425,6 +425,59 @@ using PhysicalRangeResult = std::variant<PhysicalRange, BinaryError>;
                                                    std::size_t payload_bytes, std::size_t ordinal,
                                                    EncodingLimits limits) noexcept;
 
+// Raw memory policies. Each payload contains all fixed slots followed
+// by a contiguous tail. No native record is a serialized descriptor.
+enum class OverflowPolicy { fixed, whole, chunked };
+enum class CapacityKind { local, external, chunks };
+
+struct CapacityPolicy {
+    std::size_t capacity;
+    OverflowPolicy overflow;
+    std::size_t chunk_size = 0;
+};
+
+struct CapacityRecord {
+    CapacityKind kind;
+    std::size_t length;
+    std::size_t offset;  // Tail-relative, zero for a local slot.
+    constexpr bool operator==(const CapacityRecord&) const = default;
+};
+
+struct CapacityPlan {
+    std::size_t count;
+    std::size_t logical_bytes;
+    std::size_t inline_bytes;
+    std::size_t tail_bytes;
+    std::size_t stored_bytes;  // Both regions plus native records.
+    constexpr bool operator==(const CapacityPlan&) const = default;
+};
+
+struct CapacityTable {
+    CapacityPolicy policy;
+    std::span<const CapacityRecord> records;
+    std::span<const std::byte> payload;
+};
+
+using CapacitySource = std::variant<std::span<const std::span<const std::byte>>, CapacityTable>;
+using CapacityResult = std::variant<CapacityPlan, BinaryError>;
+using CapacityView = std::variant<std::span<const std::byte>, BinaryError>;
+
+// A table source requests relocation. Limits apply to each table.
+// Input views must remain stable. Errors leave both outputs unchanged.
+[[nodiscard]] CapacityResult plan_capacity(CapacitySource source, CapacityPolicy policy,
+                                           EncodingLimits limits) noexcept;
+[[nodiscard]] CapacityResult pack_capacity(CapacitySource source, CapacityPolicy policy,
+                                           EncodingLimits limits, std::span<CapacityRecord> records,
+                                           std::span<std::byte> payload) noexcept;
+
+// All reads validate the entire table first. Returned views borrow the
+// payload. Chunk indices are zero-based within a chunked external value.
+[[nodiscard]] CapacityResult validate_capacity(CapacityTable table, EncodingLimits limits) noexcept;
+[[nodiscard]] CapacityView read_capacity(CapacityTable table, std::size_t ordinal,
+                                         EncodingLimits limits) noexcept;
+[[nodiscard]] CapacityView read_capacity_chunk(CapacityTable table, std::size_t ordinal,
+                                               std::size_t chunk, EncodingLimits limits) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {

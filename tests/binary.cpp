@@ -555,6 +555,49 @@ void test_integer_deltas() {
     }
 }
 
+void test_capacity() {
+    using namespace ddm;
+    using enum OverflowPolicy;
+    using enum CapacityKind;
+    using Bytes = std::vector<B>;
+    using View = std::span<const B>;
+    constexpr EncodingLimits limits{8, 64, 512, 0};
+    const Bytes abc{B{65}, B{66}, B{67}}, two{B{255}, B{0}}, four(4, B{1});
+    const std::array<View, 4> values{View{}, two, abc, four};
+    const CapacityPolicy policy{2, chunked, 2};
+    const auto plan = std::get<CapacityPlan>(plan_capacity(std::span(values), policy, limits));
+    check(plan == CapacityPlan{4, 9, 8, 8, 16 + 4 * sizeof(CapacityRecord)}, "capacity plan");
+    constexpr CapacityRecord sentinel{local,99,99};
+    std::array<CapacityRecord, 5> records{};
+    records.back() = sentinel;
+    Bytes data(17, B{99});
+    check(std::get<CapacityPlan>(pack_capacity(std::span(values), policy, limits, records, data)) == plan &&
+          records == std::array{CapacityRecord{local,0,0}, CapacityRecord{local,2,0},
+                                CapacityRecord{chunks,3,0}, CapacityRecord{chunks,4,4}, sentinel} &&
+          data == Bytes({B{0},B{0},B{255},B{0},B{0},B{0},B{0},B{0},
+                         B{65},B{66},B{67},B{0},B{1},B{1},B{1},B{1},B{99}}), "capacity bytes");
+    const CapacityTable source{policy, std::span(records).first(4), View(data).first(16)};
+    const auto matches = [&](CapacityTable table) {
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            check(std::ranges::equal(std::get<View>(read_capacity(table, i, limits)), values[i]), "capacity read");
+        }
+    };
+    matches(source);
+    check(std::ranges::equal(std::get<View>(read_capacity_chunk(source, 2, 1, limits)), View(abc).last(1)),
+          "short final chunk");
+    std::array<CapacityRecord, 4> moved{};
+    Bytes target(16, B{99});
+    for (auto next : {CapacityPolicy{1, whole}, CapacityPolicy{4, fixed}, CapacityPolicy{2, whole}}) {
+        const auto estimate = std::get<CapacityPlan>(plan_capacity(source, next, limits));
+        check(std::get<CapacityPlan>(pack_capacity(source, next, limits, moved, target)) == estimate,
+              "relocation plan");
+        matches({next, moved, View(target).first(estimate.inline_bytes + estimate.tail_bytes)});
+    }
+    check(moved[2] == CapacityRecord{external,3,0} && moved[3] == CapacityRecord{external,4,3} &&
+          target[4] == B{0} && target[5] == B{0} && std::ranges::equal(View(target).subspan(8,3), abc),
+          "schema capacity example");
+}
+
 void test_physical_layouts() {
     using namespace ddm;
     constexpr EncodingLimits limits{20, 100, 256, 0};
@@ -1185,6 +1228,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_capacity();
     test_physical_limits();
     test_physical_layouts();
     test_encoding_checks();
