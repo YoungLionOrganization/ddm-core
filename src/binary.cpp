@@ -317,7 +317,7 @@ unsigned varint_digit(Slot slot, std::size_t i, FrameOrder order) noexcept {
 std::size_t group_count(Slot slot, FrameOrder order) noexcept {
     for (auto i = slot.size(); i-- > 0;) {
         const auto digit = varint_digit(slot, i, order);
-        if (digit) return 1 + (i * 8 + std::bit_width(digit) - 1) / 7;
+        if (digit) return 1 + (i * 8 + static_cast<std::size_t>(std::bit_width(digit)) - 1) / 7;
     }
     return 1;
 }
