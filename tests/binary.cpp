@@ -616,6 +616,74 @@ void test_second_deltas() {
     }
 }
 
+void test_second_limits() {
+    using enum ddm::FrameOrder;
+    std::array source{B{255}, B{254}, B{254}, B{8}, B{9}};
+    const auto saved = source;
+    std::array starts{B{99}, B{99}}, scratch{B{99}, B{99}};
+    std::array flags{B{99}}, data{B{99}}, out{B{99}};
+    const auto reject = [&](auto result, BinaryError expected) {
+        check(std::get<BinaryError>(result) == expected && source == saved &&
+              starts == scratch && flags == out && data == out, "second delta preflight");
+    };
+    reject(ddm::plan_second_deltas(source, 1, unsigned_magnitude, 0), invalid_width);
+    reject(ddm::plan_second_deltas(source, 2, unsigned_magnitude, 3), invalid_width);
+    reject(ddm::pack_second_deltas(source, 1, unsigned_magnitude, 3, starts, flags, {}), insufficient_output);
+    reject(ddm::pack_second_deltas(source, 1, unsigned_magnitude, 3, source, flags, data), invalid_width);
+    reject(ddm::pack_second_deltas(source, 1, unsigned_magnitude, 3, starts, flags, flags), invalid_width);
+
+    const auto plan = std::get<ddm::SecondDeltaPlan>(
+        ddm::pack_second_deltas(source, 1, unsigned_magnitude, 3, starts, flags, data));
+    const auto read = [&](ddm::SecondDeltaPlan p, std::size_t i) {
+        return ddm::read_second_delta_at(starts, flags, data, p, i, 2, scratch, out);
+    };
+    auto bad = plan;
+    bad.version = 2;
+    check(read(bad, 0) == invalid_width, "unknown second delta revision");
+    bad = plan;
+    bad.shape.bits = 10;
+    check(read(bad, 0) == invalid_width, "second delta width");
+    bad = plan;
+    bad.shape.width = std::numeric_limits<std::size_t>::max();
+    check(read(bad, 0) == integer_overflow, "second delta dimensions");
+    check(read(plan, 5) == truncated_input &&
+          ddm::read_second_delta_at(starts, flags, {}, plan, 2, 2, scratch, out) == truncated_input &&
+          ddm::read_second_delta_at(starts, flags, starts, plan, 2, 2, scratch, out) == invalid_width &&
+          ddm::read_second_delta_at(starts, flags, data, plan, 2, 2, out, out) == insufficient_output &&
+          ddm::read_second_delta_at(starts, flags, data, plan, 2, 2, scratch, {}) == insufficient_output &&
+          ddm::read_second_delta_at(starts, flags, data, plan, 2, 2, starts, out) == invalid_width &&
+          ddm::read_second_delta_at(starts, flags, data, plan, 2, 2, scratch,
+                                    std::span(scratch).last(1)) == invalid_width, "second delta buffers");
+    flags[0] = B{9};
+    check(read(plan, 0) == invalid_width, "second sign padding");
+    flags[0] = B{3};
+    data[0] = B{13};
+    check(read(plan, 0) == invalid_width, "second magnitude padding");
+    data[0] = B{5};
+    check(read(plan, 1) == none && read(plan, 2) == invalid_width, "negative zero only on path");
+    out[0] = B{99};
+    bad = plan;
+    bad.shape.bits = 9;
+    bad.shape.magnitude_bytes = 4;
+    std::array wide{B{0}, B{1}, B{0}, B{0}};
+    check(ddm::read_second_delta_at(starts, flags, wide, bad, 1, 1, scratch, out) == integer_overflow,
+          "first difference cannot use ninth bit");
+    bad = plan;
+    bad.shape.bits = 2;
+    flags[0] = B{2};
+    data[0] = B{25};  // +1 then -2 would return to 255 after an invalid 256.
+    check(read(bad, 2) == integer_overflow && out[0] == B{99}, "intermediate overflow");
+    check(read(bad, 4) == none && out[0] == B{9}, "independent restart");
+    bad.shape.order = twos_complement;
+    starts[0] = B{126};
+    flags[0] = B{0};
+    data[0] = B{1};
+    check(read(bad, 2) == integer_overflow && out[0] == B{9}, "signed extrapolation overflow");
+    starts[0] = B{129};
+    flags[0] = B{1};
+    check(read(bad, 2) == integer_overflow && out[0] == B{9}, "signed extrapolation underflow");
+}
+
 void test_delta_limits() {
     using enum ddm::FrameOrder;
     constexpr auto limit = std::numeric_limits<std::size_t>::max();
@@ -690,6 +758,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_second_limits();
     test_second_deltas();
     test_integer_deltas();
     test_delta_limits();
