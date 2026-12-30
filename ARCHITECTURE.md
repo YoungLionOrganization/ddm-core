@@ -1633,12 +1633,12 @@ Include every revision 1 start and wrapper combination, retained metadata and fu
 Compare fixed, whole and chunked policies including unused space, native records and checked accesses. See [DDM-43 evidence](docs/CAPACITY-BENCHMARK.md).
 ##### 5.1.9.3. Measure prefix and front coding across restart intervals
 Account for suffixes, native metadata, scratch and replay costs. See [DDM-44 evidence](docs/PREFIX-BENCHMARK.md).
+##### 5.1.9.4. Measure VARINT and ZigZag access costs
+Compare encoded lengths and offset storage against bounded scan work. See [DDM-45 evidence](docs/VARINT-BENCHMARK.md).
 ### 5.2. Storage abstraction and mutation planning
 **Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp.
 #### 5.2.1. Share checked stream transfers in parser, Blob and staged delta paths
-
 Handle partial I/O and validate output before publish in observed paths.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 5.2.2. Unify memory, file, mmap, stream and bounded section Source/Sink interfaces

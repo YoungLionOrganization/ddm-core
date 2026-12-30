@@ -368,9 +368,10 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.1.9.1 Measure ordered pipelines across distributions — [Architecture L1630–L1631](ARCHITECTURE.md#L1630-L1631)
     - [x] 5.1.9.2 Measure capacity table placement and relocation — [Architecture L1632–L1633](ARCHITECTURE.md#L1632-L1633)
     - [x] 5.1.9.3 Measure prefix and front coding across restart intervals — [Architecture L1634–L1635](ARCHITECTURE.md#L1634-L1635)
+    - [x] 5.1.9.4 Measure VARINT and ZigZag access costs — [Architecture L1636–L1637](ARCHITECTURE.md#L1636-L1637)
 
-- [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1636–L1637](ARCHITECTURE.md#L1636-L1637)
-  - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp — [Architecture L1638–L1642](ARCHITECTURE.md#L1638-L1642)
+- [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1638–L1639](ARCHITECTURE.md#L1638-L1639)
+  - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp — [Architecture L1640–L1642](ARCHITECTURE.md#L1640-L1642)
   - [ ] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces — [Architecture L1644–L1648](ARCHITECTURE.md#L1644-L1648)
     - [ ] 5.2.2.1 Implement common memory and bounded section source contracts — [Architecture L1650–L1654](ARCHITECTURE.md#L1650-L1654)
     - [ ] 5.2.2.2 Implement file and mapped random-access sources — [Architecture L1656–L1660](ARCHITECTURE.md#L1656-L1660)
