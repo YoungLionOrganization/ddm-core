@@ -597,6 +597,53 @@ void test_varints() {
     }
 }
 
+void test_varint_limits() {
+    using enum ddm::FrameOrder;
+    using Bytes = std::vector<B>;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    const auto bad_order = static_cast<ddm::FrameOrder>(99);
+    const auto reject = [](const Bytes& input, ddm::VarintPlan plan, BinaryError expected,
+                           std::size_t budget = std::numeric_limits<std::size_t>::max()) {
+        Bytes out(8, B{99});
+        check(ddm::validate_varints(input, plan, budget) == expected &&
+              ddm::unpack_varints(input, plan, budget, out) == expected &&
+              out == Bytes(8, B{99}), "varint validation before writes");
+    };
+    reject({}, {0, 0, unsigned_magnitude, 0}, invalid_width);
+    reject({}, {0, 1, bad_order, 0}, invalid_width);
+    reject({}, {0, 1, unsigned_magnitude, 0, 2}, invalid_width);
+    reject({}, {limit, 2, unsigned_magnitude, 0}, integer_overflow);
+    reject({}, {0, limit, unsigned_magnitude, 0}, integer_overflow);
+    reject({}, {1, 1, unsigned_magnitude, 0}, truncated_input);
+    reject({B{1}}, {1, 1, unsigned_magnitude, 2}, truncated_input);
+    reject({B{1}}, {1, 1, unsigned_magnitude, 0}, invalid_width);
+    reject({B{1}, B{2}}, {1, 1, unsigned_magnitude, 2}, invalid_width);
+    reject({B{1}, B{128}}, {2, 1, twos_complement, 2}, truncated_input);
+    reject({B{1}, B{128}}, {2, 1, twos_complement, 2}, work_limit, 1);
+    reject({B{1}, B{128}, B{0}}, {2, 1, unsigned_magnitude, 3}, invalid_width);
+    reject({B{1}, B{129}, B{0}}, {2, 1, twos_complement, 3}, invalid_width);
+    reject({B{1}, B{128}, B{2}}, {2, 1, unsigned_magnitude, 3}, integer_overflow);
+    reject({B{1}, B{128}, B{128}}, {2, 1, twos_complement, 3}, integer_overflow);
+    reject(Bytes(8, B{128}), {1, 7, unsigned_magnitude, 8}, integer_overflow);
+
+    Bytes source{B{1}, B{255}, B{0}}, out(2, B{99});
+    const auto saved = source;
+    const auto pack = [&](std::size_t w, ddm::FrameOrder order, std::span<B> dest) {
+        return std::get<BinaryError>(ddm::pack_varints(source, w, order, dest));
+    };
+    check(pack(0, unsigned_magnitude, out) == invalid_width &&
+          pack(2, unsigned_magnitude, out) == invalid_width &&
+          pack(1, bad_order, out) == invalid_width &&
+          pack(1, unsigned_magnitude, out) == insufficient_output &&
+          pack(1, twos_complement, source) == invalid_width &&
+          source == saved && out == Bytes(2, B{99}), "varint pack preflight");
+    const ddm::VarintPlan plan{1, 2, unsigned_magnitude, 1};
+    const auto input = std::span(source).first(1);
+    check(ddm::unpack_varints(input, plan, 1, input) == insufficient_output &&
+          ddm::unpack_varints(input, plan, 1, source) == invalid_width &&
+          source == saved, "varint unpack preflight");
+}
+
 void test_second_deltas() {
     using Bytes = std::vector<B>;
     using enum ddm::FrameOrder;
@@ -800,6 +847,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_varint_limits();
     test_varints();
     test_second_limits();
     test_second_deltas();
