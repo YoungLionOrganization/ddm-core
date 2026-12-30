@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-54 Seekable and forward-only streams (5.2.2.3)
+
+At `11a81012538df05e03a25e510ce32ed780c6605415874b48da864933cf3529cc`,
+[stream adapters](STREAM-ADAPTERS.md) expose checked seeks, bounds and
+confirmed partial progress for input and output. Installed and source
+clients passed in both configurations. Integration remains open in 5.2.2.4.
+
 ### DDM-53 File and mapped random access (5.2.2.2)
 
 At `249aec5d684444de356bad2864393ceba9f8a355734f1aeeb160008f5a4c5882`,

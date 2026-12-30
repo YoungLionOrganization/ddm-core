@@ -1663,7 +1663,7 @@ Checked read_at, length and platform fallback; no mandatory whole-file allocatio
 
 Expose capabilities, exact transfer and short I/O; avoid needless virtual dispatch/heap allocation.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-54 stream evidence](docs/STREAM-ADAPTERS.md).
 
 ##### 5.2.2.4. Integrate reader/writer, lazy, blob, delta and transforms incrementally
 
