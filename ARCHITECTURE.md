@@ -1558,7 +1558,7 @@ Exact base + residual arithmetic, overflow safety, restart blocks and signed/uns
 
 Example base 1000000, residuals 0,1,5,9; both may exceed native width.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-32 integer frame checks](docs/INTEGER-FRAMES.md).
 
 ##### 5.1.6.2. Implement signed first-order delta with restart points
 

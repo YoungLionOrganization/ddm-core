@@ -352,7 +352,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.1.5.3 Implement optional presence/validity for packed values — [Architecture L1538–L1542](ARCHITECTURE.md#L1538-L1542)
     - [x] 5.1.5.4 Test zero-width, padding, final partial byte and overflow — [Architecture L1544–L1548](ARCHITECTURE.md#L1544-L1548)
   - [ ] 5.1.6 Implement frame-of-reference and delta encodings — [Architecture L1551–L1555](ARCHITECTURE.md#L1551-L1555)
-    - [ ] 5.1.6.1 Implement FOR base and residual encoding — [Architecture L1557–L1561](ARCHITECTURE.md#L1557-L1561)
+    - [x] 5.1.6.1 Implement FOR base and residual encoding — [Architecture L1557–L1561](ARCHITECTURE.md#L1557-L1561)
     - [ ] 5.1.6.2 Implement signed first-order delta with restart points — [Architecture L1563–L1567](ARCHITECTURE.md#L1563-L1567)
     - [ ] 5.1.6.3 Implement delta-of-delta encoding — [Architecture L1569–L1573](ARCHITECTURE.md#L1569-L1573)
     - [ ] 5.1.6.4 Implement random lookup checkpoints and bound reconstruction work — [Architecture L1575–L1579](ARCHITECTURE.md#L1575-L1579)
