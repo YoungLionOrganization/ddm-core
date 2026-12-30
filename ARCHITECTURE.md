@@ -1657,7 +1657,7 @@ Fast paths retain spans and lifetime; subsource extent is absolute/bounded.
 ##### 5.2.2.2. Implement file and mapped random-access sources
 Checked read_at, length and platform fallback; no mandatory whole-file allocation.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-53 file source evidence](docs/FILE-SOURCE.md).
 
 ##### 5.2.2.3. Implement seekable and nonseekable stream source and sink
 
