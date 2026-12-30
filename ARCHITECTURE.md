@@ -1607,7 +1607,7 @@ Restart points, prefix length and dictionary/context validation.
 
 Separate physical layout from logical meaning; share algorithms across profiles where justified.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-38 checks](docs/PHYSICAL-LAYOUTS.md).
 
 ##### 5.1.7.5. Implement ordered composition
 
