@@ -130,3 +130,5 @@ Release configuration passed 20 CTests, seven installed consumers,
 19 each mapped and buffered and 35 Blob checks including large cases
 at each of one and four workers. With mapping disabled the mapped
 request used buffered fallback.
+
+For discovery and input-domain checks see the [shared registry](ENCODING-REGISTRY.md).

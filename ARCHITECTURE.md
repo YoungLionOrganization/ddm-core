@@ -1497,7 +1497,7 @@ Retain existing codec IDs, exact decoding and invalid-index checks.
 
 Each encoding declares admissible types, count, framing, parameters, canonical restrictions and transform order.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-51 registry checks](docs/ENCODING-REGISTRY.md).
 
 #### 5.1.4. Implement width tables and prefix checkpoints
 

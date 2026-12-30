@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-51 Shared encoding registry (5.1.3)
+
+At `09ad7adac21c537cbf74d47318a1aad8ded7d4195b541e9593f929c9952bcfab`,
+the [native registry](ENCODING-REGISTRY.md) describes eight transforms.
+Preflight checks the concrete domain and plan against the same table
+used for discovery. Both installed and source clients passed in both
+provider configurations. WD-013 remains open.
+
 ### DDM-50 Width tables and prefix checkpoints (5.1.4)
 
 At `3a544159ba1510bc1ff5d45e7e5cb4eef4f683ba048e956bb3ad72ad88c7f62f`,
