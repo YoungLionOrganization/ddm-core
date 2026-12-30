@@ -84,9 +84,133 @@ void seekable() {
     CHECK(!sink.write_exact({}).error && !sink.seek(0));
     CHECK(!sink.write_exact(bytes).error && target.str() == "bc3bc");
 }
+
+struct Faults : std::streambuf {
+    int calls = 0;
+    int seeks = 0;
+
+    std::streamsize xsgetn(char* dest, std::streamsize) override {
+        if (++calls == 2) throw 1;
+        *dest = 'z';
+        return 1;
+    }
+    std::streamsize xsputn(const char*, std::streamsize) override {
+        ++calls;
+        throw std::bad_alloc{};
+    }
+    pos_type seekpos(pos_type pos, std::ios::openmode mode) override {
+        CHECK(mode == std::ios::in);
+        ++seeks;
+        if (seeks == 1) return pos_type(-1);
+        if (seeks == 2) return pos_type(1);
+        return pos;
+    }
+};
+
+void failures() {
+    using enum DocumentErrorCode;
+    Faults buffer;
+    StreamSource source(buffer, {true, 10, {}, 4});
+    std::array<B, 2> bytes{};
+    auto result = source.read_exact(bytes);
+    CHECK(result.transferred == 1 && bytes[0] == B{'z'} && bytes[1] == B{});
+    CHECK(result.error->code == io_error && result.error->offset == 5 && source.position() == 5);
+    CHECK(source.read_exact(bytes).error && buffer.calls == 2);
+    CHECK(source.seek(0)->code == io_error && source.position() == 5);
+    CHECK(source.seek(0)->code == io_error && source.position() == 5);
+    CHECK(source.read_exact(bytes).error && buffer.calls == 2);
+    CHECK(!source.seek(0) && !source.read_exact(bytes).error && source.position() == 2);
+    Faults output;
+    StreamSink sink(output);
+    CHECK(sink.write_exact(bytes).error->code == resource_limit);
+    CHECK(sink.write_exact(bytes).error->code == io_error && output.calls == 1);
+    const auto max = std::numeric_limits<std::uint64_t>::max();
+    Fragments edge;
+    StreamSink last(edge, {true, {}, {}, max - 1});
+    CHECK(last.seek(max)->code == resource_limit && edge.seeks == 0);
+    CHECK(last.write_exact(bytes).error->code == resource_limit && edge.calls == 0);
+    CHECK(!last.write_exact(std::span{bytes}.first(1)).error && last.position() == max);
+    CHECK(!last.write_exact({}).error && edge.calls == 1);
+}
+
+struct Cancelling : Fragments {
+    CancellationToken token;
+    std::streamsize xsputn(const char* src, std::streamsize n) override {
+        token.cancel();
+        return Fragments::xsputn(src, n);
+    }
+};
+
+void accounting() {
+    using enum DocumentErrorCode;
+    OperationLimits budget;
+    budget.max_input_bytes = 5;
+    budget.max_output_bytes = 5;
+    Cancelling output;
+    const auto context = std::make_shared<OperationContext>(budget, output.token);
+    StreamOptions options{false, {}, context};
+    Fragments input;
+    input.input = "12345";
+    std::array<B, 5> bytes{};
+    StreamSource source(input, options);
+    CHECK(!source.read_exact(bytes).error && input.calls == 3);
+    CHECK(source.read_exact(bytes).error->code == resource_limit && input.calls == 3);
+    StreamSink sink(output, options);
+    const auto result = sink.write_exact(bytes);
+    CHECK(result.error->code == cancelled && result.error->offset == 3 && result.transferred == 3);
+    CHECK(output.output == "123" && output.calls == 1 && sink.position() == 3);
+    CHECK(context->usage().input_bytes == 5 && context->usage().output_bytes == 5);
+    CHECK(source.read_exact({}).error->code == cancelled);
+    Fragments limited;
+    budget.max_output_bytes = 4;
+    StreamSink small(limited, {false, {}, std::make_shared<OperationContext>(budget)});
+    CHECK(small.write_exact(bytes).error->code == resource_limit && limited.calls == 0);
+}
+
+void independent_bytes() {
+    // First stored vector from ddm-conformance fixtures/blob-chunks.md.
+    constexpr unsigned char fixture[]{
+        0x44, 0x44, 0x4D, 0x00, 0x01, 0x01, 0x10, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x11, 0x00,
+        0x00, 0x0A, 0x02,
+        0x00, 0x09, 0x09, 0x83, 0x92, 0x06, 0xE3, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+        0x00, 0x09, 0x09, 0x83, 0x92, 0x06, 0xE3, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+    };
+    Fragments in, out;
+    in.input.assign(reinterpret_cast<const char*>(fixture), sizeof fixture);
+    StreamSource source(in, {false, sizeof fixture});
+    StreamSink sink(out, {false, sizeof fixture});
+    std::array<B, sizeof fixture> bytes{};
+    const auto read = source.read_exact(bytes);
+    CHECK(!read.error && read.transferred == sizeof fixture && in.calls == 26);
+    CHECK(std::ranges::equal(bytes, std::as_bytes(std::span{fixture})));
+    const auto written = sink.write_exact(bytes);
+    CHECK(!written.error && written.transferred == sizeof fixture && out.calls == 17);
+    CHECK(out.output == in.input && !in.seeks && !out.seeks);
+}
+
+struct Counting : std::streambuf {
+    std::size_t calls = 0;
+    std::streamsize xsputn(const char*, std::streamsize n) override {
+        CHECK(n > 0 && n <= 65536);
+        ++calls;
+        return n;
+    }
+};
+
+void chunks() {
+    Counting buffer;
+    StreamSink sink(buffer);
+    const std::vector<B> data(131073);
+    const auto result = sink.write_exact(data);
+    CHECK(!result.error && result.transferred == data.size() && buffer.calls == 3);
+}
 }  // namespace
 
 int main() {
     forward();
     seekable();
+    failures();
+    accounting();
+    independent_bytes();
+    chunks();
 }
