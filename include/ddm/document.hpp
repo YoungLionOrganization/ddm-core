@@ -267,6 +267,8 @@ struct DecimalParts {
 
 namespace detail { struct ListScratch; }
 
+class MemorySource;
+
 class DocumentReader {
 public:
     // Memory input must remain alive and unchanged for every copy of the reader.
@@ -275,6 +277,9 @@ public:
     // Share an immutable buffer with readers and any views that outlive them.
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_shared_memory(std::shared_ptr<const std::vector<std::byte>> bytes, ReadLimits limits = {});
+    // Retain the selected window. Document offsets start at zero within it.
+    [[nodiscard]] static DocumentResult<DocumentReader>
+    open_source(const MemorySource& source, ReadLimits limits = {});
     // File contents must remain unchanged while the reader is in use.
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_file(const std::filesystem::path& path, ReadLimits limits = {});
@@ -512,6 +517,7 @@ private:
     [[nodiscard]] FieldValueView load_value_view(
         std::uint64_t id, std::uint64_t type, std::uint64_t offset, std::uint64_t length,
         std::size_t depth = 0) const;
+    static DocumentResult<DocumentReader> open_retained(ByteView view, ReadLimits limits);
     explicit DocumentReader(std::shared_ptr<const State> state);
     [[nodiscard]] static DocumentResult<DocumentReader> open(std::shared_ptr<State> state, ValidationBudget* budget = nullptr);
 

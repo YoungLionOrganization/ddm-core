@@ -48,3 +48,6 @@ add_test(NAME installed_file_source COMMAND ddm-file-source-consumer "${CMAKE_CU
 add_executable(ddm-stream-adapter-consumer ../stream_adapter.cpp)
 target_link_libraries(ddm-stream-adapter-consumer PRIVATE DDM::Core)
 add_test(NAME installed_stream_adapter COMMAND ddm-stream-adapter-consumer)
+add_executable(ddm-storage-integration-consumer ../storage_integration.cpp)
+target_link_libraries(ddm-storage-integration-consumer PRIVATE DDM::Core)
+add_test(NAME installed_storage_integration COMMAND ddm-storage-integration-consumer)

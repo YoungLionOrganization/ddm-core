@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include "ddm/document.hpp"
+#include "ddm/storage.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/floating.hpp"
 #include "ddm/transform.hpp"
@@ -379,7 +380,7 @@ struct DocumentReader::State {
     std::vector<SectionInfo> sections;
     std::unordered_map<std::uint64_t, std::size_t> section_index;
     std::span<const Byte> memory;
-    std::shared_ptr<const std::vector<Byte>> shared_memory;
+    std::shared_ptr<const void> shared_memory;
     std::vector<Byte> authenticated_bytes;
 #ifndef DDM_DISABLE_MMAP
     std::shared_ptr<detail::WindowSource> windows;
@@ -4422,19 +4423,27 @@ DocumentReader::open_shared_memory(std::shared_ptr<const std::vector<Byte>> byte
         if (!bytes) {
             return DocumentError{Code::invalid_structure, 0, std::nullopt};
         }
-        OperationContext::RetainedLease retained_lease;
-        if (limits.context) {
-            auto [status, acquired] = OperationContext::RetainedLease::acquire(limits.context, bytes->size());
-            detail::require_status(status);
-            retained_lease = std::move(acquired);
-        }
-        auto state = std::make_shared<State>(std::move(limits));
-        state->memory = *bytes;
-        state->size = bytes->size();
-        state->shared_memory = std::move(bytes);
-        state->retained_backing_lease = std::move(retained_lease);
-        return open(std::move(state));
+        const std::span<const Byte> data{*bytes};
+        return open_retained(ByteView(std::move(bytes), data), std::move(limits));
     });
+}
+
+DocumentResult<DocumentReader> DocumentReader::open_source(const MemorySource& source, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<DocumentReader> {
+        detail::context_checkpoint(limits.context);
+        return open_retained(source.view_, std::move(limits));
+    });
+}
+
+DocumentResult<DocumentReader> DocumentReader::open_retained(ByteView view, ReadLimits limits) {
+    auto [status, lease] = OperationContext::RetainedLease::acquire(limits.context, view.size());
+    detail::require_status(status);
+    auto state = std::make_shared<State>(std::move(limits));
+    state->memory = view.bytes();
+    state->size = view.size();
+    state->shared_memory = std::move(view.owner_);
+    state->retained_backing_lease = std::move(lease);
+    return open(std::move(state));
 }
 
 DocumentResult<DocumentReader> DocumentReader::open_file(const std::filesystem::path& path, ReadLimits limits) {

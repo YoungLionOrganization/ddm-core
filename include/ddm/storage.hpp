@@ -117,6 +117,7 @@ public:
         std::uint64_t offset, std::span<std::byte> destination) const noexcept;
 
 private:
+    friend class DocumentReader;
     MemorySource(ByteView view, std::uint64_t origin) noexcept
         : view_(std::move(view)), origin_(origin) {}
 
