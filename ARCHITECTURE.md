@@ -1617,7 +1617,7 @@ Example UINT -> FOR -> bitpack -> Zstd -> AES-GCM; inverse authenticates before 
 
 ##### 5.1.7.6. Compose native dictionary and RLE stages
 
-Validate dictionary references and run totals under explicit limits. Verify exact reconstruction through the ordered pipeline with independent positive and negative controls.
+Validate dictionary references and run totals under explicit limits. Verify exact reconstruction through the ordered pipeline with independent positive and negative controls. See [DDM-40 checks](docs/REPETITION-STAGES.md).
 
 #### 5.1.8. Implement fixed capacity, overflow references, chunked and small-value optimization as reusable policies
 

@@ -12,6 +12,8 @@ repetition, reordered wrappers and unused parameters fail closed.
 | opaque | 0 | 0 | Original bytes, possibly empty |
 | frame, bitpack | positive | 0 | Minimum slot, packed unsigned residuals |
 | delta, bitpack | positive | positive | Checkpoint slots, sign bits, packed magnitudes |
+| dictionary | positive | 0 | Distinct slots, then zero-based references |
+| rle | positive | 0 | Maximal run slots, then repeat counts |
 
 Numeric input consists of nonempty fixed-width little-endian UINT
 slots. The binary packers fuse prediction and bit packing. Their
@@ -50,7 +52,7 @@ Other provider failures propagate.
 
 ## Limits
 
-- elements counts numeric slots or opaque bytes. logical_bytes bounds
+- elements counts fixed-width slots or opaque bytes. logical_bytes bounds
   input and reconstructed output. Both are checked before planning.
 - intermediate_bytes bounds each inner or compressed buffer.
   stored_bytes bounds the final byte vector or ciphertext. The fixed
@@ -72,8 +74,8 @@ The implementation in src/pipeline.cpp validates numeric shapes via
 check every reconstructed ordinal before releasing the output.
 Numeric work scales with logical bytes plus width times replay steps.
 Opaque wrapping preserves existing dictionary and RLE documents
-byte-for-byte. Native dictionary and RLE stages remain open under
-5.1.7. [WD-013](WIRE-DECISIONS-OPEN.md) remains open for wire rules.
+byte-for-byte. See [native dictionary and RLE](REPETITION-STAGES.md) for
+5.1.7.6. [WD-013](WIRE-DECISIONS-OPEN.md) remains open for wire rules.
 
 ## Evidence and reproduction
 

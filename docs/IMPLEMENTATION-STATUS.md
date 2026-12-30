@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-40 Native dictionary and RLE stages (5.1.7.6 and 5.1.7)
+
+At `df1d4aadd7d5aa433658568862183a8f70d5360fcfc5af290746a143356b6c00`,
+[repetition stages](REPETITION-STAGES.md) encode fixed-width slots
+directly before optional compression and protection. Both stages
+validate the full stream. File formats remain unchanged.
+
 ### DDM-39 Ordered execution (5.1.7.5)
 
 At `6c9eeff6409ff2411c67129095cf51a8320dee2fb21e974e2c24157e4b601428`,
