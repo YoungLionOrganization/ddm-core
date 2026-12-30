@@ -60,6 +60,70 @@ void test_repetition() {
     exact({dict,17}, repeated, wide);
 }
 
+void test_repetition_limits() {
+    const std::array dict{dictionary};
+    const std::array runs{rle};
+    const Bytes raw{B{7}, B{7}, B{0}, B{7}, B{7}};
+    const auto reject = [&](PipelineSpec spec, Bytes bytes, std::size_t entries) {
+        PipelineBlock block{RepetitionShape{spec.stages.front(), 5, 1, entries}, bytes.size(), bytes};
+        check(std::get<TransformError>(decode_pipeline(block, spec, limits)) == invalid_input, "invalid repetition");
+    };
+    reject({dict,1}, {B{7},B{0}, B{0},B{0},B{1},B{0},B{2}}, 2);
+    reject({dict,1}, {B{7},B{0}, B{1},B{0},B{1},B{0},B{1}}, 2);
+    reject({dict,1}, {B{7},B{7}, B{0},B{0},B{1},B{0},B{0}}, 2);
+    reject({dict,1}, {B{7},B{0}, B{0},B{0},B{0},B{0},B{0}}, 2);
+    reject({runs,1}, {B{7},B{0}, B{5},B{0}}, 2);
+    reject({runs,1}, {B{7},B{0}, B{2},B{2}}, 2);
+    reject({runs,1}, {B{7},B{0}, B{2},B{4}}, 2);
+    reject({runs,1}, {B{7},B{7}, B{2},B{3}}, 2);
+    const std::array mixed{dictionary, rle};
+    const std::array packed{rle, bitpack};
+    for (auto bad : {PipelineSpec{mixed,1}, PipelineSpec{packed,1}, PipelineSpec{dict,1,1},
+                     PipelineSpec{runs,0}, PipelineSpec{dict,2}}) {
+        check(std::get<TransformError>(encode_pipeline(raw, bad, limits)) == invalid_input, "repetition order");
+    }
+    for (auto spec : {PipelineSpec{dict,1}, PipelineSpec{runs,1}}) {
+        const std::size_t n = spec.stages.front() == dictionary ? 7 : 6;
+        const PipelineLimits exact{5,5,n,n,0};
+        auto block = std::get<PipelineBlock>(encode_pipeline(raw, spec, exact));
+        check(std::get<Bytes>(decode_pipeline(block, spec, exact)) == raw, "exact repetition budget");
+        for (auto small : {PipelineLimits{4,5,n,n,0}, PipelineLimits{5,4,n,n,0},
+                           PipelineLimits{5,5,n-1,n,0}, PipelineLimits{5,5,n,n-1,0}}) {
+            check(std::get<TransformError>(encode_pipeline(raw, spec, small)) == resource_limit &&
+                  std::get<TransformError>(decode_pipeline(block, spec, small)) == resource_limit, "short budget");
+        }
+        const auto fails = [&] { return std::get<TransformError>(decode_pipeline(block, spec, limits)) == invalid_input; };
+        auto& bytes = std::get<Bytes>(block.data);
+        bytes.push_back(B{0});
+        check(fails(), "extra repetition byte");
+        bytes.resize(n - 1);
+        check(fails(), "short repetition buffer");
+        block = std::get<PipelineBlock>(encode_pipeline(raw, spec, exact));
+        auto& shape = std::get<RepetitionShape>(block.shape);
+        shape.entries = 0;
+        check(fails(), "zero entries");
+        shape.entries = 6;
+        check(fails(), "excess entries");
+        shape.count = shape.entries = std::numeric_limits<std::size_t>::max();
+        check(fails(), "overflow in inner extent");
+    }
+    constexpr PipelineLimits large{300,1024,2048,2048,0};
+    for (std::size_t n : {255u, 256u, 257u}) {
+        Bytes unique;
+        for (std::size_t i = 0; i < n; ++i) {
+            unique.push_back(static_cast<B>(i & 255u));
+            unique.push_back(static_cast<B>(i >> 8));
+        }
+        const auto d = std::get<PipelineBlock>(encode_pipeline(unique, {dict,2}, large));
+        check(d.stored_bytes == n * (n > 256 ? 4u : 3u) &&
+              std::get<Bytes>(decode_pipeline(d, {dict,2}, large)) == unique, "index transition");
+        const Bytes constant(n, B{1});
+        const auto r = std::get<PipelineBlock>(encode_pipeline(constant, {runs,1}, large));
+        check(r.stored_bytes == (n > 255 ? 3u : 2u) &&
+              std::get<Bytes>(decode_pipeline(r, {runs,1}, large)) == constant, "repeat transition");
+    }
+}
+
 void test_limits() {
     const Bytes raw{B{1}, B{2}, B{7}, B{4}};
     const std::array stages{delta, bitpack};
@@ -98,6 +162,8 @@ void test_limits() {
 }
 
 void test_providers() {
+    const std::array dict_stages{dictionary, zstd, aes_gcm};
+    const std::array run_stages{rle, zstd, aes_gcm};
     const std::array plain{opaque};
     const std::array compressed{opaque, zstd};
     const std::array encrypted{opaque, aes_gcm};
@@ -127,10 +193,17 @@ void test_providers() {
             }
         }
     }
-    if (!aes_gcm_available() || !zstd_available()) return;
-    for (auto spec : {PipelineSpec{all,1}, PipelineSpec{differences,1,3}}) {
+    if (!aes_gcm_available() || !zstd_available()) {
+        for (auto spec : {PipelineSpec{dict_stages,1}, PipelineSpec{run_stages,1}}) {
+            check(std::get<TransformError>(encode_pipeline(raw, spec, limits, protection)) == provider_unavailable,
+                  "missing repetition provider");
+        }
+        return;
+    }
+    for (auto spec : {PipelineSpec{all,1}, PipelineSpec{differences,1,3},
+                      PipelineSpec{dict_stages,1}, PipelineSpec{run_stages,1}}) {
         auto block = std::get<PipelineBlock>(encode_pipeline(raw, spec, limits, protection));
-        check(std::get<Bytes>(decode_pipeline(block, spec, limits, protection)) == raw, "protected numeric");
+        check(std::get<Bytes>(decode_pipeline(block, spec, limits, protection)) == raw, "protected pipeline");
         check(std::get<TransformError>(decode_pipeline(block, spec, limits, {&key, raw})) == authentication_failed,
               "wrong AAD");
         auto& sealed = std::get<AesGcmBlock>(block.data);
@@ -149,6 +222,7 @@ void test_providers() {
 }  // namespace
 
 int main() {
+    test_repetition_limits();
     test_repetition();
     test_limits();
     test_providers();
