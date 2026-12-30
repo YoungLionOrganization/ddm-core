@@ -155,6 +155,57 @@ using VarintResult = std::variant<VarintPlan, BinaryError>;
     std::span<const std::byte> encoded, VarintPlan plan, std::size_t max_bytes,
     std::span<std::byte> output) noexcept;
 
+// In-memory byte dictionaries. Each block starts with a complete value.
+enum class PrefixMode { anchor, previous };
+
+struct PrefixPlan {
+    std::size_t count;
+    PrefixMode mode;
+    std::size_t interval;
+    std::size_t max_length;
+    std::size_t logical_bytes;
+    std::size_t suffix_bytes;
+    unsigned version = 1;
+    constexpr bool operator==(const PrefixPlan&) const = default;
+};
+
+struct PrefixRecord {
+    std::size_t offset;
+    std::size_t prefix;
+    std::size_t suffix;
+    constexpr bool operator==(const PrefixRecord&) const = default;
+};
+
+struct PrefixTable {
+    PrefixPlan plan;
+    std::span<const PrefixRecord> records;
+    std::span<const std::byte> suffixes;
+};
+
+using PrefixResult = std::variant<PrefixPlan, BinaryError>;
+using PrefixLength = std::variant<std::size_t, BinaryError>;
+
+// Entries retain their order. Interval must be positive.
+[[nodiscard]] PrefixResult plan_prefixes(
+    std::span<const std::span<const std::byte>> values, PrefixMode mode, std::size_t interval) noexcept;
+
+// Written prefixes must be mutually disjoint and separate from all inputs.
+[[nodiscard]] PrefixResult pack_prefixes(
+    std::span<const std::span<const std::byte>> values, PrefixMode mode, std::size_t interval,
+    std::span<PrefixRecord> records, std::span<std::byte> suffixes) noexcept;
+
+// Use exact table spans and max_length scratch bytes separate from the
+// table and output. Scratch may change on failure. Outputs stay intact.
+[[nodiscard]] BinaryError validate_prefixes(
+    PrefixTable table, std::size_t max_entries, std::size_t max_suffix_bytes,
+    std::span<std::byte> scratch) noexcept;
+
+// Checks the path from the block start through ordinal, with exactly
+// ordinal % interval replay steps. Returns the byte count written.
+[[nodiscard]] PrefixLength read_prefix_at(
+    PrefixTable table, std::size_t ordinal, std::size_t max_steps,
+    std::span<std::byte> scratch, std::span<std::byte> output) noexcept;
+
 struct IntegerFramePlan {
     std::size_t count;
     std::size_t residual_bits;

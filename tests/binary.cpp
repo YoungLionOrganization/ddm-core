@@ -555,6 +555,53 @@ void test_integer_deltas() {
     }
 }
 
+void test_prefix_tables() {
+    using Bytes = std::vector<B>;
+    using enum ddm::PrefixMode;
+    const auto exact = [](const std::vector<Bytes>& entries, ddm::PrefixMode mode, std::size_t interval,
+                          const std::vector<ddm::PrefixRecord>& records, const Bytes& suffixes) {
+        std::vector<std::span<const B>> values(entries.begin(), entries.end());
+        ddm::PrefixPlan plan{values.size(), mode, interval, 0, 0, suffixes.size()};
+        for (auto value : values) {
+            plan.max_length = std::max(plan.max_length, value.size());
+            plan.logical_bytes += value.size();
+        }
+        check(std::get<ddm::PrefixPlan>(ddm::plan_prefixes(values, mode, interval)) == plan, "prefix plan");
+        constexpr ddm::PrefixRecord sentinel{99, 99, 99};
+        std::vector<ddm::PrefixRecord> index(entries.size() + 1, sentinel);
+        Bytes data(suffixes.size() + 1, B{99}), scratch(plan.max_length + 1, B{99});
+        check(std::get<ddm::PrefixPlan>(ddm::pack_prefixes(values, mode, interval, index, data)) == plan &&
+              index.back() == sentinel && data.back() == B{99} &&
+              std::equal(records.begin(), records.end(), index.begin()) &&
+              std::equal(suffixes.begin(), suffixes.end(), data.begin()), "prefix records and suffixes");
+        const ddm::PrefixTable table{plan, records, suffixes};
+        check(ddm::validate_prefixes(table, plan.count, plan.suffix_bytes, scratch) == none, "prefix check");
+        for (auto i = entries.size(); i-- > 0;) {
+            Bytes out(entries[i].size() + 1, B{99});
+            const auto steps = i % interval;
+            if (steps) {
+                check(std::get<BinaryError>(ddm::read_prefix_at(table, i, steps - 1, scratch, out)) == work_limit &&
+                      out == Bytes(out.size(), B{99}), "prefix replay limit");
+            }
+            check(std::get<std::size_t>(ddm::read_prefix_at(table, i, steps, scratch, out)) == entries[i].size() &&
+                  std::equal(entries[i].begin(), entries[i].end(), out.begin()) &&
+                  scratch.back() == B{99} && out.back() == B{99}, "prefix read");
+        }
+    };
+    const Bytes cat{B{'c'}, B{'a'}, B{'t'}}, car{B{'c'}, B{'a'}, B{'r'}};
+    const Bytes cart{B{'c'}, B{'a'}, B{'r'}, B{'t'}};
+    exact({cat, car, cart}, anchor, 3, {{0,0,3}, {3,2,1}, {4,2,2}},
+          {B{'c'}, B{'a'}, B{'t'}, B{'r'}, B{'r'}, B{'t'}});
+    exact({cat, car, cart}, previous, 4, {{0,0,3}, {3,2,1}, {4,3,1}},
+          {B{'c'}, B{'a'}, B{'t'}, B{'r'}, B{'t'}});
+    exact({}, anchor, 1, {}, {});
+    exact({{}, {}}, previous, 2, {{0,0,0}, {0,0,0}}, {});
+    exact({{B{1}}, {B{1}}}, anchor, 1, {{0,0,1}, {1,0,1}}, {B{1}, B{1}});
+    const Bytes binary{B{255}, B{0}};
+    exact({binary, binary, {}, binary, {B{255}}}, previous, 3,
+          {{0,0,2}, {2,2,0}, {2,0,0}, {2,0,2}, {4,1,0}}, {B{255}, B{0}, B{255}, B{0}});
+}
+
 void test_varints() {
     using Bytes = std::vector<B>;
     using enum ddm::FrameOrder;
@@ -847,6 +894,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_prefix_tables();
     test_varint_limits();
     test_varints();
     test_second_limits();

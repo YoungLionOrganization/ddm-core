@@ -304,6 +304,158 @@ BinaryError read_integer_frame_at(Slot base, Slot residuals, IntegerFramePlan pl
 
 namespace {
 
+using Entries = std::span<const Slot>;
+
+bool valid_prefix_mode(PrefixMode mode) noexcept {
+    return mode == PrefixMode::anchor || mode == PrefixMode::previous;
+}
+
+std::size_t shared_prefix(Entries values, std::size_t i, PrefixMode mode, std::size_t interval) noexcept {
+    const auto step = i % interval;
+    if (!step) return 0;
+    const auto base = values[i - (mode == PrefixMode::anchor ? step : 1)];
+    const auto value = values[i];
+    const auto limit = std::min(base.size(), value.size());
+    std::size_t n = 0;
+    while (n < limit && base[n] == value[n]) ++n;
+    return n;
+}
+
+BinaryError prefix_shape(PrefixTable table) noexcept {
+    const auto& p = table.plan;
+    if (p.version != 1 || !valid_prefix_mode(p.mode) || !p.interval ||
+        p.max_length > p.suffix_bytes || p.suffix_bytes > p.logical_bytes) return BinaryError::invalid_width;
+    if (p.count > std::numeric_limits<std::size_t>::max() / sizeof(PrefixRecord)) {
+        return BinaryError::integer_overflow;
+    }
+    if (table.records.size() < p.count || table.suffixes.size() < p.suffix_bytes) {
+        return BinaryError::truncated_input;
+    }
+    if (table.records.size() != p.count || table.suffixes.size() != p.suffix_bytes) {
+        return BinaryError::invalid_width;
+    }
+    return BinaryError::none;
+}
+
+bool aliases_table(PrefixTable table, std::span<std::byte> dest) noexcept {
+    return overlaps(table.suffixes, dest) || overlaps(std::as_bytes(table.records), dest);
+}
+
+// Scan [first,end) from a restart. Anchor mode borrows the complete
+// restart directly. Previous mode retains the shared bytes in scratch.
+PrefixLength scan_prefixes(PrefixTable table, std::size_t first, std::size_t end,
+                           std::span<std::byte> scratch) noexcept {
+    const auto& p = table.plan;
+    std::size_t offset = first ? table.records[first].offset : 0;
+    std::size_t total = 0, longest = 0, length = 0;
+    Slot base;
+    for (auto i = first; i < end; ++i) {
+        if (i % p.interval == 0) base = {};
+        const auto r = table.records[i];
+        if (r.offset != offset || r.prefix > base.size()) return BinaryError::invalid_width;
+        if (checked_add(offset, r.suffix, offset) != BinaryError::none) return BinaryError::integer_overflow;
+        if (offset > p.suffix_bytes) return BinaryError::truncated_input;
+        const auto tail = table.suffixes.subspan(r.offset, r.suffix);
+        if (r.prefix < base.size() && !tail.empty() && base[r.prefix] == tail.front()) {
+            return BinaryError::invalid_width;
+        }
+        if (checked_add(r.prefix, r.suffix, length) != BinaryError::none ||
+            checked_add(total, length, total) != BinaryError::none) return BinaryError::integer_overflow;
+        if (length > p.max_length || total > p.logical_bytes) return BinaryError::invalid_width;
+        longest = std::max(longest, length);
+        if (p.mode == PrefixMode::previous || i + 1 == end) {
+            if (p.mode == PrefixMode::anchor && r.prefix) std::copy_n(base.data(), r.prefix, scratch.data());
+            if (!tail.empty()) std::copy(tail.begin(), tail.end(), scratch.data() + r.prefix);
+        }
+        if (p.mode == PrefixMode::previous) base = scratch.first(length);
+        else if (i % p.interval == 0) base = tail;
+    }
+    if (end == p.count && offset != p.suffix_bytes) return BinaryError::invalid_width;
+    if (!first && end == p.count && (longest != p.max_length || total != p.logical_bytes)) {
+        return BinaryError::invalid_width;
+    }
+    return length;
+}
+
+}  // namespace
+
+PrefixResult plan_prefixes(Entries values, PrefixMode mode, std::size_t interval) noexcept {
+    if (!valid_prefix_mode(mode) || !interval) return BinaryError::invalid_width;
+    PrefixPlan plan{values.size(), mode, interval, 0, 0, 0};
+    if (values.size() > std::numeric_limits<std::size_t>::max() / sizeof(PrefixRecord)) {
+        return BinaryError::integer_overflow;
+    }
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto size = values[i].size();
+        if (checked_add(plan.logical_bytes, size, plan.logical_bytes) != BinaryError::none) {
+            return BinaryError::integer_overflow;
+        }
+        plan.max_length = std::max(plan.max_length, size);
+        plan.suffix_bytes += size - shared_prefix(values, i, mode, interval);
+    }
+    return plan;
+}
+
+PrefixResult pack_prefixes(Entries values, PrefixMode mode, std::size_t interval,
+                           std::span<PrefixRecord> records, std::span<std::byte> suffixes) noexcept {
+    const auto result = plan_prefixes(values, mode, interval);
+    const auto* p = std::get_if<PrefixPlan>(&result);
+    if (!p) return result;
+    if (records.size() < p->count || suffixes.size() < p->suffix_bytes) return BinaryError::insufficient_output;
+    const auto index = std::as_writable_bytes(records.first(p->count));
+    suffixes = suffixes.first(p->suffix_bytes);
+    const auto aliases = [&](Slot input) { return overlaps(input, index) || overlaps(input, suffixes); };
+    if (overlaps(index, suffixes) || aliases(std::as_bytes(values))) return BinaryError::invalid_width;
+    for (auto value : values) {
+        if (aliases(value)) return BinaryError::invalid_width;
+    }
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto prefix = shared_prefix(values, i, mode, interval);
+        const auto tail = values[i].subspan(prefix);
+        records[i] = {offset, prefix, tail.size()};
+        if (!tail.empty()) std::copy(tail.begin(), tail.end(), suffixes.data() + offset);
+        offset += tail.size();
+    }
+    return result;
+}
+
+BinaryError validate_prefixes(PrefixTable table, std::size_t max_entries, std::size_t max_suffix_bytes,
+                              std::span<std::byte> scratch) noexcept {
+    const auto error = prefix_shape(table);
+    if (error != BinaryError::none) return error;
+    const auto& p = table.plan;
+    if (p.count > max_entries || p.suffix_bytes > max_suffix_bytes) return BinaryError::work_limit;
+    if (scratch.size() < p.max_length) return BinaryError::insufficient_output;
+    scratch = scratch.first(p.max_length);
+    if (aliases_table(table, scratch)) return BinaryError::invalid_width;
+    const auto result = scan_prefixes(table, 0, p.count, scratch);
+    if (const auto* failure = std::get_if<BinaryError>(&result)) return *failure;
+    return BinaryError::none;
+}
+
+PrefixLength read_prefix_at(PrefixTable table, std::size_t ordinal, std::size_t max_steps,
+                            std::span<std::byte> scratch, std::span<std::byte> output) noexcept {
+    const auto error = prefix_shape(table);
+    if (error != BinaryError::none) return error;
+    const auto& p = table.plan;
+    if (ordinal >= p.count) return BinaryError::truncated_input;
+    const auto steps = ordinal % p.interval;
+    if (steps > max_steps) return BinaryError::work_limit;
+    if (scratch.size() < p.max_length) return BinaryError::insufficient_output;
+    scratch = scratch.first(p.max_length);
+    if (aliases_table(table, scratch) || overlaps(output, scratch)) return BinaryError::invalid_width;
+    const auto result = scan_prefixes(table, ordinal - steps, ordinal + 1, scratch);
+    const auto* length = std::get_if<std::size_t>(&result);
+    if (!length) return result;
+    if (output.size() < *length) return BinaryError::insufficient_output;
+    if (aliases_table(table, output.first(*length))) return BinaryError::invalid_width;
+    if (*length) std::copy_n(scratch.data(), *length, output.data());
+    return result;
+}
+
+namespace {
+
 // Compute one byte of (x << 1) XOR sign_mask directly from adjacent
 // unsigned bytes. The discarded high bit is the original sign.
 unsigned varint_digit(Slot slot, std::size_t i, FrameOrder order) noexcept {
