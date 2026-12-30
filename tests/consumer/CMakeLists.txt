@@ -36,3 +36,6 @@ add_test(NAME installed_nested_stream COMMAND ddm-nested-stream-consumer "${CMAK
 add_executable(ddm-width-table-consumer ../width_table.cpp)
 target_link_libraries(ddm-width-table-consumer PRIVATE DDM::Core)
 add_test(NAME installed_width_table COMMAND ddm-width-table-consumer)
+add_executable(ddm-encoding-registry-consumer ../encoding_registry.cpp)
+target_link_libraries(ddm-encoding-registry-consumer PRIVATE DDM::Core)
+add_test(NAME installed_encoding_registry COMMAND ddm-encoding-registry-consumer)

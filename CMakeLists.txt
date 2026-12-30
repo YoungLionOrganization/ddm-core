@@ -147,6 +147,10 @@ if(DDM_BUILD_TESTS)
     target_link_libraries(ddm-test-width-table PRIVATE ddm-core)
     add_test(NAME width-table COMMAND ddm-test-width-table)
 
+    add_executable(ddm-test-encoding-registry tests/encoding_registry.cpp)
+    target_link_libraries(ddm-test-encoding-registry PRIVATE ddm-core)
+    add_test(NAME encoding-registry COMMAND ddm-test-encoding-registry)
+
     add_executable(ddm-test-document tests/document.cpp)
     target_link_libraries(ddm-test-document PRIVATE ddm-core)
     add_test(NAME document COMMAND ddm-test-document "${CMAKE_CURRENT_BINARY_DIR}/test-standard.ddm")

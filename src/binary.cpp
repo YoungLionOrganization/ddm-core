@@ -888,23 +888,59 @@ EncodingResult describe_encoding(const EncodingParameters& parameters) noexcept 
     return EncodingDescriptor{parameters, std::get<EncodingLayout>(result)};
 }
 
-bool supports_encoding(EncodingKind kind, EncodingOperation operation) noexcept {
+std::span<const EncodingCapability> encoding_registry() noexcept {
+    using enum EncodingContext;
+    using enum EncodingDomain;
     using enum EncodingKind;
     using enum EncodingOperation;
-    switch (kind) {
-        case packed_uint:
-        case frame:
-        case delta:
-        case second_delta:
-            return operation == estimate || operation == encode || operation == get;
-        case varint:
-        case zigzag_varint:
-            return operation == estimate || operation == encode || operation == decode || operation == validate;
-        case prefix:
-        case front:
-            return operation == estimate || operation == encode || operation == validate || operation == get;
+    using enum EncodingStage;
+    static constexpr std::array integers{unsigned_integer, signed_integer};
+    static constexpr std::array strings{byte_strings};
+    static constexpr std::array indexed{estimate, encode, get};
+    static constexpr std::array sequential{estimate, encode, decode, validate};
+    static constexpr std::array dictionary{estimate, encode, validate, get};
+    static constexpr std::array packed{bit_pack};
+    static constexpr std::array residuals{subtract_base, bit_pack};
+    static constexpr std::array first{difference, split_sign, bit_pack};
+    static constexpr std::array second{difference, difference, split_sign, bit_pack};
+    static constexpr std::array plain{base128};
+    static constexpr std::array folded{zigzag, base128};
+    static constexpr std::array anchor{anchor_prefix};
+    static constexpr std::array previous{previous_prefix};
+    static constexpr auto uints = std::span{integers}.first<1>();
+    static constexpr auto sints = std::span{integers}.last<1>();
+    static constexpr EncodingCapability entries[]{
+        {packed_uint, 1, uints, 0, EncodingParameters{PackedUIntShape{}}.index(), absent, packed, indexed,
+         "Low bits first", "Positive bit width and zero tail padding"},
+        {frame, 1, integers, 1, EncodingParameters{FrameShape{}}.index(), frame_base, residuals, indexed,
+         "Base slot and packed residuals", "Numeric minimum base and minimal positive residual width"},
+        {delta, 1, integers, 1, EncodingParameters{IntegerDeltaPlan{}}.index(), checkpoints_and_signs,
+         first, indexed, "Checkpoint slots, sign bits and packed magnitudes", "No negative zero or nonzero padding"},
+        {second_delta, 1, integers, 1, EncodingParameters{SecondDeltaPlan{}}.index(), checkpoints_and_signs,
+         second, indexed, "Checkpoint slots, sign bits and packed changes of delta",
+         "Restart with zero prior delta and reject negative zero"},
+        {varint, 1, uints, 0, EncodingParameters{VarintPlan{}}.index(), absent, plain, sequential,
+         "Low seven-bit groups first", "Minimal groups within slot width"},
+        {zigzag_varint, 1, sints, 0, EncodingParameters{VarintPlan{}}.index(), absent, folded, sequential,
+         "Low seven-bit groups first after ZigZag", "Minimal groups within slot width"},
+        {prefix, 1, strings, 0, EncodingParameters{PrefixPlan{}}.index(), prefix_records, anchor, dictionary,
+         "Record per entry and contiguous suffixes", "Full restart and longest prefix with block anchor"},
+        {front, 1, strings, 0, EncodingParameters{PrefixPlan{}}.index(), prefix_records, previous, dictionary,
+         "Record per entry and contiguous suffixes", "Full restart and longest prefix with previous entry"},
+    };
+    return entries;
+}
+
+const EncodingCapability* find_encoding(EncodingKind kind) noexcept {
+    for (const auto& entry : encoding_registry()) {
+        if (entry.kind == kind) return &entry;
     }
-    return false;
+    return nullptr;
+}
+
+bool supports_encoding(EncodingKind kind, EncodingOperation operation) noexcept {
+    const auto* entry = find_encoding(kind);
+    return entry && std::ranges::find(entry->operations, operation) != entry->operations.end();
 }
 
 BinaryError check_encoding(const EncodingDescriptor& descriptor, EncodingOperation operation,

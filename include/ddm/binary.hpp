@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string_view>
 #include <variant>
 
 namespace ddm {
@@ -353,6 +354,28 @@ using EncodingResult = std::variant<EncodingDescriptor, BinaryError>;
 [[nodiscard]] EncodingResult describe_encoding(const EncodingParameters& parameters) noexcept;
 
 enum class EncodingOperation { estimate, encode, decode, validate, get, iterate };
+
+enum class EncodingDomain { unsigned_integer, signed_integer, byte_strings };
+enum class EncodingStage {
+    bit_pack, subtract_base, difference, split_sign, zigzag, base128, anchor_prefix, previous_prefix
+};
+
+struct EncodingCapability {
+    EncodingKind kind;
+    unsigned version;
+    std::span<const EncodingDomain> domains;
+    std::size_t minimum_count;
+    std::size_t parameter_index;  // EncodingParameters::index(), process-local
+    EncodingContext context;
+    std::span<const EncodingStage> stages;
+    std::span<const EncodingOperation> operations;
+    std::string_view framing;
+    std::string_view canonical;
+};
+
+// Entries and their views have static lifetime. Unknown kinds return null.
+[[nodiscard]] std::span<const EncodingCapability> encoding_registry() noexcept;
+[[nodiscard]] const EncodingCapability* find_encoding(EncodingKind kind) noexcept;
 
 struct EncodingLimits {
     std::size_t count;
