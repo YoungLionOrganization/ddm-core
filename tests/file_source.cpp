@@ -67,6 +67,71 @@ void sections(const Path& path, std::span<const B> data) {
     CHECK(std::get<DocumentError>(child.section(1, max)).offset == window + 4);
     CHECK(take(child.section(6, 0)).origin() == window + 4);
 }
+
+void transfers(const Path& path, std::span<const B> data, std::size_t width, std::size_t retention) {
+    std::size_t reads = 0;
+    std::uint64_t last = 0;
+    ReadLimits limits;
+    limits.trace_read = [&](std::uint64_t offset, std::size_t) { ++reads; last = offset; };
+    limits.mapping_window_bytes = width;
+    OperationLimits budget;
+    budget.max_retained_bytes = retention;
+    limits.context = std::make_shared<OperationContext>(budget);
+    {
+        const auto source = take(FileSource::open(path, limits));
+        const auto copy = source;
+        CHECK(!source.is_mapped());
+        std::array<B, 8> out{};
+        std::uint64_t total = 0;
+        for (auto pos : std::array<std::size_t, 7>{1, 1, window, window - 3, 2 * window + 5, window - 8, 0}) {
+            const auto before = reads;
+            CHECK(!copy.read_at(pos, out));
+            total += out.size();
+            CHECK(limits.context->usage().input_bytes == total);
+            CHECK(std::ranges::equal(out, data.subspan(pos, out.size())));
+            if (reads != before) CHECK(reads == before + 1 && last == pos);
+            if (pos == window - 3 || width < window || !retention) CHECK(reads == before + 1);
+#ifdef DDM_DISABLE_MMAP
+            CHECK(reads == before + 1 && !source.is_mapped());
+#else
+            if (width == window && retention == window && pos != window - 3) {
+                CHECK(source.is_mapped() && reads == before);
+                CHECK(limits.context->usage().retained_bytes == (pos >= 2 * window ? 13 : window));
+            } else if (width < window || !retention) {
+                CHECK(!source.is_mapped());
+            }
+#endif
+        }
+        CHECK(limits.context->usage().peak_retained_bytes <= retention);
+        std::cout << "window=" << width << " retention=" << retention << " buffered=" << reads << "/7\n";
+    }
+    CHECK(limits.context->usage().retained_bytes == 0);
+}
+
+void budgets(const Path& path, std::size_t length) {
+    using enum DocumentErrorCode;
+    ReadLimits limits;
+    limits.max_file_bytes = length - 1;
+    CHECK(std::get<DocumentError>(FileSource::open(path, limits)).code == resource_limit);
+    limits.max_file_bytes = length;
+    CancellationToken token;
+    OperationLimits budget;
+    budget.max_input_bytes = 4;
+    limits.context = std::make_shared<OperationContext>(budget, token);
+    const auto root = take(FileSource::open(path, limits));
+    const auto child = take(root.section(10, 5));
+    std::array<B, 2> out{};
+    CHECK(child.read_at(4, out)->code == truncated_input);
+    CHECK(limits.context->usage().input_bytes == 0);
+    CHECK(!root.read_at(0, out) && !child.read_at(0, out));
+    const auto saved = out;
+    const auto error = child.read_at(1, out);
+    CHECK(error && error->code == resource_limit && error->offset == 11 && saved == out);
+    token.cancel();
+    CHECK(child.read_at(0, out)->code == cancelled && saved == out);
+    CHECK(std::get<DocumentError>(FileSource::open(path, limits)).code == cancelled);
+    CHECK(limits.context->usage().input_bytes == 4);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -77,5 +142,10 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<B>(i % 251);
     write_file(path, data);
     sections(path, data);
+    transfers(path, data, window, window);
+    transfers(path, data, 1, window);
+    transfers(path, data, window, 0);
+    transfers(path, data, 0, window);
+    budgets(path, data.size());
     CHECK(std::filesystem::remove(path));
 }
