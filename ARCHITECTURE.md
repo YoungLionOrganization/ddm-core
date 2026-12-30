@@ -1641,6 +1641,8 @@ Verify packed streams and account for checkpoint costs and bounded replay. See [
 Verify masks, bases and packed bytes and count retained controls. See [DDM-47 evidence](docs/BITS-BENCHMARK.md).
 ##### 5.1.9.7. Measure serialized Standard and Packed sequence layouts
 Verify whole files and count value, index and framing bytes. See [DDM-48 evidence](docs/SEQUENCE-BENCHMARK.md).
+##### 5.1.9.8. Measure inline, sparse and tiled access
+Check every range and retained metadata cost. See [physical and combined evidence](docs/PHYSICAL-BENCHMARK.md).
 ### 5.2. Storage abstraction and mutation planning
 **Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp.
 #### 5.2.1. Share checked stream transfers in parser, Blob and staged delta paths
@@ -1652,9 +1654,7 @@ Expose length/seek capabilities and ownership; no assumption that all streams ar
 ##### 5.2.2.1. Implement common memory and bounded section source contracts
 Fast paths retain spans and lifetime; subsource extent is absolute/bounded.
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
-
 ##### 5.2.2.2. Implement file and mapped random-access sources
-
 Checked read_at, length and platform fallback; no mandatory whole-file allocation.
 
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.

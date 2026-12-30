@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-49 Physical access and shared encoding coverage (5.1.9.8, 5.1.9)
+
+At `3057de5e33cb16c46ff40d90f7efbcb3359d55608724cfb1309823a2ad5686f4`,
+[all eight checks](PHYSICAL-BENCHMARK.md#combined-519-verification)
+passed in both configurations. The physical driver checks every
+range, including sparse gaps, stored empty values and clipped tiles.
+The inventory covers currently implemented shared encodings. Registry,
+width table and signed packing work remain separate.
+
 ### DDM-48 Serialized sequence measurements (5.1.9.7)
 
 At `044d143866f7bbe9e89611a918239c173dd819a1a550cfa86f9557003ad68a2e`,
