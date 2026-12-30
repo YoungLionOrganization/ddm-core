@@ -555,6 +555,40 @@ void test_integer_deltas() {
     }
 }
 
+void test_physical_layouts() {
+    using namespace ddm;
+    constexpr EncodingLimits limits{20, 100, 256, 0};
+    const auto size = [&](PhysicalDescriptor d) {
+        return std::get<PhysicalSize>(measure_physical(d, limits));
+    };
+    const auto at = [&](PhysicalDescriptor d, std::size_t bytes, std::size_t i) {
+        return std::get<PhysicalRange>(locate_physical(d, bytes, i, limits));
+    };
+    const std::array<std::size_t, 3> lengths{0, 3, 1};
+    const PhysicalDescriptor small{SmallInlineLayout{3, lengths}};
+    const auto side = lengths.size() * sizeof(std::size_t);
+    check(size(small) == PhysicalSize{3, 4, 9, side, 9 + side} &&
+          at(small, 9, 0) == PhysicalRange{true, 0, 0} &&
+          at(small, 9, 1) == PhysicalRange{true, 3, 3} &&
+          at(small, 9, 2) == PhysicalRange{true, 6, 1}, "inline lengths");
+    const std::array<std::size_t, 3> indices{0, 2, 6};
+    const PhysicalDescriptor sparse{SparseLayout{7, 2, indices}};
+    check(size(sparse) == PhysicalSize{7, 14, 6, side, 6 + side} &&
+          at(sparse, 6, 1) == PhysicalRange{false, 0, 0} &&
+          at(sparse, 6, 6) == PhysicalRange{true, 4, 2}, "sparse gap and last index");
+    const PhysicalDescriptor grid{TiledLayout{3, 5, 2, 3, 2}};
+    check(size(grid) == PhysicalSize{15, 30, 30, 0, 30}, "compact grid");
+    constexpr std::array<std::size_t, 15> order{0,1,2,5,6,7,3,4,8,9,10,11,12,13,14};
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        check(at(grid, 30, order[i]) == PhysicalRange{true, 2 * i, 2}, "clipped tile");
+    }
+    for (auto d : {PhysicalDescriptor{SmallInlineLayout{2, {}}}, PhysicalDescriptor{SparseLayout{0, 2, {}}},
+                   PhysicalDescriptor{TiledLayout{0, 5, 2, 2, 1}}, PhysicalDescriptor{TiledLayout{4, 0, 2, 2, 1}}}) {
+        check(size(d) == PhysicalSize{} &&
+              std::get<BinaryError>(locate_physical(d, 0, 0, limits)) == truncated_input, "empty layout");
+    }
+}
+
 void test_descriptors() {
     using namespace ddm;
     using enum EncodingKind;
@@ -1092,6 +1126,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_physical_layouts();
     test_encoding_checks();
     test_descriptors();
     test_prefix_limits();

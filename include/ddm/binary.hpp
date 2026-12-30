@@ -370,6 +370,61 @@ struct EncodingLimits {
 [[nodiscard]] BinaryError check_encoding(const EncodingDescriptor& descriptor,
                                          EncodingOperation operation, EncodingLimits limits) noexcept;
 
+// Physical memory only. Native metadata spans are borrowed and must
+// remain stable for each call. No arrangement implies a logical type.
+struct SmallInlineLayout {
+    std::size_t capacity;
+    std::span<const std::size_t> lengths;
+};
+
+struct SparseLayout {
+    std::size_t count;
+    std::size_t width;
+    std::span<const std::size_t> ordinals;
+};
+
+struct TiledLayout {
+    std::size_t rows;
+    std::size_t columns;
+    std::size_t tile_rows;
+    std::size_t tile_columns;
+    std::size_t width;
+};
+
+struct PhysicalDescriptor {
+    std::variant<SmallInlineLayout, SparseLayout, TiledLayout> parameters;
+    unsigned version = 1;
+};
+
+struct PhysicalSize {
+    std::size_t count;
+    std::size_t logical_bytes;
+    std::size_t payload_bytes;
+    std::size_t context_bytes;
+    std::size_t stored_bytes;
+    constexpr bool operator==(const PhysicalSize&) const = default;
+};
+
+struct PhysicalRange {
+    bool stored;
+    std::size_t offset;
+    std::size_t length;
+    constexpr bool operator==(const PhysicalRange&) const = default;
+};
+
+using PhysicalSizeResult = std::variant<PhysicalSize, BinaryError>;
+using PhysicalRangeResult = std::variant<PhysicalRange, BinaryError>;
+
+// Both calls validate the full metadata under the same limits. No scratch.
+[[nodiscard]] PhysicalSizeResult measure_physical(PhysicalDescriptor descriptor,
+                                                   EncodingLimits limits) noexcept;
+
+// Requires the exact payload extent. A sparse gap returns {false, 0, 0}.
+// Tiled ordinals are logical row-major indices.
+[[nodiscard]] PhysicalRangeResult locate_physical(PhysicalDescriptor descriptor,
+                                                   std::size_t payload_bytes, std::size_t ordinal,
+                                                   EncodingLimits limits) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {

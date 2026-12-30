@@ -924,6 +924,100 @@ BinaryError check_encoding(const EncodingDescriptor& descriptor, EncodingOperati
     return BinaryError::none;
 }
 
+namespace {
+
+BinaryError physical_storage(PhysicalSize& size, std::size_t slots, std::size_t width,
+                             std::size_t context_count, EncodingLimits limits) noexcept {
+    if (!width) return BinaryError::invalid_width;
+    if (checked_mul(slots, width, size.payload_bytes) != BinaryError::none ||
+        checked_mul(context_count, sizeof(std::size_t), size.context_bytes) != BinaryError::none ||
+        checked_add(size.payload_bytes, size.context_bytes, size.stored_bytes) != BinaryError::none) {
+        return BinaryError::integer_overflow;
+    }
+    if (size.count > limits.count || size.stored_bytes > limits.stored_bytes ||
+        size.logical_bytes > limits.logical_bytes) return BinaryError::work_limit;
+    return BinaryError::none;
+}
+
+PhysicalSizeResult measure_layout(SmallInlineLayout p, EncodingLimits limits) noexcept {
+    PhysicalSize size{p.lengths.size(), 0, 0, 0, 0};
+    const auto error = physical_storage(size, size.count, p.capacity, size.count, limits);
+    if (error != BinaryError::none) return error;
+    for (auto length : p.lengths) {
+        if (length > p.capacity) return BinaryError::invalid_width;
+        size.logical_bytes += length;  // Bounded by the checked capacity product.
+        if (size.logical_bytes > limits.logical_bytes) return BinaryError::work_limit;
+    }
+    return size;
+}
+
+PhysicalSizeResult measure_layout(SparseLayout p, EncodingLimits limits) noexcept {
+    if (p.ordinals.size() > p.count) return BinaryError::invalid_width;
+    PhysicalSize size{p.count, 0, 0, 0, 0};
+    if (checked_mul(p.count, p.width, size.logical_bytes) != BinaryError::none) {
+        return BinaryError::integer_overflow;
+    }
+    const auto error = physical_storage(size, p.ordinals.size(), p.width, p.ordinals.size(), limits);
+    if (error != BinaryError::none) return error;
+    for (std::size_t i = 0; i < p.ordinals.size(); ++i) {
+        if (p.ordinals[i] >= p.count || (i && p.ordinals[i - 1] >= p.ordinals[i])) {
+            return BinaryError::invalid_width;
+        }
+    }
+    return size;
+}
+
+PhysicalSizeResult measure_layout(TiledLayout p, EncodingLimits limits) noexcept {
+    if (!p.tile_rows || !p.tile_columns) return BinaryError::invalid_width;
+    PhysicalSize size{};
+    if (checked_mul(p.rows, p.columns, size.count) != BinaryError::none) return BinaryError::integer_overflow;
+    const auto error = physical_storage(size, size.count, p.width, 0, limits);
+    if (error != BinaryError::none) return error;
+    size.logical_bytes = size.payload_bytes;
+    if (size.logical_bytes > limits.logical_bytes) return BinaryError::work_limit;
+    return size;
+}
+
+PhysicalRange locate_slot(SmallInlineLayout p, std::size_t i) noexcept {
+    return {true, i * p.capacity, p.lengths[i]};
+}
+
+PhysicalRange locate_slot(SparseLayout p, std::size_t i) noexcept {
+    const auto it = std::lower_bound(p.ordinals.begin(), p.ordinals.end(), i);
+    if (it == p.ordinals.end() || *it != i) return {false, 0, 0};
+    return {true, static_cast<std::size_t>(it - p.ordinals.begin()) * p.width, p.width};
+}
+
+PhysicalRange locate_slot(TiledLayout p, std::size_t i) noexcept {
+    const auto row = i / p.columns;
+    const auto col = i % p.columns;
+    const auto top = row - row % p.tile_rows;
+    const auto left = col - col % p.tile_columns;
+    const auto height = std::min(p.tile_rows, p.rows - top);
+    const auto width = std::min(p.tile_columns, p.columns - left);
+    // Complete horizontal bands, preceding tiles in this band, then
+    // the local cell. Each partial sum is below the checked cell count.
+    const auto cell = top * p.columns + left * height + (row - top) * width + (col - left);
+    return {true, cell * p.width, p.width};
+}
+
+}  // namespace
+
+PhysicalSizeResult measure_physical(PhysicalDescriptor descriptor, EncodingLimits limits) noexcept {
+    if (descriptor.version != 1) return BinaryError::invalid_width;
+    return std::visit([&](auto p) { return measure_layout(p, limits); }, descriptor.parameters);
+}
+
+PhysicalRangeResult locate_physical(PhysicalDescriptor descriptor, std::size_t payload_bytes,
+                                    std::size_t ordinal, EncodingLimits limits) noexcept {
+    const auto result = measure_physical(descriptor, limits);
+    if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
+    const auto& size = std::get<PhysicalSize>(result);
+    if (ordinal >= size.count || payload_bytes < size.payload_bytes) return BinaryError::truncated_input;
+    if (payload_bytes > size.payload_bytes) return BinaryError::invalid_width;
+    return std::visit([&](auto p) { return locate_slot(p, ordinal); }, descriptor.parameters);
+}
+
 BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& value) noexcept {
     if (magnitude.empty()) {
         return BinaryError::invalid_width;
