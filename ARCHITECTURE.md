@@ -1595,7 +1595,7 @@ ID, version, parameters, element count, stored/logical length, required context;
 
 Numeric/metadata transformation not a profile; version rules, bounds and canonicality.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-35 checks](docs/VARINT.md).
 
 ##### 5.1.7.3. Specify and implement prefix and front coding where applicable
 

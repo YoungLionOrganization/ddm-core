@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-35 Canonical VARINT and ZigZag (5.1.7.2)
+
+At `dac7d029cc96b951ce57b6e5b98a9d0eac3eeaeef7abd70e111f3d6f4db4b993`,
+[variable-length integer helpers](VARINT.md) measure, encode, validate
+and restore fixed-width signed and unsigned slots. The plan is local
+to memory. WD-013 and ordered composition remain open.
+
 ### DDM-34 Second differences (5.1.6.3)
 
 At `94f61bbd26d515cd7a595427a38b3fb2a71806648a7ed0a61030795884fd971a`,
