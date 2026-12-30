@@ -555,6 +555,67 @@ void test_integer_deltas() {
     }
 }
 
+void test_second_deltas() {
+    using Bytes = std::vector<B>;
+    using enum ddm::FrameOrder;
+    const auto exact = [](const Bytes& slots, std::size_t width, ddm::FrameOrder order,
+                          std::size_t interval, std::size_t bits, const Bytes& checkpoints,
+                          const Bytes& signs, const Bytes& magnitudes) {
+        const auto plan = std::get<ddm::SecondDeltaPlan>(
+            ddm::plan_second_deltas(slots, width, order, interval));
+        check(plan.version == 1 && plan.shape == ddm::IntegerDeltaPlan{
+            slots.size() / width, width, order, interval, bits, checkpoints.size(),
+            signs.size(), magnitudes.size()}, "second delta dimensions");
+        Bytes starts(checkpoints.size() + 1, B{99}), flags(signs.size() + 1, B{99});
+        Bytes data(magnitudes.size() + 1, B{99});
+        check(std::get<ddm::SecondDeltaPlan>(ddm::pack_second_deltas(
+            slots, width, order, interval, starts, flags, data)) == plan &&
+            starts.back() == B{99} && flags.back() == B{99} && data.back() == B{99} &&
+            std::equal(checkpoints.begin(), checkpoints.end(), starts.begin()) &&
+            std::equal(signs.begin(), signs.end(), flags.begin()) &&
+            std::equal(magnitudes.begin(), magnitudes.end(), data.begin()), "second delta bytes");
+        Bytes scratch(2 * width + 1, B{99});
+        for (auto i = plan.shape.count; i-- > 0;) {
+            Bytes out(width + 1, B{99});
+            const auto read = [&](std::size_t budget) {
+                return ddm::read_second_delta_at(checkpoints, signs, magnitudes, plan, i, budget, scratch, out);
+            };
+            const auto steps = i % interval;
+            if (steps) check(read(steps - 1) == work_limit && out == Bytes(width + 1, B{99}), "budget");
+            check(read(steps) == none && out.back() == B{99} && scratch.back() == B{99} &&
+                  std::equal(out.begin(), out.end() - 1, slots.data() + i * width), "second delta ordinal");
+        }
+    };
+    exact({B{100}, B{102}, B{105}, B{109}}, 1, unsigned_magnitude, 4, 2, {B{100}}, {B{0}}, {B{22}});
+    exact({B{255}, B{2}, B{253}, B{254}, B{7}, B{5}, B{2}}, 1, twos_complement, 4, 4,
+          {B{255}, B{7}}, {B{26}}, {B{131}, B{38}, B{1}});
+    exact({B{0}, B{255}, B{0}, B{255}}, 1, unsigned_magnitude, 5, 9,
+          {B{0}}, {B{2}}, {B{255}, B{252}, B{251}, B{7}});
+    exact({B{1}, B{2}, B{3}, B{4}}, 1, unsigned_magnitude, 4, 1, {B{1}}, {B{0}}, {B{1}});
+    exact({B{4}, B{3}, B{8}}, 1, unsigned_magnitude, 2, 1, {B{4}, B{8}}, {B{1}}, {B{1}});
+    exact({B{9}, B{9}}, 1, twos_complement, 1, 1, {B{9}, B{9}}, {}, {});
+    for (std::size_t w : {9u, 17u, 33u}) {
+        Bytes low(w), high(w, B{255});
+        low.back() = B{128};
+        high.back() = B{127};
+        Bytes slots = high;
+        slots.insert(slots.end(), low.begin(), low.end());
+        slots.insert(slots.end(), high.begin(), high.end());
+        Bytes packed(2 * w + 1, B{255});
+        packed[w] = B{252};
+        packed.back() = B{3};
+        exact(slots, w, twos_complement, 3, w * 8 + 1, high, {B{1}}, packed);
+        low.assign(w, B{255});
+        low.back() = B{0};
+        high.assign(w, B{0});
+        high.back() = B{1};
+        slots = low;
+        slots.insert(slots.end(), high.begin(), high.end());
+        slots.insert(slots.end(), low.begin(), low.end());
+        exact(slots, w, unsigned_magnitude, 3, 2, low, {B{2}}, {B{9}});
+    }
+}
+
 void test_delta_limits() {
     using enum ddm::FrameOrder;
     constexpr auto limit = std::numeric_limits<std::size_t>::max();
@@ -629,6 +690,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_second_deltas();
     test_integer_deltas();
     test_delta_limits();
     test_integer_frames();

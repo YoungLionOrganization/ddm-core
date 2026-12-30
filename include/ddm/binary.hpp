@@ -192,6 +192,39 @@ using IntegerDeltaResult = std::variant<IntegerDeltaPlan, BinaryError>;
     std::size_t ordinal, std::size_t max_steps, std::span<std::byte> scratch,
     std::span<std::byte> output) noexcept;
 
+// In-memory revision 1. After each checkpoint encode one first difference,
+// then changes in first difference. Magnitudes can need 8 * width + 1 bits.
+struct SecondDeltaPlan {
+    IntegerDeltaPlan shape;
+    unsigned version = 1;
+    constexpr bool operator==(const SecondDeltaPlan&) const = default;
+};
+
+using SecondDeltaResult = std::variant<SecondDeltaPlan, BinaryError>;
+
+// Nonempty, equal-width little-endian slots and a positive interval.
+[[nodiscard]] SecondDeltaResult plan_second_deltas(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order,
+    std::size_t interval) noexcept;
+
+// All three written prefixes must be disjoint from one another and slots.
+// Low bits come first. On failure no output is modified.
+[[nodiscard]] SecondDeltaResult pack_second_deltas(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order,
+    std::size_t interval, std::span<std::byte> checkpoints,
+    std::span<std::byte> signs, std::span<std::byte> magnitudes) noexcept;
+
+// Supply exact input spans and two scratch slots and one output slot,
+// mutually disjoint and separate from
+// all inputs. Checks global dimensions and padding, then validates only
+// the requested checkpoint path. Requires ordinal % interval steps.
+// Scratch may change on failure. Output is committed only on success.
+[[nodiscard]] BinaryError read_second_delta_at(
+    std::span<const std::byte> checkpoints, std::span<const std::byte> signs,
+    std::span<const std::byte> magnitudes, SecondDeltaPlan plan,
+    std::size_t ordinal, std::size_t max_steps, std::span<std::byte> scratch,
+    std::span<std::byte> output) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
