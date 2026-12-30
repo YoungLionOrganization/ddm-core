@@ -145,3 +145,9 @@ CSV columns, provider matrix, checks and sample results.
 Run `ddm-bench-capacity` with a repetition count from 1 to 20. See
 [5.1.9.2](../docs/CAPACITY-BENCHMARK.md) for placement, access and
 relocation costs and the two-build CSV check.
+
+## Prefix and front coding
+
+Run `ddm-bench-prefix` with a repetition count from 1 to 20. See
+[5.1.9.3](../docs/PREFIX-BENCHMARK.md) for restart costs, storage
+accounting and the two-build CSV check.

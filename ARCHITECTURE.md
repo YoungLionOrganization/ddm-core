@@ -1631,10 +1631,10 @@ Count all metadata, index and transform costs; verify logical equality and rando
 Include every revision 1 start and wrapper combination, retained metadata and full-block lookup costs. See [DDM-42 evidence](docs/PIPELINE-BENCHMARK.md).
 ##### 5.1.9.2. Measure capacity table placement and relocation
 Compare fixed, whole and chunked policies including unused space, native records and checked accesses. See [DDM-43 evidence](docs/CAPACITY-BENCHMARK.md).
+##### 5.1.9.3. Measure prefix and front coding across restart intervals
+Account for suffixes, native metadata, scratch and replay costs. See [DDM-44 evidence](docs/PREFIX-BENCHMARK.md).
 ### 5.2. Storage abstraction and mutation planning
-
 **Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp.
-
 #### 5.2.1. Share checked stream transfers in parser, Blob and staged delta paths
 
 Handle partial I/O and validate output before publish in observed paths.

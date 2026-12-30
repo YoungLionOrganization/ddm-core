@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-44 Prefix measurements (5.1.9.3)
+
+At `8f51028b8f5fe7b01b7417a4dd9b12a9cbbb170e64fc52e9990115423d140d77`,
+[the prefix benchmark](PREFIX-BENCHMARK.md) compares both reference
+modes across five distributions and four restart intervals. Other
+standalone encoding measurements remain open under 5.1.9.
+
 ### DDM-43 Capacity table measurements (5.1.9.2)
 
 At `213217a37eb8d0cc2e9e04914aeb71fbfb21f76bdcaabf4fbb816e783bcbe2d2`,
