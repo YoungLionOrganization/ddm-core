@@ -589,6 +589,65 @@ void test_physical_layouts() {
     }
 }
 
+void test_physical_limits() {
+    using namespace ddm;
+    constexpr auto max_size = std::numeric_limits<std::size_t>::max();
+    constexpr EncodingLimits all{max_size, max_size, max_size, 0};
+    const auto reject = [&](PhysicalDescriptor d, BinaryError expected) {
+        check(std::get<BinaryError>(measure_physical(d, all)) == expected &&
+              std::get<BinaryError>(locate_physical(d, 0, 0, all)) == expected, "physical preflight");
+    };
+    std::array<std::size_t, 2> metadata{1, 4};
+    reject({SmallInlineLayout{0, {}}}, invalid_width);
+    reject({SmallInlineLayout{3, metadata}}, invalid_width);
+    reject({SmallInlineLayout{max_size, metadata}}, integer_overflow);
+    reject({SmallInlineLayout{max_size, std::span(metadata).first(1)}}, integer_overflow);
+    reject({SparseLayout{5, 0, metadata}}, invalid_width);
+    reject({SparseLayout{4, 1, metadata}}, invalid_width);
+    reject({SparseLayout{max_size, 2, {}}}, integer_overflow);
+    reject({SparseLayout{5, 1, metadata}, 2}, invalid_width);
+    reject({TiledLayout{1, 1, 0, 1, 1}}, invalid_width);
+    reject({TiledLayout{1, 1, 1, 0, 1}}, invalid_width);
+    reject({TiledLayout{1, 1, 1, 1, 0}}, invalid_width);
+    reject({TiledLayout{max_size, 2, 1, 1, 1}}, integer_overflow);
+    reject({TiledLayout{max_size, 1, 1, 1, 2}}, integer_overflow);
+    const PhysicalDescriptor huge{TiledLayout{1, max_size, max_size, max_size, 1}};
+    check(std::get<PhysicalRange>(locate_physical(huge, max_size, max_size - 1, all)) ==
+          PhysicalRange{true, max_size - 1, 1}, "largest compact extent");
+    const PhysicalDescriptor d{SparseLayout{5, 2, metadata}};
+    constexpr auto stored = 4 + 2 * sizeof(std::size_t);
+    check(std::get<PhysicalRange>(locate_physical(d, 4, 1, {5,10,stored,0})) == PhysicalRange{true,0,2} &&
+          std::get<BinaryError>(locate_physical(d, 3, 1, all)) == truncated_input &&
+          std::get<BinaryError>(locate_physical(d, 5, 1, all)) == invalid_width &&
+          std::get<BinaryError>(locate_physical(d, 4, 5, all)) == truncated_input, "exact payload extent");
+    for (auto small : {EncodingLimits{4,10,stored,0}, EncodingLimits{5,9,stored,0},
+                       EncodingLimits{5,10,stored-1,0}}) {
+        check(std::get<BinaryError>(locate_physical(d, 4, 1, small)) == work_limit, "physical limits");
+    }
+    check(std::get<BinaryError>(measure_physical({SmallInlineLayout{4, metadata}}, {2,4,100,0})) == work_limit &&
+          std::get<BinaryError>(measure_physical({TiledLayout{2,2,1,1,2}}, {4,7,8,0})) == work_limit,
+          "logical byte limits");
+    metadata[1] = 1;
+    reject(d, invalid_width);
+    metadata[1] = 0;
+    reject(d, invalid_width);
+    check(std::get<BinaryError>(locate_physical(d, 4, 1, all)) == invalid_width &&
+          std::get<BinaryError>(measure_physical(d, {4,10,stored,0})) == work_limit,
+          "check budget before scan and last index before lookup");
+    for (std::size_t h = 1; h <= 8; ++h) {
+        for (std::size_t w = 1; w <= 9; ++w) {
+            const PhysicalDescriptor grid{TiledLayout{7, 8, h, w, 3}};
+            std::array<bool, 56> seen{};
+            for (std::size_t i = 0; i < seen.size(); ++i) {
+                const auto r = std::get<PhysicalRange>(locate_physical(grid, 168, i, all));
+                check(r.stored && r.length == 3 && r.offset < 168 && r.offset % 3 == 0 &&
+                      !seen[r.offset / 3], "compact tile permutation");
+                seen[r.offset / 3] = true;
+            }
+        }
+    }
+}
+
 void test_descriptors() {
     using namespace ddm;
     using enum EncodingKind;
@@ -1126,6 +1185,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_physical_limits();
     test_physical_layouts();
     test_encoding_checks();
     test_descriptors();
