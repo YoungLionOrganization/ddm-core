@@ -797,6 +797,97 @@ BinaryError read_second_delta_at(Slot checkpoints, Slot signs, Slot magnitudes, 
     return read_delta(checkpoints, signs, magnitudes, plan.shape, ordinal, max_steps, scratch, output, true);
 }
 
+namespace {
+
+using LayoutResult = std::variant<EncodingLayout, BinaryError>;
+
+LayoutResult fixed_layout(EncodingKind kind, std::size_t count, std::size_t width,
+                          std::size_t payload, EncodingContext context = EncodingContext::absent,
+                          std::size_t side = 0, std::size_t signs = 0, std::size_t scratch = 0) noexcept {
+    std::size_t logical = 0, stored = 0;
+    if (checked_mul(count, width, logical) != BinaryError::none ||
+        checked_add(payload, side, stored) != BinaryError::none ||
+        checked_add(stored, signs, stored) != BinaryError::none) return BinaryError::integer_overflow;
+    return EncodingLayout{kind, 1, count, logical, payload, context, side, signs, stored, scratch};
+}
+
+LayoutResult layout_for(PackedUIntShape p) noexcept {
+    std::size_t bytes = 0;
+    const auto error = packed_uint_size(p.count, p.bits, bytes);
+    if (error != BinaryError::none) return error;
+    return fixed_layout(EncodingKind::packed_uint, p.count, slot_bytes(p.bits), bytes);
+}
+
+LayoutResult layout_for(FrameShape f) noexcept {
+    const auto& p = f.plan;
+    if (!p.count || !valid_order(f.order) || slot_bytes(p.residual_bits) > f.width) {
+        return BinaryError::invalid_width;
+    }
+    if (f.width > std::numeric_limits<std::size_t>::max() / 8) return BinaryError::integer_overflow;
+    std::size_t bytes = 0;
+    const auto error = packed_uint_size(p.count, p.residual_bits, bytes);
+    if (error != BinaryError::none) return error;
+    if (bytes != p.residual_bytes) return BinaryError::invalid_width;
+    return fixed_layout(EncodingKind::frame, p.count, f.width, bytes, EncodingContext::frame_base, f.width);
+}
+
+LayoutResult delta_layout(IntegerDeltaPlan p, bool second) noexcept {
+    const auto expected = delta_shape(p.count, p.width, p.order, p.interval, p.bits, second);
+    if (const auto* error = std::get_if<BinaryError>(&expected)) return *error;
+    if (std::get<IntegerDeltaPlan>(expected) != p) return BinaryError::invalid_width;
+    return fixed_layout(second ? EncodingKind::second_delta : EncodingKind::delta,
+                        p.count, p.width, p.magnitude_bytes, EncodingContext::checkpoints_and_signs,
+                        p.checkpoint_bytes, p.sign_bytes, second ? 2 * p.width : p.width);
+}
+
+LayoutResult layout_for(IntegerDeltaPlan p) noexcept {
+    return delta_layout(p, false);
+}
+
+LayoutResult layout_for(SecondDeltaPlan p) noexcept {
+    if (p.version != 1) return BinaryError::invalid_width;
+    return delta_layout(p.shape, true);
+}
+
+// Compare against a mathematical upper bound even if the bound itself
+// exceeds size_t. Only the actual extents must be representable.
+bool exceeds_product(std::size_t size, std::size_t count, std::size_t width) noexcept {
+    std::size_t bound = 0;
+    return checked_mul(count, width, bound) == BinaryError::none && size > bound;
+}
+
+LayoutResult layout_for(VarintPlan p) noexcept {
+    if (p.version != 1 || !p.width || !valid_order(p.order)) return BinaryError::invalid_width;
+    if (p.width > std::numeric_limits<std::size_t>::max() / 8) return BinaryError::integer_overflow;
+    const auto groups = 1 + (p.width * 8 - 1) / 7;
+    if (p.encoded_bytes < p.count || exceeds_product(p.encoded_bytes, p.count, groups)) {
+        return BinaryError::invalid_width;
+    }
+    const auto kind = p.order == FrameOrder::twos_complement ? EncodingKind::zigzag_varint : EncodingKind::varint;
+    return fixed_layout(kind, p.count, p.width, p.encoded_bytes);
+}
+
+LayoutResult layout_for(PrefixPlan p) noexcept {
+    if (p.version != 1 || !valid_prefix_mode(p.mode) || !p.interval ||
+        p.max_length > p.suffix_bytes || p.suffix_bytes > p.logical_bytes ||
+        exceeds_product(p.logical_bytes, p.count, p.max_length) ||
+        exceeds_product(p.logical_bytes, p.interval, p.suffix_bytes)) return BinaryError::invalid_width;
+    std::size_t records = 0, stored = 0;
+    if (checked_mul(p.count, sizeof(PrefixRecord), records) != BinaryError::none ||
+        checked_add(records, p.suffix_bytes, stored) != BinaryError::none) return BinaryError::integer_overflow;
+    const auto kind = p.mode == PrefixMode::anchor ? EncodingKind::prefix : EncodingKind::front;
+    return EncodingLayout{kind, 1, p.count, p.logical_bytes, p.suffix_bytes, EncodingContext::prefix_records,
+                          records, 0, stored, p.max_length};
+}
+
+}  // namespace
+
+EncodingResult describe_encoding(const EncodingParameters& parameters) noexcept {
+    const auto result = std::visit([](const auto& p) { return layout_for(p); }, parameters);
+    if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
+    return EncodingDescriptor{parameters, std::get<EncodingLayout>(result)};
+}
+
 BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& value) noexcept {
     if (magnitude.empty()) {
         return BinaryError::invalid_width;

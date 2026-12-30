@@ -307,6 +307,51 @@ using SecondDeltaResult = std::variant<SecondDeltaPlan, BinaryError>;
     std::size_t ordinal, std::size_t max_steps, std::span<std::byte> scratch,
     std::span<std::byte> output) noexcept;
 
+// Process-local identities only. The typed plan retains all parameters.
+enum class EncodingKind { packed_uint, frame, delta, second_delta, varint, zigzag_varint, prefix, front };
+enum class EncodingContext { absent, frame_base, checkpoints_and_signs, prefix_records };
+
+struct PackedUIntShape {
+    std::size_t count;
+    std::size_t bits;
+    constexpr bool operator==(const PackedUIntShape&) const = default;
+};
+
+struct FrameShape {
+    IntegerFramePlan plan;
+    std::size_t width;
+    FrameOrder order;
+    constexpr bool operator==(const FrameShape&) const = default;
+};
+
+using EncodingParameters = std::variant<PackedUIntShape, FrameShape, IntegerDeltaPlan,
+                                        SecondDeltaPlan, VarintPlan, PrefixPlan>;
+
+struct EncodingLayout {
+    EncodingKind kind;
+    unsigned version;
+    std::size_t count;
+    std::size_t logical_bytes;
+    std::size_t payload_bytes;
+    EncodingContext context;
+    std::size_t context_bytes;
+    std::size_t sign_bytes;
+    std::size_t stored_bytes;
+    std::size_t scratch_bytes;
+    constexpr bool operator==(const EncodingLayout&) const = default;
+};
+
+struct EncodingDescriptor {
+    EncodingParameters parameters;
+    EncodingLayout layout;
+};
+
+using EncodingResult = std::variant<EncodingDescriptor, BinaryError>;
+
+// Checks shape and arithmetic only. Stored bytes include all required
+// side buffers, excluding the descriptor, output and reader scratch.
+[[nodiscard]] EncodingResult describe_encoding(const EncodingParameters& parameters) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {

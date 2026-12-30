@@ -555,6 +555,54 @@ void test_integer_deltas() {
     }
 }
 
+void test_descriptors() {
+    using namespace ddm;
+    using enum EncodingKind;
+    using enum EncodingContext;
+    using enum FrameOrder;
+    const auto verify = [](EncodingParameters parameters, EncodingLayout layout) {
+        const auto d = std::get<EncodingDescriptor>(describe_encoding(parameters));
+        check(d.parameters == parameters && d.layout == layout, "encoding layout");
+    };
+    std::array slots{B{1}, B{2}, B{7}, B{4}};
+    std::array<B, 2> payload{};
+    std::array<B, 1> base{}, signs{}, out{};
+    check(pack_uint_bits(slots, 4, 3, payload) == BinaryError::none &&
+          payload == std::array{B{209}, B{9}} &&
+          unpack_uint_bits_at(payload, 4, 3, 2, out) == BinaryError::none && out[0] == B{7}, "packed fixture");
+    verify(PackedUIntShape{4, 3}, {packed_uint, 1, 4, 4, 2, absent, 0, 0, 2, 0});
+    const auto f = std::get<IntegerFramePlan>(pack_integer_frame(slots, 1, unsigned_magnitude, base, payload));
+    verify(FrameShape{f, 1, unsigned_magnitude}, {frame, 1, 4, 4, 2, frame_base, 1, 0, 3, 0});
+    check(read_integer_frame_at(base, payload, f, unsigned_magnitude, 3, out) == BinaryError::none &&
+          out[0] == B{4}, "frame context");
+    const auto d = std::get<IntegerDeltaPlan>(
+        pack_integer_deltas(slots, 1, unsigned_magnitude, 4, base, signs, payload));
+    verify(d, {delta, 1, 4, 4, 2, checkpoints_and_signs, 1, 1, 4, 1});
+    std::array<B, 2> scratch{};
+    check(read_integer_delta_at(base, signs, payload, d, 3, 3, scratch, out) == BinaryError::none &&
+          out[0] == B{4}, "delta context");
+    const auto s = std::get<SecondDeltaPlan>(
+        pack_second_deltas(slots, 1, unsigned_magnitude, 4, base, signs, payload));
+    verify(s, {second_delta, 1, 4, 4, 2, checkpoints_and_signs, 1, 1, 4, 2});
+    check(read_second_delta_at(base, signs, payload, s, 3, 3, scratch, out) == BinaryError::none &&
+          out[0] == B{4}, "second context");
+    for (auto order : {unsigned_magnitude, twos_complement}) {
+        std::array<B, 4> encoded{}, decoded{};
+        const auto v = std::get<VarintPlan>(pack_varints(slots, 1, order, encoded));
+        verify(v, {order == unsigned_magnitude ? varint : zigzag_varint, 1, 4, 4, 4, absent, 0, 0, 4, 0});
+        check(unpack_varints(encoded, v, 4, decoded) == BinaryError::none && decoded == slots, "varint decode");
+    }
+    for (auto mode : {PrefixMode::anchor, PrefixMode::previous}) {
+        const std::array<std::span<const B>, 2> inputs{payload, payload};
+        std::array<PrefixRecord, 2> records{};
+        std::array<B, 2> suffixes{};
+        const auto p = std::get<PrefixPlan>(pack_prefixes(inputs, mode, 2, records, suffixes));
+        verify(p, {mode == PrefixMode::anchor ? prefix : front, 1, 2, 4, 2, prefix_records,
+                   sizeof(records), 0, sizeof(records) + 2, 2});
+        check(validate_prefixes({p, records, suffixes}, 2, 2, scratch) == BinaryError::none, "prefix context");
+    }
+}
+
 void test_prefix_tables() {
     using Bytes = std::vector<B>;
     using enum ddm::PrefixMode;
@@ -972,6 +1020,7 @@ void test_delta_limits() {
 }  // namespace
 
 int main() {
+    test_descriptors();
     test_prefix_limits();
     test_prefix_tables();
     test_varint_limits();
