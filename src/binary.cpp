@@ -302,6 +302,153 @@ BinaryError read_integer_frame_at(Slot base, Slot residuals, IntegerFramePlan pl
     return BinaryError::none;
 }
 
+namespace {
+
+IntegerDeltaResult delta_shape(std::size_t count, std::size_t width, FrameOrder order,
+                               std::size_t interval, std::size_t bits) noexcept {
+    if (!count || !width || !interval || !valid_order(order) || !bits || slot_bytes(bits) > width) {
+        return BinaryError::invalid_width;
+    }
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    if (width > limit / 8 || count > limit / width) return BinaryError::integer_overflow;
+    const auto starts = 1 + (count - 1) / interval;
+    const auto changes = count - starts;
+    IntegerDeltaPlan plan{count, width, order, interval, bits, starts * width, slot_bytes(changes), 0};
+    const auto error = packed_uint_size(changes, bits, plan.magnitude_bytes);
+    if (error != BinaryError::none) return error;
+    return plan;
+}
+
+template<class Visit>
+void delta_magnitude(Slot slots, std::size_t offset, std::size_t width, FrameOrder order,
+                     Visit visit) noexcept {
+    const auto current = slots.subspan(offset, width);
+    const auto previous = slots.subspan(offset - width, width);
+    const bool negative = less_slot(current, previous, order);
+    difference(negative ? previous : current, negative ? current : previous, order,
+               [&](std::size_t i, unsigned digit) { visit(i, digit, negative); });
+}
+
+bool dirty_tail(Slot bytes, std::size_t bits) noexcept {
+    return bits % 8 && (std::to_integer<unsigned>(bytes.back()) >> (bits % 8)) != 0;
+}
+
+BinaryError apply_delta(std::span<std::byte> slot, Slot magnitudes, std::size_t position,
+                        std::size_t bits, bool negative, FrameOrder order) noexcept {
+    unsigned carry = 0;
+    bool nonzero = false;
+    for (std::size_t i = 0; i < slot.size(); ++i) {
+        const auto take = std::min<std::size_t>(8, bits);
+        std::byte digit{};
+        copy_bits(magnitudes, position, {&digit, 1}, 0, take);
+        position += take;
+        bits -= take;
+        nonzero |= digit != std::byte{};
+        const auto x = ordered_byte(slot, i, order);
+        const auto y = std::to_integer<unsigned>(digit) + carry;
+        auto value = negative ? 256u + x - y : x + y;
+        carry = negative ? static_cast<unsigned>(x < y) : value >> 8;
+        if (order == FrameOrder::twos_complement && i == slot.size() - 1) value ^= 128u;
+        slot[i] = static_cast<std::byte>(value & 255u);
+    }
+    if (negative && !nonzero) return BinaryError::invalid_width;
+    return carry ? BinaryError::integer_overflow : BinaryError::none;
+}
+
+}  // namespace
+
+IntegerDeltaResult plan_integer_deltas(Slot slots, std::size_t width, FrameOrder order,
+                                       std::size_t interval) noexcept {
+    if (!width || slots.size() % width) return BinaryError::invalid_width;
+    const auto count = slots.size() / width;
+    const auto initial = delta_shape(count, width, order, interval, 1);
+    if (std::holds_alternative<BinaryError>(initial) || interval == 1) return initial;
+    std::size_t bits = 1;
+    for (std::size_t i = 1; i < count; ++i) {
+        if (i % interval == 0) continue;
+        delta_magnitude(slots, i * width, width, order, [&](std::size_t j, unsigned digit, bool) {
+            if (digit) bits = std::max(bits, j * 8 + static_cast<std::size_t>(std::bit_width(digit)));
+        });
+    }
+    return delta_shape(count, width, order, interval, bits);
+}
+
+IntegerDeltaResult pack_integer_deltas(Slot slots, std::size_t width, FrameOrder order,
+                                       std::size_t interval, std::span<std::byte> checkpoints,
+                                       std::span<std::byte> signs, std::span<std::byte> magnitudes) noexcept {
+    const auto result = plan_integer_deltas(slots, width, order, interval);
+    const auto* plan = std::get_if<IntegerDeltaPlan>(&result);
+    if (!plan) return result;
+    if (checkpoints.size() < plan->checkpoint_bytes || signs.size() < plan->sign_bytes ||
+        magnitudes.size() < plan->magnitude_bytes) return BinaryError::insufficient_output;
+    checkpoints = checkpoints.first(plan->checkpoint_bytes);
+    signs = signs.first(plan->sign_bytes);
+    magnitudes = magnitudes.first(plan->magnitude_bytes);
+    if (overlaps(slots, checkpoints) || overlaps(slots, signs) || overlaps(slots, magnitudes) ||
+        overlaps(checkpoints, signs) || overlaps(checkpoints, magnitudes) || overlaps(signs, magnitudes)) {
+        return BinaryError::invalid_width;
+    }
+    std::fill(signs.begin(), signs.end(), std::byte{});
+    std::fill(magnitudes.begin(), magnitudes.end(), std::byte{});
+    std::size_t change = 0;
+    std::size_t position = 0;
+    for (std::size_t i = 0; i < plan->count; ++i) {
+        const auto offset = i * width;
+        if (i % interval == 0) {
+            std::copy_n(slots.data() + offset, width, checkpoints.data() + (i / interval) * width);
+            continue;
+        }
+        auto left = plan->bits;
+        delta_magnitude(slots, offset, width, order, [&](std::size_t j, unsigned digit, bool negative) {
+            if (!j && negative) signs[change / 8] |= static_cast<std::byte>(1u << (change % 8));
+            const auto take = std::min<std::size_t>(8, left);
+            const auto byte = static_cast<std::byte>(digit);
+            copy_bits({&byte, 1}, 0, magnitudes, position, take);
+            position += take;
+            left -= take;
+        });
+        ++change;
+    }
+    return result;
+}
+
+BinaryError read_integer_delta_at(Slot checkpoints, Slot signs, Slot magnitudes, IntegerDeltaPlan plan,
+                                  std::size_t ordinal, std::size_t max_steps, std::span<std::byte> scratch,
+                                  std::span<std::byte> output) noexcept {
+    const auto shape = delta_shape(plan.count, plan.width, plan.order, plan.interval, plan.bits);
+    if (const auto* error = std::get_if<BinaryError>(&shape)) return *error;
+    if (std::get<IntegerDeltaPlan>(shape) != plan) return BinaryError::invalid_width;
+    if (ordinal >= plan.count || checkpoints.size() < plan.checkpoint_bytes ||
+        signs.size() < plan.sign_bytes || magnitudes.size() < plan.magnitude_bytes) {
+        return BinaryError::truncated_input;
+    }
+    const auto changes = plan.count - plan.checkpoint_bytes / plan.width;
+    if (checkpoints.size() != plan.checkpoint_bytes || signs.size() != plan.sign_bytes ||
+        magnitudes.size() != plan.magnitude_bytes || dirty_tail(signs, changes) ||
+        dirty_tail(magnitudes, changes * plan.bits)) return BinaryError::invalid_width;
+    const auto steps = ordinal % plan.interval;
+    if (steps > max_steps) return BinaryError::work_limit;
+    if (scratch.size() < plan.width || output.size() < plan.width) return BinaryError::insufficient_output;
+    scratch = scratch.first(plan.width);
+    output = output.first(plan.width);
+    for (const auto input : {checkpoints, signs, magnitudes}) {
+        if (overlaps(input, scratch) || overlaps(input, output)) return BinaryError::invalid_width;
+    }
+    if (overlaps(scratch, output)) return BinaryError::invalid_width;
+    const auto block = ordinal / plan.interval;
+    std::copy_n(checkpoints.data() + block * plan.width, plan.width, scratch.data());
+    // Each previous block contributes one fewer difference than values.
+    const auto first = ordinal - steps - block;
+    for (std::size_t step = 0; step < steps; ++step) {
+        const auto i = first + step;
+        const auto error = apply_delta(scratch, magnitudes, i * plan.bits, plan.bits,
+                                       mask_bit(signs, i), plan.order);
+        if (error != BinaryError::none) return error;
+    }
+    std::copy(scratch.begin(), scratch.end(), output.begin());
+    return BinaryError::none;
+}
+
 BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& value) noexcept {
     if (magnitude.empty()) {
         return BinaryError::invalid_width;

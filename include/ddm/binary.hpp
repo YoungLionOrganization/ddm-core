@@ -18,6 +18,7 @@ enum class BinaryError {
     insufficient_output,
     invalid_width,
     integer_overflow,
+    work_limit,
 };
 
 template<std::unsigned_integral T>
@@ -150,6 +151,45 @@ using IntegerFrameResult = std::variant<IntegerFramePlan, BinaryError>;
 [[nodiscard]] BinaryError read_integer_frame_at(
     std::span<const std::byte> base, std::span<const std::byte> residuals,
     IntegerFramePlan plan, FrameOrder order, std::size_t ordinal,
+    std::span<std::byte> output) noexcept;
+
+// In-memory first-order differences. Every interval-th slot is stored
+// verbatim. Other slots contribute one negative flag and one unsigned
+// magnitude, in ordinal order with no entries for the checkpoints.
+struct IntegerDeltaPlan {
+    std::size_t count;
+    std::size_t width;
+    FrameOrder order;
+    std::size_t interval;
+    std::size_t bits;
+    std::size_t checkpoint_bytes;
+    std::size_t sign_bytes;
+    std::size_t magnitude_bytes;
+    constexpr bool operator==(const IntegerDeltaPlan&) const = default;
+};
+
+using IntegerDeltaResult = std::variant<IntegerDeltaPlan, BinaryError>;
+
+// Nonempty, equal-width little-endian slots and a positive interval.
+[[nodiscard]] IntegerDeltaResult plan_integer_deltas(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order,
+    std::size_t interval) noexcept;
+
+// All three written prefixes must be disjoint from one another and slots.
+// Low bits come first. On failure no output is modified.
+[[nodiscard]] IntegerDeltaResult pack_integer_deltas(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order,
+    std::size_t interval, std::span<std::byte> checkpoints,
+    std::span<std::byte> signs, std::span<std::byte> magnitudes) noexcept;
+
+// Supply exact input spans and two disjoint writable slots, separate from
+// all inputs. Checks global dimensions and padding, then validates only
+// the requested checkpoint path. Requires ordinal % interval steps.
+// Scratch may change on failure. Output is committed only on success.
+[[nodiscard]] BinaryError read_integer_delta_at(
+    std::span<const std::byte> checkpoints, std::span<const std::byte> signs,
+    std::span<const std::byte> magnitudes, IntegerDeltaPlan plan,
+    std::size_t ordinal, std::size_t max_steps, std::span<std::byte> scratch,
     std::span<std::byte> output) noexcept;
 
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {

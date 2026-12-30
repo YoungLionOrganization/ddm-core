@@ -496,9 +496,69 @@ void test_frame_limits() {
     }
 }
 
+void test_integer_deltas() {
+    using Bytes = std::vector<B>;
+    using enum ddm::FrameOrder;
+    const auto exact = [](const Bytes& slots, std::size_t width, ddm::FrameOrder order,
+                          std::size_t interval, std::size_t bits, const Bytes& checkpoints,
+                          const Bytes& signs, const Bytes& magnitudes) {
+        const auto plan = std::get<ddm::IntegerDeltaPlan>(
+            ddm::plan_integer_deltas(slots, width, order, interval));
+        check(plan.count == slots.size() / width && plan.bits == bits &&
+              plan.checkpoint_bytes == checkpoints.size() && plan.sign_bytes == signs.size() &&
+              plan.magnitude_bytes == magnitudes.size(), "delta dimensions");
+        Bytes starts(checkpoints.size() + 1, B{99}), flags(signs.size() + 1, B{99});
+        Bytes data(magnitudes.size() + 1, B{99});
+        const auto actual = std::get<ddm::IntegerDeltaPlan>(
+            ddm::pack_integer_deltas(slots, width, order, interval, starts, flags, data));
+        check(plan == actual && starts.back() == B{99} && flags.back() == B{99} && data.back() == B{99} &&
+              std::equal(checkpoints.begin(), checkpoints.end(), starts.begin()) &&
+              std::equal(signs.begin(), signs.end(), flags.begin()) &&
+              std::equal(magnitudes.begin(), magnitudes.end(), data.begin()), "delta exact bytes");
+        Bytes scratch(width);
+        for (auto i = plan.count; i-- > 0;) {
+            const auto steps = i % interval;
+            Bytes out(width + 1, B{99});
+            if (steps) {
+                check(ddm::read_integer_delta_at(checkpoints, signs, magnitudes, plan, i,
+                      steps - 1, scratch, out) == work_limit && out == Bytes(width + 1, B{99}),
+                      "short delta replay budget");
+            }
+            check(ddm::read_integer_delta_at(checkpoints, signs, magnitudes, plan, i,
+                  steps, scratch, out) == none && out.back() == B{99} &&
+                  std::equal(out.begin(), out.end() - 1, slots.data() + i * width), "delta ordinal");
+        }
+    };
+    exact({B{100}, B{102}, B{105}, B{109}}, 1, unsigned_magnitude, 4, 3,
+          {B{100}}, {B{0}}, {B{26}, B{1}});
+    exact({B{3}, B{1}, B{1}, B{255}, B{252}, B{255}, B{0}}, 1, unsigned_magnitude, 3, 2,
+          {B{3}, B{255}, B{0}}, {B{5}}, {B{242}});
+    exact({B{255}, B{1}, B{254}}, 1, twos_complement, 9, 2, {B{255}}, {B{2}}, {B{14}});
+    exact({B{0}, B{255}}, 1, twos_complement, 1, 1, {B{0}, B{255}}, {}, {});
+    exact({B{7}, B{7}, B{7}}, 1, unsigned_magnitude, 4, 1, {B{7}}, {B{0}}, {B{0}});
+    for (std::size_t width : {9u, 17u, 33u}) {
+        Bytes low(width), high(width, B{255});
+        low.back() = B{128};
+        high.back() = B{127};
+        Bytes slots = high;
+        slots.insert(slots.end(), low.begin(), low.end());
+        slots.insert(slots.end(), high.begin(), high.end());
+        exact(slots, width, twos_complement, 3, width * 8, high, {B{1}}, Bytes(2 * width, B{255}));
+        low.assign(width, B{255});
+        low.back() = B{0};
+        high.assign(width, B{0});
+        high.back() = B{1};
+        slots = low;
+        slots.insert(slots.end(), high.begin(), high.end());
+        slots.insert(slots.end(), low.begin(), low.end());
+        exact(slots, width, unsigned_magnitude, 3, 1, low, {B{2}}, {B{3}});
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_integer_deltas();
     test_integer_frames();
     test_frame_limits();
     test_optional_uint_bits();
