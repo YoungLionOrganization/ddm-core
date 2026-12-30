@@ -8,6 +8,61 @@
 #include <utility>
 
 namespace ddm {
+struct StreamOptions {
+    bool seekable = false;
+    std::optional<std::uint64_t> extent{};  // Absolute exclusive bound, if known.
+    std::shared_ptr<OperationContext> context{};
+    std::uint64_t initial_position = 0;
+};
+
+struct StreamTransfer {
+    std::optional<DocumentError> error;
+    std::uint64_t transferred = 0;  // Confirmed prefix, including on failure.
+};
+
+// Borrow a binary buffer exclusively at its declared initial position.
+// No implicit tell, seek, flush or close. Seek offsets are absolute.
+class StreamCursor {
+public:
+    StreamCursor(const StreamCursor&) = delete;
+    StreamCursor& operator=(const StreamCursor&) = delete;
+    [[nodiscard]] bool random_access() const noexcept { return options_.seekable; }
+    [[nodiscard]] std::optional<std::uint64_t> extent() const noexcept { return options_.extent; }
+    [[nodiscard]] std::uint64_t position() const noexcept { return position_; }
+    [[nodiscard]] std::optional<DocumentError> seek(std::uint64_t offset) noexcept;
+
+protected:
+    ~StreamCursor() = default;
+
+private:
+    friend class StreamSource;
+    friend class StreamSink;
+    StreamCursor(std::streambuf& buffer, StreamOptions options, bool input) noexcept
+        : buffer_(buffer), options_(std::move(options)), position_(options_.initial_position), input_(input) {}
+    template<class Byte>
+    StreamTransfer transfer(std::span<Byte> bytes) noexcept;
+
+    std::streambuf& buffer_;
+    StreamOptions options_;
+    std::uint64_t position_;
+    bool input_;
+    bool uncertain_ = false;
+};
+
+class StreamSource final : public StreamCursor {
+public:
+    explicit StreamSource(std::streambuf& buffer, StreamOptions options = {}) noexcept
+        : StreamCursor(buffer, std::move(options), true) {}
+    [[nodiscard]] StreamTransfer read_exact(std::span<std::byte> bytes) noexcept;
+};
+
+class StreamSink final : public StreamCursor {
+public:
+    explicit StreamSink(std::streambuf& buffer, StreamOptions options = {}) noexcept
+        : StreamCursor(buffer, std::move(options), false) {}
+    [[nodiscard]] StreamTransfer write_exact(std::span<const std::byte> bytes) noexcept;
+};
+
 
 // A stable regular file shared by all sections. Do not modify or truncate
 // its bytes while in use. Zero mapping_window_bytes selects buffered IO.

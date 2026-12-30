@@ -36,7 +36,7 @@ else
 test_sources = $(1)
 endif
 
-TEST_TARGETS = test-file-source test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
+TEST_TARGETS = test-stream-adapter test-file-source test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
                test-decimal test-blob-stream test-revisions test-compression test-numeric test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
 .PHONY: test-suite $(TEST_TARGETS)
 test-suite: $(TEST_TARGETS)
@@ -44,6 +44,7 @@ test-suite: $(TEST_TARGETS)
 test-pipeline: $(call test_sources,src/pipeline.cpp src/binary.cpp src/transform.cpp) tests/pipeline.cpp
 test-binary: $(call test_sources,src/binary.cpp) tests/binary.cpp
 test-memory-source: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp) tests/memory_source.cpp
+test-stream-adapter: $(call test_sources,src/stream_adapter.cpp) tests/stream_adapter.cpp
 test-file-source: $(call test_sources,src/file_source.cpp) tests/file_source.cpp
 test-file-source: test_argument = file-source.bin
 test-document: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/document.cpp
