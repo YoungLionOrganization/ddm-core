@@ -32,3 +32,7 @@ add_test(NAME installed_scalar_stream COMMAND ddm-scalar-stream-consumer "${CMAK
 add_executable(ddm-nested-stream-consumer ../nested_stream.cpp)
 target_link_libraries(ddm-nested-stream-consumer PRIVATE DDM::Core)
 add_test(NAME installed_nested_stream COMMAND ddm-nested-stream-consumer "${CMAKE_CURRENT_BINARY_DIR}/nested-stream")
+
+add_executable(ddm-width-table-consumer ../width_table.cpp)
+target_link_libraries(ddm-width-table-consumer PRIVATE DDM::Core)
+add_test(NAME installed_width_table COMMAND ddm-width-table-consumer)

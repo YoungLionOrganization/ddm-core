@@ -1018,6 +1018,78 @@ PhysicalRangeResult locate_physical(PhysicalDescriptor descriptor, std::size_t p
     return std::visit([&](auto p) { return locate_slot(p, ordinal); }, descriptor.parameters);
 }
 
+WidthTableResult plan_width_table(WidthTableSpec spec, EncodingLimits limits) noexcept {
+    if (!spec.interval) return BinaryError::invalid_width;
+    const auto count = spec.widths.size();
+    if (count > limits.count || spec.payload_bytes > limits.logical_bytes) return BinaryError::work_limit;
+
+    WidthTablePlan plan{};
+    std::size_t entries = 0;
+    if (checked_ceil_div(count, spec.interval, plan.checkpoint_count) != BinaryError::none ||
+        checked_add(count, plan.checkpoint_count, entries) != BinaryError::none ||
+        checked_mul(entries, sizeof(std::size_t), plan.context_bytes) != BinaryError::none ||
+        checked_add(plan.context_bytes, spec.payload_bytes, plan.stored_bytes) != BinaryError::none) {
+        return BinaryError::integer_overflow;
+    }
+    if (plan.stored_bytes > limits.stored_bytes) return BinaryError::work_limit;
+
+    std::size_t sum = 0;
+    for (auto width : spec.widths) {
+        if (width > spec.max_width) return BinaryError::invalid_width;
+        if (checked_add(sum, width, sum) != BinaryError::none) return BinaryError::integer_overflow;
+    }
+    if (sum > spec.payload_bytes) return BinaryError::truncated_input;
+    if (sum < spec.payload_bytes) return BinaryError::invalid_width;
+    return plan;
+}
+
+WidthTableResult build_width_table(WidthTableSpec spec, EncodingLimits limits,
+                                   std::span<std::size_t> checkpoints) noexcept {
+    const auto result = plan_width_table(spec, limits);
+    const auto* plan = std::get_if<WidthTablePlan>(&result);
+    if (!plan) return result;
+    if (checkpoints.size() < plan->checkpoint_count) return BinaryError::insufficient_output;
+    checkpoints = checkpoints.first(plan->checkpoint_count);
+    if (overlaps(std::as_bytes(spec.widths), std::as_bytes(checkpoints))) return BinaryError::invalid_width;
+
+    // Planning proved that every partial sum fits. No writes can fail.
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < spec.widths.size(); ++i) {
+        if (i % spec.interval == 0) checkpoints[i / spec.interval] = offset;
+        offset += spec.widths[i];
+    }
+    return result;
+}
+
+BinaryError WidthTableView::open(WidthTableSpec spec, std::span<const std::size_t> checkpoints,
+                                 EncodingLimits limits) noexcept {
+    const auto result = plan_width_table(spec, limits);
+    if (const auto* error = std::get_if<BinaryError>(&result)) return *error;
+    const auto count = std::get<WidthTablePlan>(result).checkpoint_count;
+    if (checkpoints.size() < count) return BinaryError::truncated_input;
+    if (checkpoints.size() != count) return BinaryError::invalid_width;
+
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < spec.widths.size(); ++i) {
+        if (i % spec.interval == 0 && checkpoints[i / spec.interval] != offset)
+            return BinaryError::invalid_width;
+        offset += spec.widths[i];
+    }
+    widths_ = spec.widths;
+    checkpoints_ = checkpoints;
+    interval_ = spec.interval;
+    return BinaryError::none;
+}
+
+PhysicalRangeResult WidthTableView::locate(std::size_t ordinal, std::size_t max_steps) const noexcept {
+    if (ordinal >= widths_.size()) return BinaryError::truncated_input;
+    const auto steps = ordinal % interval_;
+    if (steps > max_steps) return BinaryError::work_limit;
+    auto offset = checkpoints_[ordinal / interval_];
+    for (auto i = ordinal - steps; i < ordinal; ++i) offset += widths_[i];
+    return PhysicalRange{true, offset, widths_[ordinal]};
+}
+
 namespace {
 
 bool valid_policy(CapacityPolicy p) noexcept {

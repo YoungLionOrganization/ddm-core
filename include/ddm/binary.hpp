@@ -425,6 +425,47 @@ using PhysicalRangeResult = std::variant<PhysicalRange, BinaryError>;
                                                    std::size_t payload_bytes, std::size_t ordinal,
                                                    EncodingLimits limits) noexcept;
 
+// In-memory metadata for contiguous byte strings. Zero is a stored
+// empty value. The caller supplies the exact payload extent.
+struct WidthTableSpec {
+    std::span<const std::size_t> widths;
+    std::size_t payload_bytes;
+    std::size_t max_width;
+    std::size_t interval;
+};
+
+struct WidthTablePlan {
+    std::size_t checkpoint_count;
+    std::size_t context_bytes;  // Native widths plus checkpoints.
+    std::size_t stored_bytes;   // Context plus payload.
+    constexpr bool operator==(const WidthTablePlan&) const = default;
+};
+
+using WidthTableResult = std::variant<WidthTablePlan, BinaryError>;
+
+[[nodiscard]] WidthTableResult plan_width_table(WidthTableSpec spec, EncodingLimits limits) noexcept;
+
+// Write one exclusive byte prefix per block. The written prefix must
+// be disjoint from widths. Failure leaves all output unchanged.
+[[nodiscard]] WidthTableResult build_width_table(WidthTableSpec spec, EncodingLimits limits,
+                                                 std::span<std::size_t> checkpoints) noexcept;
+
+class WidthTableView {
+public:
+    // Validate exact metadata before replacing the current view. Both
+    // borrowed arrays must remain alive and unchanged while in use.
+    [[nodiscard]] BinaryError open(WidthTableSpec spec, std::span<const std::size_t> checkpoints,
+                                   EncodingLimits limits) noexcept;
+
+    // Sum exactly ordinal % interval preceding widths within one block.
+    [[nodiscard]] PhysicalRangeResult locate(std::size_t ordinal, std::size_t max_steps) const noexcept;
+
+private:
+    std::span<const std::size_t> widths_;
+    std::span<const std::size_t> checkpoints_;
+    std::size_t interval_ = 1;
+};
+
 // Raw memory policies. Each payload contains all fixed slots followed
 // by a contiguous tail. No native record is a serialized descriptor.
 enum class OverflowPolicy { fixed, whole, chunked };
