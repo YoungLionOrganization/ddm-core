@@ -26,6 +26,7 @@ class StreamCursor {
 public:
     StreamCursor(const StreamCursor&) = delete;
     StreamCursor& operator=(const StreamCursor&) = delete;
+    [[nodiscard]] std::shared_ptr<OperationContext> operation_context() const noexcept { return options_.context; }
     [[nodiscard]] bool random_access() const noexcept { return options_.seekable; }
     [[nodiscard]] std::optional<std::uint64_t> extent() const noexcept { return options_.extent; }
     [[nodiscard]] std::uint64_t position() const noexcept { return position_; }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include "ddm/blob_stream.hpp"
+#include "ddm/storage.hpp"
+
+#include <type_traits>
 #include "blob_codec.hpp"
 #include "error_boundary.hpp"
 #include "stream_io.hpp"
@@ -35,6 +38,11 @@ void append(std::ostream& output, std::uint64_t& offset, std::span<const std::by
     offset += bytes.size();
 }
 
+void append(StreamSink& output, std::uint64_t& offset, std::span<const std::byte> bytes) {
+    if (auto error = output.write_exact(bytes).error) throw *error;
+    offset += bytes.size();
+}
+
 void require_eof(std::istream& input, std::uint64_t offset) {
     auto next = std::istream::traits_type::eof();
     try {
@@ -60,8 +68,9 @@ void write_number(BinaryWriter& writer, std::size_t width, std::uint64_t value, 
     }
 }
 
+template<class Input, class Output>
 std::optional<DocumentError> write_stream(
-    std::istream& input, std::ostream& output, std::uint64_t logical_size,
+    Input& input, Output& output, std::uint64_t logical_size,
     std::size_t chunk_size, CompressionCodec codec, const detail::BlobSeal* seal,
     std::uint64_t max_output_bytes, const std::shared_ptr<OperationContext>& context) {
     std::uint64_t output_offset = 0;
@@ -70,8 +79,9 @@ std::optional<DocumentError> write_stream(
         if (chunk_size == 0 || (seal && logical_size == 0)) {
             fail(Code::invalid_structure, 0);
         }
-        if (!input || !output) {
-            fail(Code::io_error, 0);
+        constexpr bool adapted = std::is_same_v<Input, StreamSource>;
+        if constexpr (!adapted) {
+            if (!input || !output) fail(Code::io_error, 0);
         }
         const auto wire_id = detail::blob_codec_id(codec);
         if (!wire_id) {
@@ -114,10 +124,10 @@ std::optional<DocumentError> write_stream(
         auto [chunk_status, chunk_lease] = OperationContext::AllocationLease::acquire(context, chunk_alloc);
         detail::require_status(chunk_status, 0);
         chunk.resize(chunk_alloc);
-        if (chunk.empty()) {
-            require_eof(input, 0);
+        if constexpr (!adapted) {
+            if (chunk.empty()) require_eof(input, 0);
         }
-        if (context) {
+        if (context && !adapted) {
             detail::require_status(context->charge_output(prefix_size), 0);
         }
 
@@ -144,14 +154,12 @@ std::optional<DocumentError> write_stream(
             detail::context_checkpoint(context, output_offset);
             const auto size = std::min(max_chunk, logical_size - logical_offset);
             const auto bytes = std::span{chunk}.first(static_cast<std::size_t>(size));
-            if (const auto error = detail::read_exact(input, logical_offset, bytes)) {
-                throw *error;
-            }
-            if (context) {
-                detail::require_status(context->charge_input(size), output_offset);
-            }
-            if (size == logical_size - logical_offset) {
-                require_eof(input, logical_size);
+            if constexpr (adapted) {
+                if (auto error = input.read_exact(bytes).error) throw *error;
+            } else {
+                if (auto error = detail::read_exact(input, logical_offset, bytes)) throw *error;
+                if (context) detail::require_status(context->charge_input(size), output_offset);
+                if (size == logical_size - logical_offset) require_eof(input, logical_size);
             }
 
             if (max_output_bytes - output_offset < chunk_overhead) {
@@ -206,7 +214,7 @@ std::optional<DocumentError> write_stream(
             }
 
             const auto chunk_total = chunk_header_size + (seal ? detail::blob_auth_overhead : 0) + stored.size();
-            if (context) {
+            if (context && !adapted) {
                 detail::require_status(context->charge_output(chunk_total), output_offset);
             }
 
@@ -229,6 +237,16 @@ std::optional<DocumentError> write_stream(
 }
 
 }  // namespace
+
+std::optional<DocumentError> write_blob_stream(
+    StreamSource& input, StreamSink& output, std::uint64_t logical_size,
+    std::size_t chunk_size, bool compress) {
+    const auto context = input.operation_context();
+    if (context != output.operation_context()) return DocumentError{Code::invalid_structure, 0, {}};
+    return write_stream(input, output, logical_size, chunk_size,
+                        compress ? CompressionCodec::zstd : CompressionCodec::none, nullptr,
+                        max_stream_offset, context);
+}
 
 std::optional<DocumentError> write_blob_stream_with_codec(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,

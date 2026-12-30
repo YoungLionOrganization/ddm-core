@@ -62,8 +62,41 @@ void retained() {
     }
     check(weak.expired() && !limits.context->usage().retained_bytes);
 }
+
+void streamed() {
+    using enum DocumentErrorCode;
+    OperationLimits budget;
+    budget.max_input_bytes = 18;
+    budget.max_output_bytes = sizeof fixture;
+    auto context = std::make_shared<OperationContext>(budget);
+    std::stringbuf in("123456789123456789!");
+    std::stringbuf out;
+    StreamSource source(in, {false, 19, context});
+    StreamSink sink(out, {false, sizeof fixture, context});
+    check(!write_blob_stream(source, sink, 18, 9));
+    const auto encoded = out.str();
+    check(std::ranges::equal(std::as_bytes(std::span{encoded}), std::as_bytes(std::span{fixture})));
+    check(source.position() == 18 && in.sgetc() == '!' && sink.position() == sizeof fixture);
+    check(context->usage().input_bytes == 18 && context->usage().output_bytes == sizeof fixture);
+    std::stringbuf short_input("abc");
+    std::stringbuf partial;
+    StreamSource bad(short_input);
+    StreamSink target(partial);
+    auto error = write_blob_stream(bad, target, 9, 9);
+    check(error && error->code == truncated_input && error->offset == 3 && bad.position() == 3);
+    StreamSink small(partial, {false, 1});
+    check(write_blob_stream(bad, small, 9, 9)->code == resource_limit && small.position() == 0);
+    check(write_blob_stream(bad, sink, 9, 9)->code == invalid_structure);
+    CancellationToken cancel;
+    cancel.cancel();
+    auto stopped = std::make_shared<OperationContext>(budget, cancel);
+    StreamSource cancelled_source(in, {false, {}, stopped});
+    StreamSink cancelled_sink(out, {false, {}, stopped});
+    check(write_blob_stream(cancelled_source, cancelled_sink, 9, 9)->code == cancelled);
+}
 }  // namespace
 
 int main() {
     retained();
+    streamed();
 }

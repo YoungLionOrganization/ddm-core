@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
-DOCUMENT_SRCS = src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp
+DOCUMENT_SRCS = src/stream_adapter.cpp src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp
 
 ifeq ($(DDM_WITH_ZSTD),1)
 CPPFLAGS += -DDDM_WITH_ZSTD

@@ -27,6 +27,16 @@ namespace ddm {
     std::size_t chunk_size, bool compress = false,
     std::shared_ptr<OperationContext> context = {});
 
+class StreamSource;
+class StreamSink;
+
+// Consume exactly logical_size bytes without checking for EOF. Use the
+// same context on both cursors or neither. Discard partial output on error.
+// Cursor IO diagnostics use their absolute positions.
+[[nodiscard]] std::optional<DocumentError> write_blob_stream(
+    StreamSource& input, StreamSink& output, std::uint64_t logical_size,
+    std::size_t chunk_size, bool compress = false);
+
 // Select any assigned BlobDDM provider, subject to build-time availability.
 [[nodiscard]] std::optional<DocumentError> write_blob_stream_with_codec(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,
