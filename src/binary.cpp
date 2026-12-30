@@ -170,6 +170,138 @@ std::variant<UIntSlotState, BinaryError> OptionalUIntView::read(
     return UIntSlotState::value;
 }
 
+namespace {
+
+using Slot = std::span<const std::byte>;
+
+bool valid_order(FrameOrder order) noexcept {
+    return order == FrameOrder::unsigned_magnitude || order == FrameOrder::twos_complement;
+}
+
+// Flipping the sign bit maps signed order to unsigned order by adding
+// the same bias to every value. Differences are unchanged.
+unsigned ordered_byte(Slot slot, std::size_t i, FrameOrder order) noexcept {
+    const bool sign = order == FrameOrder::twos_complement && i == slot.size() - 1;
+    return std::to_integer<unsigned>(slot[i]) ^ (sign ? 128u : 0u);
+}
+
+bool less_slot(Slot a, Slot b, FrameOrder order) noexcept {
+    for (auto i = a.size(); i-- > 0;) {
+        const auto x = ordered_byte(a, i, order);
+        const auto y = ordered_byte(b, i, order);
+        if (x != y) return x < y;
+    }
+    return false;
+}
+
+template<class Visit>
+void difference(Slot value, Slot base, FrameOrder order, Visit visit) noexcept {
+    unsigned borrow = 0;
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        const auto x = ordered_byte(value, i, order);
+        const auto y = ordered_byte(base, i, order) + borrow;
+        visit(i, (256u + x - y) & 255u);
+        borrow = x < y ? 1u : 0u;
+    }
+}
+
+IntegerFrameResult measure_frame(Slot slots, std::size_t width, FrameOrder order, Slot& low) noexcept {
+    if (!valid_order(order) || !width || slots.empty() || slots.size() % width) {
+        return BinaryError::invalid_width;
+    }
+    if (width > std::numeric_limits<std::size_t>::max() / 8) return BinaryError::integer_overflow;
+    low = slots.first(width);
+    auto high = low;
+    for (auto offset = width; offset < slots.size(); offset += width) {
+        const auto slot = slots.subspan(offset, width);
+        if (less_slot(slot, low, order)) low = slot;
+        else if (less_slot(high, slot, order)) high = slot;
+    }
+    IntegerFramePlan plan{slots.size() / width, 1, 0};
+    difference(high, low, order, [&](std::size_t i, unsigned digit) {
+        if (digit) plan.residual_bits = i * 8 + static_cast<std::size_t>(std::bit_width(digit));
+    });
+    const auto error = packed_uint_size(plan.count, plan.residual_bits, plan.residual_bytes);
+    if (error != BinaryError::none) return error;
+    return plan;
+}
+
+}  // namespace
+
+IntegerFrameResult plan_integer_frame(Slot slots, std::size_t width, FrameOrder order) noexcept {
+    Slot low;
+    return measure_frame(slots, width, order, low);
+}
+
+IntegerFrameResult pack_integer_frame(Slot slots, std::size_t width, FrameOrder order,
+                                      std::span<std::byte> base, std::span<std::byte> residuals) noexcept {
+    Slot low;
+    const auto result = measure_frame(slots, width, order, low);
+    const auto* plan = std::get_if<IntegerFramePlan>(&result);
+    if (!plan) return result;
+    if (base.size() < width || residuals.size() < plan->residual_bytes) return BinaryError::insufficient_output;
+    base = base.first(width);
+    residuals = residuals.first(plan->residual_bytes);
+    if (overlaps(slots, base) || overlaps(slots, residuals) || overlaps(base, residuals)) {
+        return BinaryError::invalid_width;
+    }
+    std::copy(low.begin(), low.end(), base.begin());
+    std::fill(residuals.begin(), residuals.end(), std::byte{});
+    std::size_t position = 0;
+    for (std::size_t offset = 0; offset < slots.size(); offset += width) {
+        auto left = plan->residual_bits;
+        difference(slots.subspan(offset, width), low, order, [&](std::size_t, unsigned digit) {
+            if (!left) return;
+            const auto take = std::min<std::size_t>(8, left);
+            const auto byte = static_cast<std::byte>(digit);
+            copy_bits({&byte, 1}, 0, residuals, position, take);
+            position += take;
+            left -= take;
+        });
+    }
+    return result;
+}
+
+BinaryError read_integer_frame_at(Slot base, Slot residuals, IntegerFramePlan plan,
+                                  FrameOrder order, std::size_t ordinal,
+                                  std::span<std::byte> output) noexcept {
+    if (!valid_order(order) || !plan.count || base.empty() || slot_bytes(plan.residual_bits) > base.size()) {
+        return BinaryError::invalid_width;
+    }
+    std::size_t bytes = 0;
+    const auto error = packed_uint_size(plan.count, plan.residual_bits, bytes);
+    if (error != BinaryError::none) return error;
+    if (plan.residual_bytes != bytes || residuals.size() > bytes) return BinaryError::invalid_width;
+    if (ordinal >= plan.count || residuals.size() < bytes) return BinaryError::truncated_input;
+    const auto tail = (plan.count * plan.residual_bits) % 8;
+    if (tail && (std::to_integer<unsigned>(residuals.back()) >> tail) != 0) return BinaryError::invalid_width;
+    if (output.size() < base.size()) return BinaryError::insufficient_output;
+    output = output.first(base.size());
+    if (overlaps(base, output) || overlaps(residuals, output)) return BinaryError::invalid_width;
+
+    // Check the final carry before committing any output byte.
+    const auto add = [&](bool write) {
+        auto position = ordinal * plan.residual_bits;
+        auto left = plan.residual_bits;
+        unsigned carry = 0;
+        for (std::size_t i = 0; i < base.size(); ++i) {
+            const auto take = std::min<std::size_t>(8, left);
+            std::byte digit{};
+            copy_bits(residuals, position, {&digit, 1}, 0, take);
+            position += take;
+            left -= take;
+            auto sum = ordered_byte(base, i, order) + std::to_integer<unsigned>(digit) + carry;
+            carry = sum >> 8;
+            if (order == FrameOrder::twos_complement && i == base.size() - 1) sum ^= 128u;
+            if (write) output[i] = static_cast<std::byte>(sum & 255u);
+        }
+        return carry;
+    };
+    if (add(false)) return BinaryError::integer_overflow;
+    add(true);
+    return BinaryError::none;
+}
+
 BinaryError narrow_uint_le(std::span<const std::byte> magnitude, std::uint64_t& value) noexcept {
     if (magnitude.empty()) {
         return BinaryError::invalid_width;

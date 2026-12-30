@@ -119,6 +119,39 @@ private:
     std::size_t bits_ = 0;
 };
 
+// In-memory frame of nonempty, equally sized little-endian integer slots.
+// Order selects how the top bit participates in comparisons and range checks.
+enum class FrameOrder { unsigned_magnitude, twos_complement };
+
+struct IntegerFramePlan {
+    std::size_t count;
+    std::size_t residual_bits;
+    std::size_t residual_bytes;
+    constexpr bool operator==(const IntegerFramePlan&) const = default;
+};
+
+using IntegerFrameResult = std::variant<IntegerFramePlan, BinaryError>;
+
+// Choose the numeric minimum and the smallest positive unsigned width
+// holding max - min. The residual byte count excludes the base.
+[[nodiscard]] IntegerFrameResult plan_integer_frame(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order) noexcept;
+
+// Write width bytes of base and residual_bytes of low-bit-first differences.
+// Written prefixes must be disjoint from each other and the input. Errors
+// leave both buffers intact. Keep the returned dimensions with the buffers.
+[[nodiscard]] IntegerFrameResult pack_integer_frame(
+    std::span<const std::byte> slots, std::size_t width, FrameOrder order,
+    std::span<std::byte> base, std::span<std::byte> residuals) noexcept;
+
+// Supply exact base and residual spans. Check dimensions, padding and the
+// selected sum. No other ordinal is decoded. Writes base.size() bytes on
+// success only. The written prefix must be disjoint from both inputs.
+[[nodiscard]] BinaryError read_integer_frame_at(
+    std::span<const std::byte> base, std::span<const std::byte> residuals,
+    IntegerFramePlan plan, FrameOrder order, std::size_t ordinal,
+    std::span<std::byte> output) noexcept;
+
 [[nodiscard]] constexpr BinaryError narrow_to_size(std::uint64_t value, std::size_t& out) noexcept {
     if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t)) {
         if (value > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {

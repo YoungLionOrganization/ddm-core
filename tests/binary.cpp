@@ -399,9 +399,108 @@ void test_optional_uint_errors() {
           "failed opens preserve optional view");
 }
 
+void test_integer_frames() {
+    using Bytes = std::vector<B>;
+    using enum ddm::FrameOrder;
+    const auto exact = [](ddm::FrameOrder order, const Bytes& slots, const Bytes& base,
+                          std::size_t bits, const Bytes& packed) {
+        const auto width = base.size();
+        const auto plan = std::get<ddm::IntegerFramePlan>(ddm::plan_integer_frame(slots, width, order));
+        check(plan.count == slots.size() / width && plan.residual_bits == bits &&
+              plan.residual_bytes == packed.size(), "integer frame plan");
+        Bytes low(width + 1, B{99}), residuals(packed.size() + 1, B{99});
+        const auto result = std::get<ddm::IntegerFramePlan>(
+            ddm::pack_integer_frame(slots, width, order, low, residuals));
+        check(result == plan && low.back() == B{99} && residuals.back() == B{99} &&
+              std::equal(base.begin(), base.end(), low.begin()) &&
+              std::equal(packed.begin(), packed.end(), residuals.begin()), "integer frame exact bytes");
+        for (auto i = plan.count; i-- > 0;) {
+            Bytes out(width + 1, B{99});
+            check(ddm::read_integer_frame_at(base, packed, plan, order, i, out) == none &&
+                  std::equal(out.begin(), out.end() - 1, slots.data() + i * width) &&
+                  out.back() == B{99}, "integer frame reconstruction");
+        }
+    };
+    exact(unsigned_magnitude, {B{64},B{66},B{15}, B{65},B{66},B{15},
+                               B{69},B{66},B{15}, B{73},B{66},B{15}},
+          {B{64},B{66},B{15}}, 4, {B{16},B{149}});
+    exact(twos_complement, {B{127},B{255}, B{255},B{255}, B{0},B{0}, B{1},B{0}, B{128},B{0}},
+          {B{127},B{255}}, 9, {B{0},B{0},B{5},B{18},B{20},B{16}});
+    exact(twos_complement, {B{252},B{246},B{253}}, {B{246}}, 3, {B{198},B{1}});
+    exact(unsigned_magnitude, {B{255}, B{255}, B{255}}, {B{255}}, 1, {B{0}});
+    exact(twos_complement, {B{128}}, {B{128}}, 1, {B{0}});
+    for (std::size_t width : {9u, 17u, 33u}) {
+        // A one-bit difference crossing every lower byte.
+        Bytes base(width, B{255}), upper(width);
+        base.back() = B{1};
+        upper.back() = B{2};
+        Bytes slots = upper;
+        slots.insert(slots.end(), base.begin(), base.end());
+        exact(unsigned_magnitude, slots, base, 1, {B{1}});
+        // Signed maximum followed by minimum requires every residual bit.
+        base.assign(width, B{0});
+        base.back() = B{128};
+        slots.assign(width, B{255});
+        slots.back() = B{127};
+        slots.insert(slots.end(), base.begin(), base.end());
+        Bytes residuals(2 * width);
+        std::fill_n(residuals.begin(), width, B{255});
+        exact(twos_complement, slots, base, 8 * width, residuals);
+    }
+}
+
+void test_frame_limits() {
+    using enum ddm::FrameOrder;
+    using Plan = ddm::IntegerFramePlan;
+    constexpr auto limit = std::numeric_limits<std::size_t>::max();
+    constexpr auto unknown = static_cast<ddm::FrameOrder>(99);
+    std::array slots{B{1}, B{2}, B{3}};
+    const auto original = slots;
+    std::array base{B{99}, B{99}}, packed{B{99}, B{99}};
+    const auto saved = base;
+    const auto rejected = [&](auto result, BinaryError error) {
+        check(std::get<BinaryError>(result) == error && slots == original && base == saved &&
+              packed == saved, "integer frame atomic rejection");
+    };
+    rejected(ddm::plan_integer_frame({}, 1, unsigned_magnitude), invalid_width);
+    rejected(ddm::plan_integer_frame(slots, 0, unsigned_magnitude), invalid_width);
+    rejected(ddm::plan_integer_frame(slots, 2, unsigned_magnitude), invalid_width);
+    rejected(ddm::plan_integer_frame(slots, 1, unknown), invalid_width);
+    rejected(ddm::pack_integer_frame(slots, 1, unsigned_magnitude, {}, packed), insufficient_output);
+    rejected(ddm::pack_integer_frame(slots, 1, unsigned_magnitude, base, {}), insufficient_output);
+    rejected(ddm::pack_integer_frame(slots, 1, unsigned_magnitude, slots, packed), invalid_width);
+    rejected(ddm::pack_integer_frame(slots, 1, unsigned_magnitude, base, slots), invalid_width);
+    rejected(ddm::pack_integer_frame(slots, 1, unsigned_magnitude, base, base), invalid_width);
+
+    const Plan plan{3, 2, 1};
+    std::array low{B{1}}, payload{B{36}};
+    const auto read = [&](Plan shape, std::span<const B> data) {
+        return ddm::read_integer_frame_at(low, data, shape, unsigned_magnitude, 0, base);
+    };
+    check(read({limit, 2, 1}, payload) == integer_overflow &&
+          read({0, 1, 0}, {}) == invalid_width && read({1, 0, 0}, {}) == invalid_width &&
+          read({1, 9, 2}, packed) == invalid_width && read({3, 2, 2}, payload) == invalid_width &&
+          read(plan, {}) == truncated_input && read(plan, packed) == invalid_width &&
+          read(plan, std::array{B{100}}) == invalid_width && base == saved, "frame shape errors");
+    check(ddm::read_integer_frame_at(low, payload, plan, unknown, 0, base) == invalid_width &&
+          ddm::read_integer_frame_at(low, payload, plan, unsigned_magnitude, limit, base) == truncated_input &&
+          ddm::read_integer_frame_at(low, payload, plan, unsigned_magnitude, 0, {}) == insufficient_output &&
+          ddm::read_integer_frame_at(low, payload, plan, unsigned_magnitude, 1, low) == invalid_width &&
+          ddm::read_integer_frame_at(low, payload, plan, unsigned_magnitude, 1, payload) == invalid_width &&
+          low[0] == B{1} && payload[0] == B{36} && base == saved, "frame lookup guards");
+    const std::array one{B{1}};
+    for (auto order : {unsigned_magnitude, twos_complement}) {
+        const std::array maximum{B{255}, order == unsigned_magnitude ? B{255} : B{127}};
+        check(ddm::read_integer_frame_at(maximum, one, {1, 1, 1}, order, 0, base) == integer_overflow &&
+              base == saved, "frame sum overflow preserves low byte");
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_integer_frames();
+    test_frame_limits();
     test_optional_uint_bits();
     test_optional_uint_errors();
     test_uint_bits();
