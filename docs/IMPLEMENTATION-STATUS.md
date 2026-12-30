@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-37 Encoding descriptors (5.1.7.1)
+
+At `bd4f1900d9a19bc55642c52028d7962d53dc9e6b5cfc6c79f56352655b8d3f29`,
+[encoding descriptors](ENCODING-DESCRIPTORS.md) expose dimensions,
+required context and operation support for eight in-memory encodings.
+Preflight checks metadata and budgets. File modes remain unchanged
+and ordered composition remains open.
+
 ### DDM-36 Prefix and front coding (5.1.7.3)
 
 At `66a4bc2a7f02239a53781d3c793986dda083634a2b9c9b2138331d51bd571588`,

@@ -1589,7 +1589,7 @@ Explicit ordered pipeline, compatibility matrix, bounded intermediate output and
 
 ID, version, parameters, element count, stored/logical length, required context; encode/decode/validate/estimate/get/iterate.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-37 checks](docs/ENCODING-DESCRIPTORS.md).
 
 ##### 5.1.7.2. Specify and implement ZigZag and VARINT where applicable
 
