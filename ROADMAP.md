@@ -385,7 +385,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW — [Architecture L1681–L1685](ARCHITECTURE.md#L1681-L1685)
     - [x] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy — [Architecture L1687–L1691](ARCHITECTURE.md#L1687-L1691)
     - [x] 5.2.4.2 Define BLOCK_GROW and SCHEMA_GROW policy — [Architecture L1693–L1697](ARCHITECTURE.md#L1693-L1697)
-    - [ ] 5.2.4.3 Define OVERFLOW_REF and RELOCATE policy — [Architecture L1699–L1703](ARCHITECTURE.md#L1699-L1703)
+    - [x] 5.2.4.3 Define OVERFLOW_REF and RELOCATE policy — [Architecture L1699–L1703](ARCHITECTURE.md#L1699-L1703)
     - [ ] 5.2.4.4 Define NEW_SEGMENT and transactional publication policy — [Architecture L1705–L1709](ARCHITECTURE.md#L1705-L1709)
   - [ ] 5.2.5 Add stable allocation/relocation and free-space management interfaces — [Architecture L1712–L1716](ARCHITECTURE.md#L1712-L1716)
     - [ ] 5.2.5.1 Implement common overflow allocation/read/replace — [Architecture L1718–L1722](ARCHITECTURE.md#L1718-L1722)

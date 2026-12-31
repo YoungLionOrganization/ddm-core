@@ -1700,7 +1700,7 @@ Widen only affected block or create new physical layout revision; old records re
 
 Validate marker, stable reference and extent; no native pointer.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-59 relocation checks](docs/SCHEMA-RELOCATION.md).
 
 ##### 5.2.4.4. Define NEW_SEGMENT and transactional publication policy
 

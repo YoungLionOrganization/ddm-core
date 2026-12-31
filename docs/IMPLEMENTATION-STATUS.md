@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-59 Checked overflow and relocation (5.2.4.3)
+
+At `634711a0f923d8c9f2fcc8571384ed06b43db558c91f371a3153c78a6c0a94c8`,
+[capacity references](SCHEMA-RELOCATION.md) guard mode 9 and 12 edits.
+Both installed builds rejected stale offsets and passed the exact spill
+and compaction checks. WD-009 remains open for persisted policies.
+
 ### DDM-58 Physical capacity growth (5.2.4.2)
 
 At `a15bb8bb50b85f995d024b2eecc4d7773e7fa7c89942131bb9120fdff1a59810`,
