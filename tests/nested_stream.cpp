@@ -190,6 +190,25 @@ void scale(const fs::path& dir, std::uint64_t size) {
     check(encoded==50+size*2, "independent encoded size");
     scale_whole(file,encoded);
     const std::array<std::uint64_t,1> path{1};
+    {
+        MeteredFile source;
+        check(source.open(file, std::ios::binary | std::ios::in) != nullptr, "verified scale input");
+        std::istream input(&source);
+        Sink sink;
+        std::ostream out(&sink);
+        ReadLimits limits;
+        limits.max_value_bytes = 4096;
+        limits.context = OperationContext::create({.max_output_bytes = size,
+            .max_live_allocated_bytes = 128 * 1024, .max_materialized_bytes = 128});
+        auto info = std::get<Info>(DocumentReader::read_verified_scalar_path(
+            input, encoded, 1, path, out, limits));
+        const auto usage = limits.context->usage();
+        check(info && info->length == size && info->type == Type::string && sink.count == size &&
+              sink.largest <= 4096 && source.largest <= 4096 && usage.output_bytes == size &&
+              !usage.live_allocated_bytes && !usage.peak_temp_storage_bytes, "verified bounded extraction");
+        std::cout << "verified encoded=" << encoded << " payload=" << size
+                  << " peak=" << usage.peak_allocated_bytes << " chunk=" << sink.largest << '\n';
+    }
     for (bool forward : {false,true}) {
         ReadLimits limits;
         limits.max_value_bytes = 4096;
@@ -295,6 +314,45 @@ void verified_paths() {
           "validate unselected sibling");
     check(std::get<DocumentError>(run(list, 1, {0,0}, "")).code == Code::invalid_structure,
           "path through scalar");
+}
+
+void verified_limits() {
+    const std::array<std::uint64_t,1> path{1};
+    for (int mode = 0; mode < 8; ++mode) {
+        ReadLimits limits;
+        limits.max_validation_bytes = mode == 1 ? 14 : 15;
+        limits.max_validation_nodes = mode == 2 ? 5 : 6;
+        limits.max_value_bytes = 1;
+        limits.max_value_depth = mode == 3 ? 0 : 1;
+        limits.context = OperationContext::create({.max_output_bytes = mode == 4 ? 0u : 1u,
+                                                    .max_materialized_bytes = mode == 5 ? 28u : 29u});
+        if (mode == 6) limits.context->cancel();
+        Forward source(collections);
+        std::istream input(&source);
+        std::ostringstream output;
+        if (mode == 7) output.setstate(std::ios::badbit);
+        auto result = DocumentReader::read_verified_scalar_path(
+            input, collections.size(), 1, path, output, limits);
+        const auto usage = limits.context->usage();
+        check(!usage.live_allocated_bytes, "verified release");
+        if (!mode) {
+            check(std::get<Info>(result) && output.str() == "A" && usage.output_bytes == 1 &&
+                  usage.materialized_bytes == 29 && input.get() == '!', "verified exact budgets");
+        } else {
+            const auto expected = mode == 6 ? Code::cancelled :
+                                  mode == 7 ? Code::io_error : Code::resource_limit;
+            check(std::get<DocumentError>(result).code == expected, "verified limit or sink error");
+        }
+    }
+    auto bytes = collections;
+    bytes.pop_back();
+    bytes.pop_back(); // Forward adds one sentinel, still one byte short.
+    Forward short_source(bytes);
+    std::istream input(&short_source);
+    std::ostringstream output;
+    auto result = DocumentReader::read_verified_scalar_path(input, collections.size(), 1, path, output);
+    check(std::get<DocumentError>(result).code == Code::truncated_input && output.str() == "A",
+          "late short read");
 }
 
 void collection_cases() {
@@ -618,6 +676,15 @@ void registry_fields() {
         const auto payload = doc==&count300 ? std::string("*\0",2) : std::string("*");
         whole(*doc);
         expect_path(*doc,1,{},type,payload);
+        {
+            Forward source(*doc);
+            std::istream input(&source);
+            std::ostringstream output;
+            auto selected = std::get<Info>(DocumentReader::read_verified_scalar_path(
+                input, doc->size(), 1, {}, output));
+            check(selected && selected->type == type && output.str() == payload &&
+                  input.get() == '!', "verified registered identity");
+        }
         auto reader = std::get<DocumentReader>(DocumentReader::open_memory(*doc));
         auto def = reader.type_definition(id);
         const auto ordinary = std::get<std::optional<FieldValue>>(reader.field(1));
@@ -2168,6 +2235,7 @@ int main(int argc, char** argv) {
     identities();
     collection_limits();
     verified_paths();
+    verified_limits();
     check(argc>=2,"collection scratch");
     registered_imports(argv[1]);
     large_registered(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
