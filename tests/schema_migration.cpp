@@ -55,6 +55,24 @@ void capacity_growth(const fs::path& dir) {
     target[27] = std::byte{0};
     target.erase(target.begin()+30, target.begin()+32);
     check(std::get<Bytes>(grow_schema_block(source, 1, 3)) == target, "inline ABC without tail");
+    // Two overflowing slots. Moving ABC inline must rebase the second
+    // tail from offset three to zero without changing the BYTES field.
+    auto multiple = input;
+    multiple.resize(26);
+    multiple[21] = std::byte{2};
+    const auto suffix = literal({2,6,1,1, 14, 1,3,0,0,0, 1,2,3,0, 65,66,67,0,255});
+    multiple.insert(multiple.end(), suffix.begin(), suffix.end());
+    auto multi_reader = std::get<DocumentReader>(DocumentReader::open_memory(multiple));
+    auto rebased = std::get<Bytes>(grow_schema_block(multi_reader, 1, 3));
+    auto wanted = multiple;
+    wanted.resize(30);
+    wanted[24] = std::byte{3};
+    const auto frames = literal({12, 0,3,0,65,66,67, 1,2,0,0, 0,255});
+    wanted.insert(wanted.end(), frames.begin(), frames.end());
+    check(rebased == wanted, "unaffected capacity and rebased sibling tail");
+    auto limited = OperationContext::create({.max_live_allocated_bytes = 1});
+    check(std::get<DocumentError>(grow_schema_block(multi_reader, 1, 3, 4096, limited)).code ==
+          Code::resource_limit && !limited->usage().live_allocated_bytes, "descriptor allocation bound");
     auto pair = input;
     pair[18] = std::byte{2};
     pair.insert(pair.end(), input.begin()+26, input.end());
