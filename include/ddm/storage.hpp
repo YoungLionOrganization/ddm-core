@@ -9,6 +9,57 @@
 #include <utility>
 
 namespace ddm {
+// Process-local identity. Copies do not keep the store or its bytes alive.
+class OverflowHandle {
+public:
+    [[nodiscard]] std::size_t id() const noexcept { return id_; }
+    [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
+
+private:
+    friend class OverflowStore;
+    OverflowHandle(const std::shared_ptr<const std::byte>& owner, std::size_t id,
+                   std::uint64_t generation) noexcept
+        : owner_(owner), id_(id), generation_(generation) {}
+
+    std::weak_ptr<const std::byte> owner_;
+    std::size_t id_;
+    std::uint64_t generation_;
+};
+
+// Caller-serialized staging for arbitrary bytes. Each entry has an owned
+// extent. max_bytes caps current payloads. Context limits also cover staging.
+class OverflowStore {
+public:
+    [[nodiscard]] static DocumentResult<std::unique_ptr<OverflowStore>> create(
+        std::size_t max_entries, std::size_t max_bytes, std::shared_ptr<OperationContext> context = {});
+    ~OverflowStore();
+    OverflowStore(const OverflowStore&) = delete;
+    OverflowStore& operator=(const OverflowStore&) = delete;
+
+    [[nodiscard]] DocumentResult<OverflowHandle> allocate(std::span<const std::byte> bytes);
+    [[nodiscard]] DocumentResult<std::size_t> size(const OverflowHandle& handle) const;
+    // Exact copy. Errors leave the destination untouched.
+    [[nodiscard]] std::optional<DocumentError> read(
+        const OverflowHandle& handle, std::uint64_t offset, std::span<std::byte> destination) const;
+    // Success invalidates every copy of the old generation.
+    [[nodiscard]] DocumentResult<OverflowHandle> replace(
+        const OverflowHandle& handle, std::span<const std::byte> bytes);
+
+private:
+    struct Slot;
+    OverflowStore() = default;
+    [[nodiscard]] bool current(const OverflowHandle& handle) const noexcept;
+    DocumentResult<OverflowHandle> write(const OverflowHandle* handle, std::span<const std::byte> bytes);
+
+    std::shared_ptr<OperationContext> context_;
+    std::shared_ptr<const std::byte> owner_;
+    OperationContext::AllocationLease metadata_;
+    std::unique_ptr<Slot[]> slots_;
+    std::size_t capacity_ = 0;
+    std::size_t count_ = 0;
+    std::size_t remaining_ = 0;
+};
+
 struct StreamOptions {
     bool seekable = false;
     std::optional<std::uint64_t> extent{};  // Absolute exclusive bound, if known.

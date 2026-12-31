@@ -54,3 +54,7 @@ add_test(NAME installed_stream_adapter COMMAND ddm-stream-adapter-consumer)
 add_executable(ddm-storage-integration-consumer ../storage_integration.cpp)
 target_link_libraries(ddm-storage-integration-consumer PRIVATE DDM::Core)
 add_test(NAME installed_storage_integration COMMAND ddm-storage-integration-consumer)
+
+add_executable(ddm-overflow-consumer ../overflow_store.cpp)
+target_link_libraries(ddm-overflow-consumer PRIVATE DDM::Core)
+add_test(NAME installed_overflow_store COMMAND ddm-overflow-consumer)
