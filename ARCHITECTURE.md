@@ -1942,7 +1942,7 @@ One-pass iteration; optional offsets/checkpoints for random access; measure acce
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 #### 6.2.6. Support nested composites and dynamic unions under consistent type rules
 Validate actual type from context; lengths recoverable; never inject TYPE into static field bodies.
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-68 list projection](docs/LIST-SCALAR-PATHS.md).
 #### 6.2.7. Enable mutation and conversion across list modes while preserving semantics
 Reject representation-incompatible NULL, missing or opaque features before write.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.

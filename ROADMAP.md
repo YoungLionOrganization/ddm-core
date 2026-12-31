@@ -453,7 +453,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [x] 6.2.3 Read/write shared-schema mode 5 and mixed root — baseline evidence: src/profile_writer.cpp; src/document.cpp; tests/document.cpp — [Architecture L1934–L1936](ARCHITECTURE.md#L1934-L1936)
   - [x] 6.2.4 Add independent positive and malformed writer fixtures for each mode separately — [Architecture L1937–L1939](ARCHITECTURE.md#L1937-L1939)
   - [x] 6.2.5 Improve variable list ordinal lookup and streaming cursor — [Architecture L1940–L1942](ARCHITECTURE.md#L1940-L1942)
-  - [ ] 6.2.6 Support nested composites and dynamic unions under consistent type rules — [Architecture L1943–L1945](ARCHITECTURE.md#L1943-L1945)
+  - [x] 6.2.6 Support nested composites and dynamic unions under consistent type rules — [Architecture L1943–L1945](ARCHITECTURE.md#L1943-L1945)
   - [ ] 6.2.7 Enable mutation and conversion across list modes while preserving semantics — [Architecture L1946–L1948](ARCHITECTURE.md#L1946-L1948)
     - [x] 6.2.7.1 Preserve ordered feature envelopes through list edits and compatible width growth — [Architecture L1949–L1950](ARCHITECTURE.md#L1949-L1950)
     - [x] 6.2.7.2 Bound batch metadata and charge item shifts before list edits — [Architecture L1951–L1952](ARCHITECTURE.md#L1951-L1952)

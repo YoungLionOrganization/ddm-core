@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-68 Nested list projection (6.2.6)
+
+At `4a619a1db526003c213b83d84a10cd865ded32031e3052a81a97a730f7786395`,
+[StandardDDM list projection](LIST-SCALAR-PATHS.md) verifies one item
+in modes 0–4 and streams a selected scalar. Tests cover the independent
+list registry, dynamic UNION selection, late sibling errors and an
+8 MiB tuple child under a 4096-byte transfer limit.
+
 ### DDM-67 Verified field projection (6.1.8 and 6.1)
 
 At `985d4e113d71950d5a65b75b5abe702ea619a11b585af070629355757e46c5da`,
