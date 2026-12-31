@@ -689,12 +689,15 @@ std::optional<DocumentError> publish_standard_eof_fields(
 }
 
 namespace {
-// Only segment creation supplies the prior directory widths. It requires
-// a fresh destination and validates the final child in its parent scope.
+struct NewSegment {
+    MetadataWidths parent_widths;
+    WidthGrowthPolicy policy;
+};
+
 std::optional<DocumentError> stage_container(
     const std::filesystem::path& target, std::span<const StreamedSection> sections,
     std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features,
-    std::optional<MetadataWidths> baseline, WidthGrowthPolicy policy) {
+    std::optional<NewSegment> append) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
@@ -712,8 +715,9 @@ std::optional<DocumentError> stage_container(
         auto [status, metadata] = OperationContext::AllocationLease::acquire(context, sections.size() * 128ULL);
         detail::require_status(status);
         const auto planned = detail::plan_container_extents(
-            sections, [](const auto& section) { return section.length; }, features, baseline,
-            policy, max_output_bytes, context);
+            sections, [](const auto& section) { return section.length; }, features,
+            append ? std::optional{append->parent_widths} : std::nullopt,
+            append ? append->policy : WidthGrowthPolicy::reencode, max_output_bytes, context);
         if (const auto* error = std::get_if<DocumentError>(&planned)) {
             return *error;
         }
@@ -817,7 +821,8 @@ std::optional<DocumentError> stage_container(
             if (auto error = std::get<DocumentReader>(opened).validate_all()) {
                 return error;
             }
-            if (baseline) {
+            if (append) {
+                // Cross-section references become meaningful in the final directory.
                 const auto id = sections.back().id;
                 auto child = std::get<DocumentReader>(opened).section(id);
                 if (auto* error = std::get_if<DocumentError>(&child)) return *error;
@@ -828,7 +833,7 @@ std::optional<DocumentError> stage_container(
                 }
             }
         }
-        return move_staged(staged, target, !baseline, plan.total_bytes, context);
+        return move_staged(staged, target, !append, plan.total_bytes, context);
     });
 }
 
@@ -887,7 +892,8 @@ std::optional<DocumentError> edit_streamed_container(
             const auto info = reader.info();
             const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
                                         info.ref_width, info.offset_width};
-            return stage_container(target, sections, max_output_bytes, limits, reader.features(), widths, *append);
+            return stage_container(target, sections, max_output_bytes, limits, reader.features(),
+                                   NewSegment{widths, *append});
         }
         return publish_streamed_container(target, sections, max_output_bytes, limits, reader.features());
     });
@@ -898,8 +904,7 @@ std::optional<DocumentError> edit_streamed_container(
 std::optional<DocumentError> publish_streamed_container(
     const std::filesystem::path& target, std::span<const StreamedSection> sections,
     std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features) {
-    return stage_container(target, sections, max_output_bytes, std::move(limits), features,
-                           std::nullopt, WidthGrowthPolicy::reencode);
+    return stage_container(target, sections, max_output_bytes, std::move(limits), features, std::nullopt);
 }
 
 std::optional<DocumentError> replace_streamed_section(
