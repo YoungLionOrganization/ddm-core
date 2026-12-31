@@ -1719,7 +1719,7 @@ Detect overlaps, stale handles, fragmentation and generation reuse; preserve log
 
 Bounded extents and stable IDs; reject stale handles.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-61 overflow storage](docs/OVERFLOW-STORE.md).
 
 ##### 5.2.5.2. Implement relocation/release and reference validation
 

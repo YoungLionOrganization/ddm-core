@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-61 Native overflow storage (5.2.5.1)
+
+At `9f1a2cfeb08f1bb327ef4032fffe04f6a888fd6ffb43896247f3e5c637fc33c0`,
+[OverflowStore](OVERFLOW-STORE.md) owns bounded extents and rejects stale
+and foreign handles. Both installed builds passed the 1,024-step model
+and failure tests. Release and compaction remain open.
+
 ### DDM-60 Segment publication (5.2.4.4 and 5.2.4)
 
 At `fe4dd44eda1ed664051de9c3ce881955de91aa473b0c1bb1052fd5b56b5ac6cc`,
