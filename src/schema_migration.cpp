@@ -308,6 +308,23 @@ DocumentResult<SchemaMigrationReport> migrate_schema_file(
     const fs::path& destination, SchemaMigrationOptions options) {
     return process_file(source, catalog, key, &destination, options);
 }
+
+std::optional<DocumentError> fit_schema_block_file(
+    const fs::path& source, const fs::path& destination, std::uint64_t field_id,
+    std::size_t max_capacity, std::size_t max_bytes, ReadLimits limits, bool durable) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(limits.context);
+        if (!limits.list_checkpoint_interval) limits.list_checkpoint_interval = 1;
+        const auto reader = checked(DocumentReader::open_file(source, limits));
+        auto bytes = checked(fit_schema_block(reader, field_id, max_capacity, max_bytes));
+        auto [status, lease] = Lease::acquire(limits.context, bytes.capacity());
+        detail::require_status(status);
+        detail::context_checkpoint(limits.context);
+        return durable ? publish_durable_snapshot(destination, bytes, limits)
+                       : publish_snapshot(destination, bytes, limits);
+    });
+}
+
 DocumentResult<SchemaCatalogKey> grow_schema_layout(
     const std::filesystem::path& directory, SchemaCatalogKey key,
     std::uint64_t field_id, std::size_t capacity, std::size_t max_bytes, ReadLimits limits) {

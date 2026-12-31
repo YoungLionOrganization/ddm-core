@@ -152,6 +152,14 @@ struct SchemaCatalogKey {
     const DocumentReader& source, std::uint64_t field_id, std::size_t max_capacity,
     std::size_t max_bytes = 64 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
 
+// Fit one independent mode 9 file and publish a fresh snapshot. Existing
+// targets are never replaced. Durable publication follows storage.hpp,
+// including the visible durability_uncertain outcome.
+[[nodiscard]] std::optional<DocumentError> fit_schema_block_file(
+    const std::filesystem::path& source, const std::filesystem::path& destination,
+    std::uint64_t field_id, std::size_t max_capacity,
+    std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {}, bool durable = false);
+
 // Publish the next physical revision of an existing mode 9 catalog entry.
 // Same directory requirements as publish_schema_layout. Never rewrite rows.
 [[nodiscard]] DocumentResult<SchemaCatalogKey> grow_schema_layout(

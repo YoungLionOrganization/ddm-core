@@ -171,6 +171,20 @@ void capacity_growth(const fs::path& dir) {
     check(rebased == wanted, "unaffected capacity and rebased sibling tail");
     check(std::get<Bytes>(fit_schema_block(multi_reader, 1, 3)) == wanted,
           "fit only selected field and rebase sibling tail");
+    // Row one needs 200 inline bytes. The second row would then need
+    // 203 + 4 + 50 bytes, beyond the one-byte record length.
+    auto overflow = multiple;
+    overflow.resize(30);
+    overflow[18] = std::byte{2};
+    const auto first = literal({209,1,200,0,0,0,0,1,0,42});
+    overflow.insert(overflow.end(), first.begin(), first.end());
+    overflow.insert(overflow.end(), 200, std::byte{65});
+    const auto last_frame = literal({59,0,1,0,65,0,1,50,0,0});
+    overflow.insert(overflow.end(), last_frame.begin(), last_frame.end());
+    overflow.insert(overflow.end(), 50, std::byte{42});
+    auto narrow = std::get<DocumentReader>(DocumentReader::open_memory(overflow));
+    check(!narrow.validate_all() && std::holds_alternative<DocumentError>(fit_schema_block(narrow, 1, 200)),
+          "no implicit length widening");
     auto fit_second = std::get<Bytes>(fit_schema_block(multi_reader, 2, 2));
     auto second = std::get<DocumentReader>(DocumentReader::open_memory(fit_second));
     check(!second.validate_all() && second.schema_layout()->fields[0].width == 2 &&
@@ -353,6 +367,60 @@ void write_file(const fs::path& path, const Bytes& bytes) {
     file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     file.close();
     check(file.good(), "write test input");
+}
+
+// 7.1.8.1. Keep the original mode 9 block open throughout publication.
+void fit_files(const fs::path& dir) {
+    const auto input = literal({68,68,77,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+                                9,1,1,1,1,1,5,2,1,8,1,3,0,0,0,65,66,67});
+    const auto expected_bytes = literal({68,68,77,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+                                         9,1,1,1,1,1,5,3,1,6,0,3,0,65,66,67});
+    const auto src = dir/"fit-source", dst = dir/"fit-output", sibling = dir/"fit-neighbor";
+    write_file(src, input);
+    write_file(sibling, original);
+    const auto prior = std::get<DocumentReader>(DocumentReader::open_file(src));
+    auto failure = fit_schema_block_file(src, dst, 1, 2);
+    check(failure && failure->code == Code::constraint_violation &&
+          !fs::exists(dst), "short ceiling cannot publish");
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    limits.context->cancel();
+    failure = fit_schema_block_file(src, dst, 1, 3, 4096, limits);
+    check(failure && failure->code == Code::cancelled &&
+          !fs::exists(dst), "cancel before publication");
+    limits.context = OperationContext::create({.max_output_bytes=expected_bytes.size()-1});
+    failure = fit_schema_block_file(src, dst, 1, 3, 4096, limits);
+    check(failure && failure->code == Code::resource_limit &&
+          !limits.context->usage().live_allocated_bytes && !fs::exists(dst), "short output budget");
+    for (auto pos : {25u,29u,30u}) {
+        auto bad = input;
+        bad[pos] = pos==25 ? std::byte{2} : std::byte{1};
+        const auto invalid = dir/"fit-invalid";
+        write_file(invalid, bad);
+        check(fit_schema_block_file(invalid, dst, 1, 3) && !fs::exists(dst) &&
+              read_file(invalid)==bad, "invalid descriptor, tail offset or padding");
+    }
+    check(!fit_schema_block_file(src, dst, 1, 10) && read_file(dst)==expected_bytes,
+          "publish exact inline frame");
+    const auto output = std::get<DocumentReader>(DocumentReader::open_file(dst));
+    check(!output.validate_all() && output.schema_layout()->fields[0].width==3 &&
+          !prior.validate_all() && prior.schema_layout()->fields[0].width==2,
+          "independent snapshots");
+    for (const auto& existing : {src,dst,sibling}) {
+        auto error = fit_schema_block_file(src, existing, 1, 3);
+        check(error && error->code==Code::destination_exists, "never overwrite a block");
+    }
+    const auto durable = dir/"fit-durable";
+    auto status = fit_schema_block_file(src, durable, 1, 3, 4096, {}, true);
+#ifdef _WIN32
+    check(status && status->code==Code::unsupported_feature && !fs::exists(durable),
+          "unsupported durable publication");
+#else
+    check((!status || status->code==Code::durability_uncertain) &&
+          read_file(durable)==expected_bytes, "visible durable fit");
+#endif
+    check(read_file(src)==input && read_file(dst)==expected_bytes && read_file(sibling)==original,
+          "old block and neighbor untouched");
 }
 
 void independent_catalog(const fs::path& dir) {
@@ -624,5 +692,6 @@ int main(int argc, char** argv) {
     check(count > 0 && count <= 16384, "scale rows in 1..16384");
     scale(dir, count);
     capacity_growth(dir);
+    fit_files(dir);
     fs::remove_all(dir);
 }
