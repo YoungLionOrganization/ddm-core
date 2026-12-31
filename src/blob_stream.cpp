@@ -68,11 +68,22 @@ void write_number(BinaryWriter& writer, std::size_t width, std::uint64_t value, 
     }
 }
 
+template<class T>
+T require_transform(TransformResult<T> result, std::uint64_t offset) {
+    if (const auto* error = std::get_if<TransformError>(&result)) {
+        fail(*error == TransformError::provider_unavailable ? Code::provider_unavailable
+            : *error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
+            offset);
+    }
+    return std::get<T>(std::move(result));
+}
+
 template<class Input, class Output>
 std::optional<DocumentError> write_stream(
     Input& input, Output& output, std::uint64_t logical_size,
     std::size_t chunk_size, CompressionCodec codec, const detail::BlobSeal* seal,
-    std::uint64_t max_output_bytes, const std::shared_ptr<OperationContext>& context) {
+    std::uint64_t max_output_bytes, const std::shared_ptr<OperationContext>& context,
+    std::optional<Sha256Digest>* digest = nullptr) {
     std::uint64_t output_offset = 0;
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         detail::context_checkpoint(context, 0);
@@ -114,6 +125,8 @@ std::optional<DocumentError> write_stream(
             fail(Code::resource_limit, 0);
         }
 
+        std::optional<Sha256Hasher> hasher;
+        if (digest) hasher.emplace(require_transform(Sha256Hasher::create(), 0));
         std::vector<std::byte> chunk;
         std::size_t chunk_alloc = 0;
         if (max_chunk > max_stream_transfer || narrow_to_size(max_chunk, chunk_alloc) != BinaryError::none ||
@@ -162,6 +175,10 @@ std::optional<DocumentError> write_stream(
                 if (size == logical_size - logical_offset) require_eof(input, logical_size);
             }
 
+            if (hasher) {
+                if (context) detail::require_status(context->charge_work(size), output_offset);
+                require_transform(hasher->update(bytes), output_offset);
+            }
             if (max_output_bytes - output_offset < chunk_overhead) {
                 fail(Code::resource_limit, output_offset);
             }
@@ -174,13 +191,8 @@ std::optional<DocumentError> write_stream(
                     detail::require_status(context->charge_work(size), output_offset);
                 }
                 const auto budget = std::min<std::uintmax_t>({remaining, max_stream_transfer, frame.max_size()});
-                auto transformed = compress(codec, bytes, static_cast<std::size_t>(budget));
-                if (const auto* error = std::get_if<TransformError>(&transformed)) {
-                    fail(*error == TransformError::provider_unavailable ? Code::provider_unavailable
-                        : *error == TransformError::resource_limit ? Code::resource_limit : Code::integrity_failure,
-                        output_offset);
-                }
-                frame = std::get<std::vector<std::byte>>(std::move(transformed));
+                frame = require_transform(compress(codec, bytes, static_cast<std::size_t>(budget)),
+                                          output_offset);
                 if (context) {
                     auto [frame_status, acquired] =
                         OperationContext::AllocationLease::acquire(context, frame.capacity());
@@ -232,6 +244,7 @@ std::optional<DocumentError> write_stream(
             append(output, output_offset, stored);
             logical_offset += size;
         }
+        if (hasher) *digest = require_transform(hasher->finish(), output_offset);
         return std::nullopt;
     });
 }
@@ -241,11 +254,25 @@ std::optional<DocumentError> write_stream(
 std::optional<DocumentError> write_blob_stream(
     StreamSource& input, StreamSink& output, std::uint64_t logical_size,
     std::size_t chunk_size, bool compress) {
+    const auto result = write_blob_stream_exact(input, output, logical_size, chunk_size,
+                                                compress ? CompressionCodec::zstd : CompressionCodec::none);
+    if (const auto* error = std::get_if<DocumentError>(&result)) return *error;
+    return std::nullopt;
+}
+
+DocumentResult<BlobStreamReport> write_blob_stream_exact(
+    StreamSource& input, StreamSink& output, std::uint64_t logical_size,
+    std::size_t chunk_size, CompressionCodec codec, bool hash_logical) {
     const auto context = input.operation_context();
     if (context != output.operation_context()) return DocumentError{Code::invalid_structure, 0, {}};
-    return write_stream(input, output, logical_size, chunk_size,
-                        compress ? CompressionCodec::zstd : CompressionCodec::none, nullptr,
-                        max_stream_offset, context);
+    const auto start = input.position();
+    const auto base = output.position();
+    std::optional<Sha256Digest> digest;
+    if (auto error = write_stream(input, output, logical_size, chunk_size, codec, nullptr,
+                                  max_stream_offset, context, hash_logical ? &digest : nullptr)) {
+        return *error;
+    }
+    return BlobStreamReport{input.position() - start, output.position() - base, digest};
 }
 
 std::optional<DocumentError> write_blob_stream_with_codec(

@@ -37,6 +37,20 @@ class StreamSink;
     StreamSource& input, StreamSink& output, std::uint64_t logical_size,
     std::size_t chunk_size, bool compress = false);
 
+struct BlobStreamReport {
+    std::uint64_t logical_bytes;
+    std::uint64_t encoded_bytes;
+    std::optional<Sha256Digest> logical_sha256;
+};
+
+// Same cursor contract. Counts exclude preceding records. Optional SHA-256
+// covers the logical bytes before compression and requires OpenSSL. On
+// failure only the cursor positions describe confirmed progress.
+[[nodiscard]] DocumentResult<BlobStreamReport> write_blob_stream_exact(
+    StreamSource& input, StreamSink& output, std::uint64_t logical_size,
+    std::size_t chunk_size, CompressionCodec codec = CompressionCodec::none,
+    bool hash_logical = false);
+
 // Select any assigned BlobDDM provider, subject to build-time availability.
 [[nodiscard]] std::optional<DocumentError> write_blob_stream_with_codec(
     std::istream& input, std::ostream& output, std::uint64_t logical_size,

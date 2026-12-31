@@ -63,6 +63,60 @@ void retained() {
     check(weak.expired() && !limits.context->usage().retained_bytes);
 }
 
+
+class PipeBuffer final : public std::stringbuf {
+public:
+    using std::stringbuf::stringbuf;
+    std::streamsize step = 65536;
+private:
+    pos_type seekoff(off_type, std::ios_base::seekdir, std::ios_base::openmode) override {
+        std::abort();
+    }
+    pos_type seekpos(pos_type, std::ios_base::openmode) override { std::abort(); }
+    std::streamsize xsgetn(char* p, std::streamsize n) override {
+        return std::stringbuf::xsgetn(p, std::min(step, n));
+    }
+    std::streamsize xsputn(const char* p, std::streamsize n) override {
+        return std::stringbuf::xsputn(p, std::min(step, n));
+    }
+};
+
+void forward_blob() {
+    constexpr unsigned char digest[]{
+        0xb5,0x86,0x7a,0x2a,0x76,0x36,0x6b,0x30,0x4f,0x83,0x34,0xd3,0x8e,0x94,0xa7,0x7d,
+        0xde,0x29,0xb4,0xa9,0x35,0x09,0x8d,0x7a,0xd2,0x44,0x8a,0x4f,0xef,0xc8,0x41,0x74};
+    for (auto codec : {CompressionCodec::none, CompressionCodec::zstd,
+                       CompressionCodec::lz4, CompressionCodec::deflate}) {
+        for (bool hash : {false, true}) {
+            PipeBuffer in("123456789123456789!"), out;
+            in.step = 2;
+            out.step = 3;
+            auto context = std::make_shared<OperationContext>();
+            StreamSource source(in, {false, 25, context, 7});
+            StreamSink sink(out, {false, {}, context, 11});
+            auto result = write_blob_stream_exact(source, sink, 18, 9, codec, hash);
+            if (!compression_available(codec) || (hash && std::holds_alternative<TransformError>(sha256({})))) {
+                check(std::get<DocumentError>(result).code == DocumentErrorCode::provider_unavailable);
+                check(source.position() == 7 && sink.position() == 11);
+                continue;
+            }
+            const auto report = take(std::move(result));
+            const auto wire = out.str();
+            check(report.logical_bytes == 18 && report.encoded_bytes == wire.size());
+            check(source.position() == 25 && sink.position() == 11 + wire.size() && in.sgetc() == '!');
+            check(context->usage().input_bytes == 18 && context->usage().output_bytes == wire.size());
+            check(report.logical_sha256.has_value() == hash);
+            if (hash) check(std::ranges::equal(*report.logical_sha256, std::as_bytes(std::span{digest})));
+            if (codec == CompressionCodec::none)
+                check(std::ranges::equal(std::as_bytes(std::span{wire}), std::as_bytes(std::span{fixture})));
+            PipeBuffer encoded(wire + "!"), decoded;
+            std::istream input(&encoded);
+            std::ostream output(&decoded);
+            check(!DocumentReader::read_streamed_blob_range(input, wire.size(), 7, 4, output));
+            check(decoded.str() == "8912" && input.peek() == '!');
+        }
+    }
+}
 void streamed() {
     using enum DocumentErrorCode;
     OperationLimits budget;
@@ -99,4 +153,5 @@ void streamed() {
 int main() {
     retained();
     streamed();
+    forward_blob();
 }
