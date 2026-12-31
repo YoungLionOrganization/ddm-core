@@ -320,6 +320,106 @@ void list_paths() {
           Code::unsupported_feature,"reject fields");
 }
 
+void list_limits() {
+    const auto frame = [](Type type, const Bytes& payload) {
+        const std::array item{RecordValueInput{type,payload}};
+        return std::get<Bytes>(encode_sequence(Profile::standard,SequenceLayout::heterogeneous,
+            type,item,{1,1,1,1,1}));
+    };
+    const auto wire = frame(Type::list,literal({2,3,1,42,20,4,1,5,1,65}));
+    for (int mode=0; mode<8; ++mode) {
+        ReadLimits limits;
+        limits.max_validation_bytes = mode==1 ? 9 : 10;
+        limits.max_validation_nodes = mode==2 ? 3 : 4;
+        limits.max_value_depth = mode==3 ? 1 : 2;
+        limits.max_canonical_work = mode==4 ? 2 : 3;
+        limits.context = OperationContext::create({.max_output_bytes = mode==5 ? 0u : 1u});
+        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(wire,limits));
+        if (mode==6) limits.context->cancel();
+        std::ostringstream out;
+        if (mode==7) out.setstate(std::ios::badbit);
+        auto result = reader.stream_list_scalar_path(0,Path{1,0},out);
+        if (!mode) {
+            check(std::get<Info>(result) && out.str()=="A","list exact limits");
+        } else {
+            auto expected = mode==6 ? Code::cancelled : mode==7 ? Code::io_error : Code::resource_limit;
+            check(std::get<DocumentError>(result).code==expected,"list limits");
+        }
+    }
+    for (auto key : {0u,9u}) {
+        auto bad = wire;
+        bad.back() = std::byte{255};
+        std::ostringstream out;
+        auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bad));
+        auto error = std::get<DocumentError>(reader.stream_list_scalar_path(0,Path{key},out));
+        check(error.code==Code::invalid_utf8 && error.offset==bad.size()-1 &&
+              out.str()==(key ? "" : "*"),"late sibling or absent branch");
+        bad[bad.size()-2] = std::byte{2};
+        auto truncated = std::get<DocumentReader>(DocumentReader::open_memory(bad));
+        check(std::get<DocumentError>(truncated.stream_list_scalar_path(0,Path{key},out)).code==
+              Code::truncated_input,"child exceeds tuple");
+    }
+    auto map = frame(Type::map,literal({1,3,1,42,19,7,2,3,1,65,3,1,66}));
+    std::ostringstream out;
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(map));
+    check(std::get<Info>(reader.stream_list_scalar_path(0,Path{1,0},out)) && out.str()=="A",
+          "map value to set member");
+    const auto shared = std::make_shared<const Bytes>(map);
+    ReadLimits limited;
+    limited.context = OperationContext::create();
+    static_cast<void>(std::get<DocumentReader>(DocumentReader::open_shared_memory(shared,limited)));
+    const auto header = limited.context->usage().materialized_bytes;
+    for (auto cap : {2u,3u}) {
+        limited.context = OperationContext::create({.max_materialized_bytes=header+cap});
+        auto bounded = std::get<DocumentReader>(DocumentReader::open_shared_memory(shared,limited));
+        const auto baseline = limited.context->usage().live_allocated_bytes;
+        auto result = bounded.stream_list_scalar_path(0,Path{9},out);
+        check(cap==2 ? std::get<DocumentError>(result).code==Code::resource_limit :
+              !std::get<Info>(result), "map and set identity budget");
+        check(limited.context->usage().live_allocated_bytes==baseline,"identity cleanup");
+    }
+    map.back() = std::byte{65};
+    auto duplicate = std::get<DocumentReader>(DocumentReader::open_memory(map));
+    check(std::get<DocumentError>(duplicate.stream_list_scalar_path(0,Path{0},out)).code==
+          Code::invalid_structure,"unselected set duplicate");
+    const auto data = literal({42});
+    const std::array values{RecordValueInput{Type::unsigned_integer,data}};
+    auto packed = std::get<Bytes>(encode_sequence(Profile::packed,SequenceLayout::fixed,
+        Type::unsigned_integer,values,{1,1,1,1,1}));
+    auto other = std::get<DocumentReader>(DocumentReader::open_memory(packed));
+    check(std::get<DocumentError>(other.stream_list_scalar_path(0,Path{0},out)).code==
+          Code::unsupported_feature,"reject Packed");
+}
+
+void list_scale(std::uint64_t size) {
+    check(size>4096 && size<=(UINT32_MAX-14)/2,"list scale size");
+    auto payload = literal({1,0,0,0,6});
+    for (unsigned i=0; i<4; ++i) payload.push_back(static_cast<std::byte>((size>>(8*i))&255));
+    payload.resize(static_cast<std::size_t>(size)+9,std::byte{'x'});
+    const std::array item{RecordValueInput{Type::tuple,payload}};
+    auto wire = std::make_shared<const Bytes>(std::get<Bytes>(encode_sequence(
+        Profile::standard,SequenceLayout::variable,Type::tuple,item,{1,1,4,1,4})));
+    ReadLimits limits;
+    limits.max_value_bytes = 4096;
+    limits.context = OperationContext::create({.max_output_bytes = size,
+        .max_live_allocated_bytes = 128*1024, .max_materialized_bytes = 128});
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_shared_memory(wire,limits));
+        const auto baseline = limits.context->usage().live_allocated_bytes;
+        check(std::get<DocumentError>(reader.at(0)).code==Code::resource_limit,"item exceeds cap");
+        Sink sink;
+        std::ostream out(&sink);
+        auto info = std::get<Info>(reader.stream_list_scalar_path(0,Path{0},out));
+        const auto usage = limits.context->usage();
+        check(info && info->type==Type::bytes && info->length==size && sink.count==size &&
+              sink.largest<=4096 && usage.output_bytes==size && usage.live_allocated_bytes==baseline,
+              "bounded tuple projection");
+        std::cout << "list payload=" << size << " peak=" << usage.peak_allocated_bytes
+                  << " materialized=" << usage.materialized_bytes << " chunk=" << sink.largest << '\n';
+    }
+    check(!limits.context->usage().live_allocated_bytes,"list reader release");
+}
+
 void verified_paths() {
     auto run = [](const Bytes& bytes, std::uint64_t id, Path path, std::string expected,
                   ReadLimits limits = {}) {
@@ -2288,6 +2388,7 @@ int main(int argc, char** argv) {
     collection_limits();
     verified_paths();
     list_paths();
+    list_limits();
     verified_limits();
     check(argc>=2,"collection scratch");
     registered_imports(argv[1]);
@@ -2312,6 +2413,7 @@ int main(int argc, char** argv) {
     for (bool eof : {false,true}) large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,eof);
     for (bool eof : {false,true}) large_tree(argv[1],argc>2 ? std::stoull(argv[2]) : 131075,eof,true);
     large_tree(argv[1],65536,true);
+    list_scale(argc>2 ? std::stoull(argv[2]) : 131075);
     scale(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);
     auto late = record;
     late[36] = std::byte{1};
