@@ -1744,7 +1744,7 @@ Spool only within caller limit; support incremental hashing, compression and exa
 
 Use immutable published snapshots or documented lock/transaction boundaries; prevent stale writer lost updates.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-65 conditional field transactions](docs/CONDITIONAL-FIELDS.md).
 
 #### 5.2.8. Test disk full, interrupted IO, permission failure and concurrent mutation
 

@@ -15,6 +15,7 @@ It adds no wire feature or recovery record. All changes are in Core.
 | create_delta_file_streaming and apply_delta_file | Publish a fresh delta or reconstruction. The latter checks size, digest and document validity before commit. |
 | splice_blob_file and splice_blob_chunks_file | Publish a fresh verified snapshot. A retained source continues to describe its original file. |
 | restore_block_snapshot | Check the block sequence and final document before fresh publication. Individually stored content blocks are opaque to document validation. |
+| [commit_standard_fields_if_unchanged](CONDITIONAL-FIELDS.md) | Compare the complete original under the same POSIX directory lock as MappedEdit. A competing conditional writer or stale baseline returns conflict. |
 | MappedEdit::commit | Create-only uses the snapshot path. POSIX explicit and conditional replacements take a cooperative directory lock. Conditional commits compare the captured identity and content under that lock. On conflict the edit remains active. All participating conditional writers must follow the protocol. An unrelated direct replacement can bypass the lock. |
 
 ## What the caller controls

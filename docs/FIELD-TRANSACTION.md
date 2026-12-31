@@ -26,6 +26,11 @@ retain their order. New declarations append in batch order. The result
 contains the applied width plan, including the final file length.
 An unchanged action refers to metadata widths. Values can still change.
 
+For updates derived from a previously read file, see
+[conditional field transactions](CONDITIONAL-FIELDS.md) for the POSIX
+cooperative writer protocol. The following constraints apply to the
+original commit_standard_fields entry point.
+
 Only existing regular StandardDDM field roots are accepted. Control
 the directory and ancestors, keep the path stable and serialize writers
 through the entire operation. A final symlink is rejected. There is no

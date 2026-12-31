@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-65 Conditional Standard field transactions (5.2.7)
+
+At `46a195e000f92c15eddd65824dbb4f8613a2e9fd0e9e2bfb411bd680a0f1f455`,
+[conditional field commits](CONDITIONAL-FIELDS.md) compare the complete
+snapshot under the POSIX mapped writer lock. Linux passed 50 repetitions
+of publication_process with one writer paused at rename.
+Windows rejects the conditional operation.
+
 ### DDM-64 Forward Blob transfers (5.2.6)
 
 At `913186d47965cc4d93517775e16028cf85ada66e628d339b8a49cdc6aaceefa2`,
