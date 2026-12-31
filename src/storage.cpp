@@ -345,7 +345,8 @@ DocumentResult<WidthPlanOutcome> commit_standard_fields(
             auto opened = FileSource::open(target, limits);
             if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
             auto& source = std::get<FileSource>(opened);
-            if (source.size() > std::vector<std::byte>{}.max_size()) {
+            if (source.size() > std::vector<std::byte>{}.max_size() ||
+                (context && source.size() > context->remaining().input_bytes)) {
                 return DocumentError{Code::resource_limit, 0, {}};
             }
             auto [status, lease] = OperationContext::AllocationLease::acquire(context, source.size());
