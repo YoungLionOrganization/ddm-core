@@ -151,6 +151,15 @@ struct StandardFieldEdit {
     const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
     std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Same publication and caller requirements as commit_standard_fields.
+// Replace one or more present root STRING or BYTES fields. Strict caps each
+// replacement at its original byte length. value_grow permits larger values.
+// widths independently controls metadata reencoding. No inserts or removals.
+[[nodiscard]] DocumentResult<WidthPlanOutcome> replace_standard_fields(
+    const std::filesystem::path& target, std::span<const FieldMutation> changes,
+    ValueGrowthPolicy values, WidthGrowthPolicy widths,
+    std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Copy one known-size encoded StandardDDM field root into private staging.
 // Validate all nested fields before creating a fresh file. Failures may
 // consume input. The shared input budget covers both copy and reopening.

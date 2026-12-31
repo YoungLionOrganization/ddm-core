@@ -169,6 +169,8 @@ struct FieldRename {
     std::span<const std::byte> replacement, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits limits = {});
 
+// Native replacement policy for dynamic field payloads, independent of metadata.
+enum class ValueGrowthPolicy { strict, value_grow };
 enum class WidthGrowthPolicy { reject, reencode };
 
 struct MetadataMaxima {

@@ -161,6 +161,95 @@ void rollback(const Path& path) {
     CHECK(load(path) == other);
 }
 
+void growth(const Path& path) {
+    using enum ValueGrowthPolicy;
+    using enum WidthGrowthPolicy;
+    using enum DocumentErrorCode;
+    auto expected = original();
+    store(path, expected);
+    const Bytes short_data{B{42}}, tail(4, B{11}), empty;
+    const std::array mixed{FieldMutation{2, tail}, FieldMutation{1, short_data}};
+    const auto fail = [&](DocumentErrorCode code, std::span<const FieldMutation> changes,
+                          ValueGrowthPolicy values = value_grow, WidthGrowthPolicy widths = reject,
+                          ReadLimits limits = {}) {
+        const auto result = replace_standard_fields(path, changes, values, widths, 1024, limits);
+        const auto error = std::get<DocumentError>(result);
+        CHECK(error.code == code && load(path) == expected);
+        for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+            CHECK(entry.path().filename() == path.filename());
+        }
+        return error;
+    };
+    const auto check_fields = [&](const Bytes& first, const Bytes& second) {
+        auto reader = take(DocumentReader::open_file(path));
+        CHECK(!reader.validate_all() && reader.version().minor == 1);
+        CHECK(take(reader.field(1))->bytes == first && take(reader.field(2))->bytes == second);
+    };
+    auto error = fail(constraint_violation, mixed, strict, reencode);
+    CHECK(error.field_id == 2 && error.offset == 40);
+    fail(invalid_structure, {});
+    fail(invalid_structure, mixed, static_cast<ValueGrowthPolicy>(99));
+    fail(invalid_structure, mixed, strict, static_cast<WidthGrowthPolicy>(99));
+    fail(invalid_structure, std::array{mixed[0], mixed[0]});
+    fail(invalid_structure, std::array{FieldMutation{2, std::nullopt}});
+    fail(invalid_structure, std::array{FieldMutation{3, empty}});
+    OperationLimits budget;
+    budget.max_temp_storage_bytes = 41;
+    ReadLimits limits;
+    limits.context = std::make_shared<OperationContext>(budget);
+    fail(resource_limit, mixed, value_grow, reject, limits);
+    CHECK(!limits.context->usage().peak_temp_storage_bytes);
+    CancellationToken token;
+    limits.context = std::make_shared<OperationContext>(OperationLimits{}, token);
+    token.cancel();
+    fail(cancelled, mixed, value_grow, reject, limits);
+
+    auto plan = take(replace_standard_fields(path, mixed, value_grow, reject));
+    CHECK(plan.action == WidthPlanAction::unchanged && plan.total_bytes == 42);
+    expected.resize(34);
+    expected.insert(expected.end(), {B{1}, B{42}, B{2}, B{4}, B{11}, B{11}, B{11}, B{11}});
+    CHECK(load(path) == expected);
+    check_fields(short_data, tail);
+    const std::array shrink{FieldMutation{1, short_data}, FieldMutation{2, empty}};
+    take(replace_standard_fields(path, shrink, strict, reject));
+    expected.resize(38);
+    expected.back() = B{0};
+    CHECK(load(path) == expected);
+    check_fields(short_data, empty);
+
+    const Bytes fit(255, B{17}), wide(256, B{18});
+    const std::array grow{FieldMutation{1, fit}}, widen{FieldMutation{1, wide}};
+    error = fail(constraint_violation, std::array{mixed[0], grow[0]}, strict);
+    CHECK(error.field_id == 1 && error.offset == 33);
+    plan = take(replace_standard_fields(path, grow, value_grow, reject));
+    CHECK(plan.planned_widths.length == 1 && plan.total_bytes == 292);
+    expected = load(path);
+    check_fields(fit, empty);
+    fail(invalid_width, widen);
+    fail(constraint_violation, widen, strict, reencode);
+    plan = take(replace_standard_fields(path, widen, value_grow, reencode));
+    CHECK(plan.length_widened && plan.total_bytes == std::filesystem::file_size(path));
+    check_fields(wide, empty);
+
+    // Registered ID 2 is absent, even for a zero-length replacement.
+    expected = original();
+    expected.resize(40);
+    expected[32] = B{1};
+    store(path, expected);
+    fail(invalid_structure, shrink);
+    const std::array fields{StandardField{1, "text", ValueType::string, short_data},
+                            StandardField{2, "int", ValueType::integer, short_data}};
+    expected = take(encode_standard_fields_v1_1(fields, {}));
+    store(path, expected);
+    fail(unsupported_feature, mixed);
+    const Bytes bad{B{0xff}}, text{B{0xc3}, B{0xa9}};
+    fail(invalid_utf8, std::array{FieldMutation{1, bad}});
+    const std::array update{FieldMutation{1, text}};
+    fail(constraint_violation, update, strict);
+    take(replace_standard_fields(path, update, value_grow, reject));
+    check_fields(text, short_data);
+}
+
 void envelopes(const Path& path) {
     const Bytes old{B{7}};
     const std::array fields{StandardField{1, "data", ValueType::bytes, old}};
@@ -193,6 +282,7 @@ int main(int argc, char** argv) {
     success(path);
     rollback(path);
     envelopes(path);
+    growth(path);
     CHECK(std::filesystem::remove(path));
     CHECK(std::filesystem::remove(dir));
 }

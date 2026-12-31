@@ -323,9 +323,9 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
     return publish_impl(target, bytes, std::move(limits), true);
 }
 
-DocumentResult<WidthPlanOutcome> commit_standard_fields(
+static DocumentResult<WidthPlanOutcome> commit_field_transaction(
     const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
-    std::size_t max_bytes, ReadLimits limits) {
+    std::size_t max_bytes, ReadLimits limits, std::optional<ValueGrowthPolicy> growth) {
     return detail::translate_document_result([&]() -> DocumentResult<WidthPlanOutcome> {
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
@@ -355,7 +355,7 @@ DocumentResult<WidthPlanOutcome> commit_standard_fields(
             if (auto error = source.read_at(0, original)) return *error;
 
             auto planned = detail::plan_standard_fields_edit(original, edit.declarations, edit.renames,
-                                                              edit.changes, policy, max_bytes, limits);
+                                                              edit.changes, policy, max_bytes, limits, {}, {}, growth);
             if (auto* error = std::get_if<DocumentError>(&planned)) return *error;
             auto& plan = std::get<detail::PlannedStandardEdit>(planned);
             if (plan.outcome.action == WidthPlanAction::reject) return *plan.outcome.reason;
@@ -377,6 +377,21 @@ DocumentResult<WidthPlanOutcome> commit_standard_fields(
         if (auto error = publish_document(target, replacement, std::move(limits))) return *error;
         return outcome;
     });
+}
+
+DocumentResult<WidthPlanOutcome> commit_standard_fields(
+    const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
+    std::size_t max_bytes, ReadLimits limits) {
+    return commit_field_transaction(target, edit, policy, max_bytes, std::move(limits), std::nullopt);
+}
+
+DocumentResult<WidthPlanOutcome> replace_standard_fields(
+    const std::filesystem::path& target, std::span<const FieldMutation> changes,
+    ValueGrowthPolicy values, WidthGrowthPolicy widths, std::size_t max_bytes, ReadLimits limits) {
+    if (changes.empty() || (values != ValueGrowthPolicy::strict && values != ValueGrowthPolicy::value_grow)) {
+        return DocumentError{DocumentErrorCode::invalid_structure, 0, {}};
+    }
+    return commit_field_transaction(target, {{}, {}, changes}, widths, max_bytes, std::move(limits), values);
 }
 
 std::optional<DocumentError> import_standard_fields(

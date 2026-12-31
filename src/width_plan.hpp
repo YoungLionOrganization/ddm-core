@@ -290,7 +290,8 @@ struct PlannedStandardEdit {
     std::size_t max_output_bytes,
     ReadLimits limits,
     std::span<const std::uint64_t> replace_path = {},
-    std::span<const std::byte> replacement_payload = {}) {
+    std::span<const std::byte> replacement_payload = {},
+    std::optional<ValueGrowthPolicy> growth = std::nullopt) {
     return translate_document_result([&]() -> DocumentResult<PlannedStandardEdit> {
         using Code = DocumentErrorCode;
         context_checkpoint(limits.context);
@@ -356,6 +357,14 @@ struct PlannedStandardEdit {
             if (!type_by_id.contains(change.id) || !pending.emplace(change.id, &change).second) {
                 return DocumentError{Code::invalid_structure, 0, change.id};
             }
+            if (growth) {
+                if (!change.replacement) return DocumentError{Code::invalid_structure, 0, change.id};
+                const auto type = type_by_id.at(change.id);
+                if (type != static_cast<std::uint64_t>(ValueType::string) &&
+                    type != static_cast<std::uint64_t>(ValueType::bytes)) {
+                    return DocumentError{Code::unsupported_feature, 0, change.id};
+                }
+            }
             if (change.replacement && change.replacement->size() > limits.max_value_bytes) {
                 return DocumentError{Code::resource_limit, 0, change.id};
             }
@@ -403,6 +412,9 @@ struct PlannedStandardEdit {
             if (change.empty()) {
                 values.push_back({id, bytes});
             } else if (change.mapped()->replacement) {
+                if (growth == ValueGrowthPolicy::strict && change.mapped()->replacement->size() > length) {
+                    return DocumentError{Code::constraint_violation, offset, id};
+                }
                 values.push_back({id, *change.mapped()->replacement});
             }
         }
@@ -411,6 +423,7 @@ struct PlannedStandardEdit {
         }
         for (const auto& change : changes) {
             if (pending.contains(change.id) && change.replacement) {
+                if (growth) return DocumentError{Code::invalid_structure, info.header_bytes, change.id};
                 values.push_back({change.id, *change.replacement});
             }
         }
