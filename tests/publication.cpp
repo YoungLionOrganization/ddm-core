@@ -20,7 +20,8 @@
 
 namespace {
 enum class Fault { none, mapping, collision, cancel, short_write, full, flush, interrupt, replace, directory,
-                   write_interrupt, partial_full, close_error, link_error, cleanup, after_link, stream_full };
+                   write_interrupt, partial_full, close_error, link_error, cleanup, after_link, stream_full,
+                   deny_create, deny_rename, partial_interrupt };
 Fault fault = Fault::none;
 int staged = -1;
 bool injected = false;
@@ -92,9 +93,9 @@ int __real_rename(const char*, const char*);
 ssize_t __real_write(int, const void*, size_t);
 
 int __wrap_mkostemp(char* path, int flags) {
-    if (fault == Fault::collision) {
+    if (fault == Fault::collision || fault == Fault::deny_create) {
         injected = true;
-        errno = EEXIST;
+        errno = fault == Fault::collision ? EEXIST : EACCES;
         return -1;
     }
     staged = __real_mkostemp(path, flags);
@@ -116,14 +117,14 @@ ssize_t __wrap_write(int fd, const void* bytes, size_t count) {
         errno = EINTR;
         return -1;
     }
-    if (fd == staged && fault == Fault::partial_full) {
+    if (fd == staged && (fault == Fault::partial_full || (fault == Fault::partial_interrupt && !injected))) {
         if (progress == 0) {
             const auto n = __real_write(fd, bytes, 1);
             if (n == 1) ++progress;
             return n;
         }
         injected = true;
-        errno = ENOSPC;
+        errno = fault == Fault::partial_full ? ENOSPC : EINTR;
         return -1;
     }
     if (fd == staged && fault == Fault::stream_full && ++progress == 2) {
@@ -158,9 +159,9 @@ int __wrap_fsync(int fd) {
 }
 
 int __wrap_rename(const char* from, const char* to) {
-    if (fault == Fault::replace) {
+    if (fault == Fault::replace || fault == Fault::deny_rename) {
         injected = true;
-        errno = EIO;
+        errno = fault == Fault::replace ? EIO : EACCES;
         return -1;
     }
     return __real_rename(from, to);
@@ -375,6 +376,55 @@ int main(int argc, char** argv) {
     check(context->usage().retained_bytes == 0, "mapping failure releases retained budget");
     verify(before);
 #endif
+    // 5.2.8. Keep an old descriptor across rollback, retry and stale replay.
+    const std::vector<std::byte> initial(32, std::byte{0x42});
+    const std::array fields{StandardField{1, "data", ValueType::bytes, initial}};
+    const auto baseline = std::get<std::vector<std::byte>>(encode_standard_fields_v1_1(fields));
+    const std::vector<std::byte> updated(initial.size(), std::byte{0x77});
+    const std::array changes{FieldMutation{1, updated}};
+    auto expected_bytes = baseline;
+    std::copy(updated.rbegin(), updated.rend(), expected_bytes.rbegin());
+    for (const auto point : {Fault::deny_create, Fault::partial_full, Fault::partial_interrupt,
+                             Fault::deny_rename}) {
+        check(!publish_document(target, baseline), "publish field baseline");
+        auto reader = std::get<FileSource>(FileSource::open(target));
+        const auto retained = [&] {
+            std::vector<std::byte> bytes(baseline.size());
+            check(!reader.read_at(0, bytes) && bytes == baseline, "changed retained field reader");
+        };
+        const auto commit = [&](ReadLimits limits = {}) {
+            return commit_standard_fields_if_unchanged(target, baseline, {{}, {}, changes},
+                                                        WidthGrowthPolicy::reject, 1024, limits);
+        };
+        const auto operation = OperationContext::create();
+        staged = -1;
+        progress = 0;
+        injected = false;
+        fault = point;
+        const auto result = commit({.context = operation});
+        fault = Fault::none;
+        check(injected, "conditional publication missed fault");
+        const auto usage = operation->usage();
+        check(usage.peak_temp_storage_bytes == baseline.size() && !usage.temp_storage_bytes &&
+              !usage.live_allocated_bytes, "conditional operation leaked resources");
+        check(staged < 0 || (fcntl(staged, F_GETFD) == -1 && errno == EBADF), "open stage descriptor");
+        if (point == Fault::partial_interrupt) {
+            check(progress == 1 && std::holds_alternative<WidthPlanOutcome>(result),
+                  "resume interrupted conditional write");
+        } else {
+            const auto* error = std::get_if<DocumentError>(&result);
+            check(error && error->code == DocumentErrorCode::io_error &&
+                  error->offset == (point == Fault::partial_full ? 1U : 0U), "conditional fault offset");
+            verify(baseline);
+            retained();
+            check(std::holds_alternative<WidthPlanOutcome>(commit()), "retry conditional transaction");
+        }
+        verify(expected_bytes);
+        retained();
+        check(std::get<DocumentError>(commit()).code == DocumentErrorCode::conflict,
+              "stale replay after recovery");
+        verify(expected_bytes);
+    }
     fs::remove(target);
     fs::remove(directory);
 }
