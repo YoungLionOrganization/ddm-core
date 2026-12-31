@@ -250,6 +250,94 @@ void reuse() {
     }
 }
 
+// 5.2.5.3. Physical holes and logical capacity are different quantities.
+void compaction() {
+    auto ctx = OperationContext::create();
+    auto store = take(OverflowStore::create(4, 10, ctx));
+    const auto report = [&](std::size_t used, std::size_t allocated, std::size_t cost) {
+        const auto stats = store->space();
+        CHECK(stats.used_bytes == used && stats.allocated_bytes == allocated);
+        CHECK(stats.free_bytes == 10 - used && stats.fragmented_bytes == allocated - used);
+        CHECK(stats.relocation_bytes == cost && ctx->usage().retained_bytes == allocated);
+    };
+    report(0, 0, 0);
+    CHECK(take(store->compact(0)) == 0);
+    const Bytes abc{B{65}, B{66}, B{67}}, middle(5, B{99}), end{B{0}, B{255}};
+    const auto a = take(store->allocate(abc));
+    const auto b = take(store->allocate(middle));
+    const auto c = take(store->allocate(end));
+    const auto empty = take(store->allocate({}));
+    auto pin = take(store->pin(a));
+    report(10, 10, 10);
+    CHECK(failure(store->compact(9)) == Code::resource_limit);
+    report(10, 10, 10);
+    CHECK(take(store->compact(10)) == 10);
+    report(10, 10, 0);
+    CHECK(ctx->usage().peak_retained_bytes == 20 && ctx->usage().input_bytes == 10 &&
+          ctx->usage().output_bytes == 0);
+    const auto allocated = ctx->usage().allocated_bytes;
+    CHECK(take(store->compact(0)) == 0 && ctx->usage().allocated_bytes == allocated);
+    CHECK(store->release(a)->code == Code::conflict && failure(store->replace(a, {})) == Code::conflict);
+    verify(*store, pin.handle(), abc);
+    verify(*store, empty, {});
+    Bytes suffix(1);
+    CHECK(!store->read(c, 1, suffix) && suffix[0] == B{255});
+    CHECK(!store->release(b));
+    report(5, 10, 5);
+    CHECK(!store->relocate(c));
+    report(5, 12, 5);
+    auto fresh = take(store->allocate(middle));
+    report(10, 17, 10);
+    CHECK(take(store->compact(10)) == 10);
+    report(10, 10, 0);
+    CHECK(failure(store->size(b)) == Code::conflict);
+    auto smaller = take(store->replace(fresh, end));
+    CHECK(failure(store->size(fresh)) == Code::conflict);
+    report(7, 12, 7);
+    verify(*store, smaller, end);
+    verify(*store, c, end);
+    CHECK(!store->release(c));
+    report(5, 12, 5);
+    CHECK(!store->relocate(a));
+    report(5, 5, 5);
+    CHECK(!store->release(smaller));
+    report(3, 3, 0);
+    verify(*store, pin.handle(), abc);
+    store.reset();
+    CHECK(!ctx->usage().retained_bytes);
+}
+
+void compaction_limits() {
+    auto ctx = OperationContext::create({.max_retained_bytes = 11});
+    auto store = take(OverflowStore::create(3, 6, ctx));
+    const Bytes pair{B{4}, B{8}};
+    auto a = take(store->allocate(pair));
+    auto b = take(store->allocate(pair));
+    auto c = take(store->allocate(pair));
+    auto pin = take(store->pin(b));
+    const auto prior = ctx->usage().live_allocated_bytes;
+    CHECK(failure(store->compact(6)) == Code::resource_limit);
+    CHECK(ctx->usage().live_allocated_bytes == prior && ctx->usage().retained_bytes == 6);
+    CHECK(store->space().relocation_bytes == 6 && store->release(b)->code == Code::conflict);
+    verify(*store, a, pair);
+    verify(*store, pin.handle(), pair);
+    verify(*store, c, pair);
+    CHECK(!store->release(a) && take(store->compact(4)) == 4);
+    CHECK(!store->release(c));
+    CHECK(store->space().fragmented_bytes == 2 && take(store->compact(2)) == 2);
+    CHECK(store->space().fragmented_bytes == 0 && ctx->usage().retained_bytes == 2);
+    auto next = take(store->allocate(pair));
+    CHECK(next.id() == 4 && failure(store->size(c)) == Code::conflict);
+    verify(*store, pin.handle(), pair);
+    ctx->cancel();
+    CHECK(failure(store->compact(4)) == Code::cancelled && store->space().relocation_bytes == 4);
+    auto work = OperationContext::create({.max_work = 6});
+    auto tight = take(OverflowStore::create(2, 4, work));
+    take(tight->allocate(pair));
+    take(tight->allocate(pair));
+    CHECK(failure(tight->compact(4)) == Code::resource_limit && tight->space().allocated_bytes == 4);
+}
+
 void model() {
     auto store = take(OverflowStore::create(8, 64));
     std::array<Bytes, 8> values;
@@ -272,6 +360,15 @@ void model() {
             CHECK(failure(store->size(prior)) == Code::conflict);
             values[index] = std::move(candidate);
         }
+        std::size_t used = 0;
+        for (const auto& bytes : values) used += bytes.size();
+        const auto stats = store->space();
+        CHECK(stats.used_bytes == used && stats.free_bytes == 64 - used);
+        CHECK(stats.allocated_bytes == used + stats.fragmented_bytes);
+        if (step % 7 == 0) {
+            CHECK(take(store->compact(used)) == stats.relocation_bytes);
+            CHECK(store->space().allocated_bytes == used && store->space().relocation_bytes == 0);
+        }
         for (std::size_t i = 0; i < values.size(); ++i) verify(*store, handles[i], values[i]);
     }
 }
@@ -282,6 +379,8 @@ int main() {
     budgets();
     transfer_limits();
     model();
+    compaction();
+    compaction_limits();
     lifetime();
     rollback();
     pin_copy_and_reuse_failure();

@@ -14,35 +14,98 @@ using Retained = OperationContext::RetainedLease;
 } // namespace
 
 struct OverflowStore::Slot {
-    Lease allocation;
-    Retained retained;
-    std::unique_ptr<std::byte[]> data;
+    // Nonempty values without a private buffer occupy a packed range.
+    Buffer standalone;
+    std::size_t offset = 0;
     std::size_t length = 0;
     std::uint64_t generation = 0;
     std::size_t id = 0;
     std::size_t next_free = 0;
     std::weak_ptr<Lease> pins;
-
-    void stage_copy(std::span<const std::byte> bytes, const std::shared_ptr<OperationContext>& context);
 };
 
-// The source can be this very slot. Keep it live through the final checkpoint.
-void OverflowStore::Slot::stage_copy(std::span<const std::byte> bytes,
-                                     const std::shared_ptr<OperationContext>& context) {
-    auto [status, allocation] = Lease::acquire(context, bytes.size());
+OverflowStore::Buffer::Buffer(std::size_t bytes, const std::shared_ptr<OperationContext>& context)
+    : size(bytes) {
+    if (!bytes) return;
+    auto [status, live] = Lease::acquire(context, bytes);
     detail::require_status(status);
-    auto [retained_status, retained] = Retained::acquire(context, bytes.size());
+    auto [retained_status, held] = Retained::acquire(context, bytes);
     detail::require_status(retained_status);
-    std::unique_ptr<std::byte[]> data;
-    if (!bytes.empty()) {
-        data = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
-        std::memcpy(data.get(), bytes.data(), bytes.size());
+    data = std::make_unique_for_overwrite<std::byte[]>(bytes);
+    allocation = std::move(live);
+    retained = std::move(held);
+}
+
+const std::byte* OverflowStore::payload(const Slot& slot) const noexcept {
+    if (!slot.length) return nullptr;
+    return slot.standalone.data ? slot.standalone.data.get() : packed_.data.get() + slot.offset;
+}
+
+void OverflowStore::detach(Slot& slot) noexcept {
+    if (!slot.length) return;
+    --nonempty_;
+    if (!slot.standalone.data) {
+        packed_used_ -= slot.length;
+        if (!packed_used_) packed_ = {};
     }
-    detail::context_checkpoint(context);
-    this->data = std::move(data);
-    this->allocation = std::move(allocation);
-    this->retained = std::move(retained);
-    length = bytes.size();
+}
+
+// Source may alias the current value. Stage the entire copy before detach.
+void OverflowStore::copy_into(Slot& slot, std::span<const std::byte> bytes) {
+    const auto length = bytes.size();
+    Buffer staged(length, context_);
+    if (length) std::memcpy(staged.data.get(), bytes.data(), length);
+    detail::context_checkpoint(context_);
+    detach(slot);
+    slot.standalone = std::move(staged);
+    slot.offset = 0;
+    slot.length = length;
+    if (length) ++nonempty_;
+}
+
+OverflowSpace OverflowStore::space() const noexcept {
+    const auto used = limit_ - remaining_;
+    const auto holes = packed_.size - packed_used_;
+    const bool contiguous = !holes && (nonempty_ <= 1 || packed_used_ == used);
+    return {used, used + holes, remaining_, holes, contiguous ? 0 : used};
+}
+
+DocumentResult<std::size_t> OverflowStore::compact(std::size_t max_copy_bytes) {
+    return detail::translate_document_result([&]() -> DocumentResult<std::size_t> {
+        detail::context_checkpoint(context_);
+        const auto bytes = space().relocation_bytes;
+        if (!bytes) return bytes;
+        if (bytes > max_copy_bytes) return DocumentError{Code::resource_limit, 0, {}};
+        if (context_) {
+            detail::require_status(context_->charge_work(initialized_));
+            detail::require_status(context_->charge_work(initialized_));
+            detail::require_status(context_->charge_work(bytes));
+        }
+        Buffer staged(bytes, context_);
+        std::size_t cursor = 0;
+        for (std::size_t i = 0; i < initialized_; ++i) {
+            detail::context_checkpoint(context_);
+            const auto& slot = slots_[i];
+            if (!slot.length) continue;
+            if (slot.length > bytes - cursor) return DocumentError{Code::invalid_structure, cursor, {}};
+            std::memcpy(staged.data.get() + cursor, payload(slot), slot.length);
+            cursor += slot.length;
+        }
+        if (cursor != bytes) return DocumentError{Code::invalid_structure, cursor, {}};
+        detail::context_checkpoint(context_);
+        // Repeat the same prefix sums without fallible work or index changes.
+        cursor = 0;
+        for (std::size_t i = 0; i < initialized_; ++i) {
+            auto& slot = slots_[i];
+            if (!slot.length) continue;
+            slot.standalone = {};
+            slot.offset = cursor;
+            cursor += slot.length;
+        }
+        packed_ = std::move(staged);
+        packed_used_ = bytes;
+        return bytes;
+    });
 }
 
 OverflowStore::~OverflowStore() = default;
@@ -64,6 +127,7 @@ DocumentResult<std::unique_ptr<OverflowStore>> OverflowStore::create(
         store->owner_ = std::make_shared<const std::byte>();
         store->slots_ = std::make_unique<Slot[]>(max_entries);
         store->capacity_ = max_entries;
+        store->limit_ = max_bytes;
         store->remaining_ = max_bytes;
         detail::context_checkpoint(context);
         store->context_ = std::move(context);
@@ -98,7 +162,7 @@ std::optional<DocumentError> OverflowStore::read(
             detail::require_status(context_->charge_work(destination.size()));
             detail::require_status(context_->charge_output(destination.size()));
         }
-        if (!destination.empty()) std::memcpy(destination.data(), slot.data.get() + offset, destination.size());
+        if (!destination.empty()) std::memcpy(destination.data(), payload(slot) + offset, destination.size());
         return {};
     });
 }
@@ -129,7 +193,7 @@ DocumentResult<OverflowHandle> OverflowStore::write(
             detail::require_status(context_->charge_work(bytes.size()));
             detail::require_status(context_->charge_input(bytes.size()));
         }
-        slot.stage_copy(bytes, context_);
+        copy_into(slot, bytes);
         if (!handle) {
             if (free_head_) free_head_ = slot.next_free;
             else ++initialized_;
@@ -165,7 +229,7 @@ std::optional<DocumentError> OverflowStore::relocate(const OverflowHandle& handl
         if (!current(handle)) return DocumentError{Code::conflict, 0, {}};
         auto& slot = slots_[handle.index_];
         if (context_) detail::require_status(context_->charge_work(slot.length));
-        if (slot.length) slot.stage_copy({slot.data.get(), slot.length}, context_);
+        if (slot.length) copy_into(slot, {payload(slot), slot.length});
         return {};
     });
 }
@@ -177,6 +241,7 @@ std::optional<DocumentError> OverflowStore::release(const OverflowHandle& handle
         auto& slot = slots_[handle.index_];
         if (!slot.pins.expired()) return DocumentError{Code::conflict, 0, {}};
         if (context_) detail::require_status(context_->charge_work(1));
+        detach(slot);
         remaining_ += slot.length;
         slot = Slot{};
         slot.next_free = free_head_;

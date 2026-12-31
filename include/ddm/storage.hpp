@@ -42,6 +42,16 @@ private:
     std::shared_ptr<OperationContext::AllocationLease> token_;
 };
 
+// Payload accounting only. Free capacity is logical. Fragmented bytes
+// are holes in the packed allocation still held by other live values.
+struct OverflowSpace {
+    std::size_t used_bytes;
+    std::size_t allocated_bytes;
+    std::size_t free_bytes;
+    std::size_t fragmented_bytes;
+    std::size_t relocation_bytes;
+};
+
 // Caller-serialized staging for arbitrary bytes. Each entry has an owned
 // extent. max_bytes caps current payloads. Context limits also cover staging.
 class OverflowStore {
@@ -61,12 +71,28 @@ public:
     [[nodiscard]] DocumentResult<OverflowPin> pin(const OverflowHandle& handle);
     [[nodiscard]] std::optional<DocumentError> relocate(const OverflowHandle& handle);
     [[nodiscard]] std::optional<DocumentError> release(const OverflowHandle& handle);
+    [[nodiscard]] OverflowSpace space() const noexcept;
+    // Consolidate live payloads without invalidating handles or pins.
+    // Returns bytes copied, zero when no consolidation is needed.
+    [[nodiscard]] DocumentResult<std::size_t> compact(std::size_t max_copy_bytes);
     // Success invalidates every copy of the old generation.
     [[nodiscard]] DocumentResult<OverflowHandle> replace(
         const OverflowHandle& handle, std::span<const std::byte> bytes);
 
 private:
+    struct Buffer {
+        OperationContext::AllocationLease allocation;
+        OperationContext::RetainedLease retained;
+        std::unique_ptr<std::byte[]> data;
+        std::size_t size = 0;
+
+        Buffer() = default;
+        Buffer(std::size_t bytes, const std::shared_ptr<OperationContext>& context);
+    };
     struct Slot;
+    void detach(Slot& slot) noexcept;
+    void copy_into(Slot& slot, std::span<const std::byte> bytes);
+    [[nodiscard]] const std::byte* payload(const Slot& slot) const noexcept;
     OverflowStore() = default;
     [[nodiscard]] bool current(const OverflowHandle& handle) const noexcept;
     DocumentResult<OverflowHandle> write(const OverflowHandle* handle, std::span<const std::byte> bytes);
@@ -80,6 +106,10 @@ private:
     std::size_t free_head_ = 0; // One-based slot number or zero.
     std::size_t last_id_ = 0;
     std::size_t remaining_ = 0;
+    std::size_t limit_ = 0;
+    std::size_t nonempty_ = 0;
+    Buffer packed_;
+    std::size_t packed_used_ = 0;
 };
 
 struct StreamOptions {
