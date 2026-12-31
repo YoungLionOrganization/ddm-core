@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 namespace {
 using namespace ddm;
@@ -94,6 +95,14 @@ void segments(const Path& path) {
         }
         return result;
     };
+    std::istringstream untouched("segment");
+    CHECK(publish_new_segment(path, target, 10, untouched, 0, reject)->code == invalid_structure);
+    auto truncated = source;
+    truncated.pop_back();
+    store(path, truncated);
+    CHECK(publish_new_segment(path, target, 10, untouched, 7, reject).has_value());
+    CHECK(untouched.peek() == 's' && load(path) == truncated && !std::filesystem::exists(target));
+    store(path, source);
     CHECK(append(link, 7, reencode)->code == invalid_structure);
     CHECK(append(link, 256, reject)->code == invalid_width);
     CHECK(append(link, 256, static_cast<WidthGrowthPolicy>(99))->code == invalid_structure);
@@ -108,6 +117,14 @@ void segments(const Path& path) {
     bad[5] = B{0};
     CHECK(append(bad, 256, reencode).has_value());
     CHECK(append(take(encode_blob({})), 256, reencode).has_value());
+    const std::array values{RecordValueInput{ValueType::bytes, opaque}};
+    const auto list = take(encode_sequence(Profile::standard, SequenceLayout::heterogeneous,
+                                           ValueType::bytes, values, {1,1,1,1,1}));
+    CHECK(append(list, 256, reencode)->code == unsupported_feature);
+    limits.context = OperationContext::create({.max_work = 0});
+    CHECK(append(link, 256, reencode, limits)->code == resource_limit);
+    limits.context = OperationContext::create({.max_live_allocated_bytes = 1});
+    CHECK(append(link, 256, reencode, limits)->code == resource_limit);
     CHECK(append(link, 256, reencode, {}, source.size())->code == resource_limit);
     limits.context = OperationContext::create({.max_temp_storage_bytes = 1});
     CHECK(append(link, 256, reencode, limits)->code == resource_limit);
@@ -127,6 +144,8 @@ void segments(const Path& path) {
     CHECK(!after.validate_all() && after.info().id_width == 2 && after.sections().size() == 4);
     CHECK(after.features().size() == 1 && after.features()[0].payload == features[0].payload);
     CHECK(after.sections()[0].offset > before.sections()[0].offset);
+    CHECK(after.sections().back().id == 256 && after.sections().back().required &&
+          !after.sections().back().encrypted && std::ranges::equal(take(after.section_bytes(256))->bytes(), link));
     for (std::size_t i = 0; i < sections.size(); ++i) {
         CHECK(after.sections()[i].id == sections[i].id && after.sections()[i].required == sections[i].required);
         CHECK(std::ranges::equal(take(after.section_bytes(sections[i].id))->bytes(), sections[i].document));
