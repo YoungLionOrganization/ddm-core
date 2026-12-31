@@ -41,7 +41,7 @@ preallocates a checked table of slots and gives each live nonempty value
 its own byte array. A positive entry limit is mandatory. A zero byte
 limit permits empty entries. IDs start at one and are never reused.
 The generation starts at one and cannot advance past UINT64_MAX.
-A full table still permits replacement. Replacing with an empty value
+A full table still permits replacement of unpinned values. Replacing with an empty value
 returns its payload space to the budget and keeps its ID occupied.
 
 size and handle validation take constant time. Reads check the offset
@@ -75,8 +75,8 @@ check before copying to avoid returning a partially modified buffer.
 This native API does not encode a handle or change the mode 9 and 12
 overflow grammar in FORMAT-1.1.md. The immutable snapshot block store
 in IMMUTABLE-STORAGE.md has separate identity and persistence rules.
-[WD-009](WIRE-DECISIONS-OPEN.md) remains open. Release, relocation of
-live targets and compaction remain separate roadmap items.
+[WD-009](WIRE-DECISIONS-OPEN.md) remains open. See [target lifetime](OVERFLOW-LIFETIME.md)
+for pins, relocation and release. Compaction remains open.
 
 Tested core `9f1a2cfeb08f1bb327ef4032fffe04f6a888fd6ffb43896247f3e5c637fc33c0`.
 Reviewed ddm-spec `104b8e5a82408d93ae3fb1a284bf5ebbf1ba3f5559035a189fd2dae6f57f33b0`

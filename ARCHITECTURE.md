@@ -1725,7 +1725,7 @@ Bounded extents and stable IDs; reject stale handles.
 
 Do not release live targets; enforce generation and owner context.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-62 overflow lifetime](docs/OVERFLOW-LIFETIME.md).
 
 ##### 5.2.5.3. Implement compaction and fragmentation reporting
 
