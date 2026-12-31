@@ -1738,7 +1738,7 @@ Used, allocated, free, fragmented bytes and relocation cost; protect active read
 
 Spool only within caller limit; support incremental hashing, compression and exact byte counts.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-64 forward Blob transfers](docs/FORWARD-BLOB.md).
 
 #### 5.2.7. Ensure atomicity under concurrent readers and writers
 

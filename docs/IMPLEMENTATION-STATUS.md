@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-64 Forward Blob transfers (5.2.6)
+
+At `913186d47965cc4d93517775e16028cf85ada66e628d339b8a49cdc6aaceefa2`,
+[exact Blob transfers](FORWARD-BLOB.md) report logical and encoded counts
+and optional incremental SHA-256. The pipe example matched the independent
+mode 10 fixture and recovered a cross-chunk range without seeking.
+
 ### DDM-63 Overflow compaction (5.2.5.3 and 5.2.5)
 
 At `0a7ce9fce0f53d39a75b22e6e2add1e9dde9fb74bed5aa1119da180ae56f8eff`,

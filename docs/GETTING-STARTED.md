@@ -338,6 +338,9 @@ the target. Serialize writes and control the target directory.
   material are fixed for the entire reader lifetime. This retains verified
   plaintext and skips the resolver on hits. To switch sources or key
   policies, open a new reader.
+- [`write_blob_stream_exact()`](FORWARD-BLOB.md) writes a known-size record
+  between binary cursors. It leaves following bytes unread and can return
+  the logical SHA-256 alongside logical and encoded counts.
 - `write_blob_stream()` processes one chunk at a time.
   If the output must be published atomically, give it a temporary stream
   and publish only after a successful write.

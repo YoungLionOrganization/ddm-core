@@ -391,7 +391,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.2.5.1 Implement common overflow allocation/read/replace — [Architecture L1718–L1722](ARCHITECTURE.md#L1718-L1722)
     - [x] 5.2.5.2 Implement relocation/release and reference validation — [Architecture L1724–L1728](ARCHITECTURE.md#L1724-L1728)
     - [x] 5.2.5.3 Implement compaction and fragmentation reporting — [Architecture L1730–L1734](ARCHITECTURE.md#L1730-L1734)
-  - [ ] 5.2.6 Implement bounded nonseekable reading and writing where layout permits — [Architecture L1737–L1741](ARCHITECTURE.md#L1737-L1741)
+  - [x] 5.2.6 Implement bounded nonseekable reading and writing where layout permits — [Architecture L1737–L1741](ARCHITECTURE.md#L1737-L1741)
   - [ ] 5.2.7 Ensure atomicity under concurrent readers and writers — [Architecture L1743–L1747](ARCHITECTURE.md#L1743-L1747)
   - [ ] 5.2.8 Test disk full, interrupted IO, permission failure and concurrent mutation — [Architecture L1749–L1753](ARCHITECTURE.md#L1749-L1753)
 
