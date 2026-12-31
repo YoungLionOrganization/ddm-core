@@ -383,7 +383,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally — [Architecture L1668–L1672](ARCHITECTURE.md#L1668-L1672)
   - [x] 5.2.3 Implement plan-stage-validate-publish mutation transaction — [Architecture L1675–L1679](ARCHITECTURE.md#L1675-L1679)
   - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW — [Architecture L1681–L1685](ARCHITECTURE.md#L1681-L1685)
-    - [ ] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy — [Architecture L1687–L1691](ARCHITECTURE.md#L1687-L1691)
+    - [x] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy — [Architecture L1687–L1691](ARCHITECTURE.md#L1687-L1691)
     - [ ] 5.2.4.2 Define BLOCK_GROW and SCHEMA_GROW policy — [Architecture L1693–L1697](ARCHITECTURE.md#L1693-L1697)
     - [ ] 5.2.4.3 Define OVERFLOW_REF and RELOCATE policy — [Architecture L1699–L1703](ARCHITECTURE.md#L1699-L1703)
     - [ ] 5.2.4.4 Define NEW_SEGMENT and transactional publication policy — [Architecture L1705–L1709](ARCHITECTURE.md#L1705-L1709)

@@ -1688,7 +1688,7 @@ Names are design labels until spec defines values; select per schema/layout and 
 
 Strict rejects without changing prior bytes; dynamic values may grow with exact updated framing.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-57 growth checks](docs/FIELD-GROWTH.md).
 
 ##### 5.2.4.2. Define BLOCK_GROW and SCHEMA_GROW policy
 

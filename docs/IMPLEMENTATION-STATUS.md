@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-57 Dynamic field growth (5.2.4.1)
+
+At `d869313277b16e6dd4d882410cc7116262a84815e484ea152ad8edda48271a51`,
+[replace_standard_fields](FIELD-GROWTH.md) checks each present root
+STRING or BYTES payload independently of metadata widening. Both builds
+passed the strict rejection and dynamic growth tests through the installed
+API. WD-009 remains open for persisted policies.
+
 ### DDM-56 Standard field transaction (5.2.3)
 
 At `190e9eae9e10da0fd606420ec08ca7ea63a0711c3fdbcffc23640b98bc3c773e`,
