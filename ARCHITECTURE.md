@@ -1945,7 +1945,7 @@ Validate actual type from context; lengths recoverable; never inject TYPE into s
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-68 list projection](docs/LIST-SCALAR-PATHS.md).
 #### 6.2.7. Enable mutation and conversion across list modes while preserving semantics
 Reject representation-incompatible NULL, missing or opaque features before write.
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-69 conversion and 6.2 review](docs/LIST-LAYOUT-EDITS.md).
 ##### 6.2.7.1. Preserve ordered feature envelopes through list edits and compatible width growth
 [DDM-23 evidence](docs/ORDERED-LIST-EDITS.md) covers src/profile_writer.cpp and tests/document.cpp.
 ##### 6.2.7.2. Bound batch metadata and charge item shifts before list edits

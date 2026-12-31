@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-69 List layout conversion (6.2.7 and 6.2)
+
+At `c1f4db44582a0567b6b357b12a7d63440157237490d1feb065ca29adf85aa1b2`,
+[atomic list edits and the 6.2 review](LIST-LAYOUT-EDITS.md) cover
+all 25 layout pairs across Standard modes 0–4. The independent
+variable-to-fixed batch matched all 30 expected bytes. Both installed
+libraries accepted a four-byte append to a three-byte fixed list
+when the caller selected variable output.
+
 ### DDM-68 Nested list projection (6.2.6)
 
 At `4a619a1db526003c213b83d84a10cd865ded32031e3052a81a97a730f7786395`,
