@@ -361,7 +361,11 @@ DocumentResult<std::vector<std::byte>> splice_schema_records(
     });
 }
 
-DocumentResult<std::vector<std::byte>> detail::run_migration(
+namespace detail {
+enum class Rewrite { logical, capacity };
+
+static DocumentResult<std::vector<std::byte>> rewrite_records(
+    Rewrite kind,
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context, SchemaMigrationReport& report,
@@ -375,7 +379,8 @@ DocumentResult<std::vector<std::byte>> detail::run_migration(
         const auto info = source.info();
         const auto current = source.schema_layout();
         if (info.profile != Profile::schema || !current || target.id != current->logical.id ||
-            target.revision <= current->logical.revision) {
+            (kind == Rewrite::logical ? target.revision <= current->logical.revision
+                                      : target.revision != current->logical.revision)) {
             return DocumentError{Code::unsupported_feature, 0, std::nullopt};
         }
         if (!detail::valid_widths(widths)) {
@@ -567,6 +572,62 @@ DocumentResult<std::vector<std::byte>> detail::run_migration(
         annotate_schema_error(source, *error, active_row);
     }
     return result;
+}
+
+}  // namespace detail
+
+DocumentResult<std::vector<std::byte>> detail::run_migration(
+    const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
+    SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
+    std::shared_ptr<OperationContext> context, SchemaMigrationReport& report,
+    const VerifyMigration& verify) {
+    return rewrite_records(Rewrite::logical, source, target, fields, layout, widths, max_bytes,
+                           std::move(context), report, verify);
+}
+
+DocumentResult<std::vector<std::byte>> grow_schema_block(
+    const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+    if (!context) context = source.operation_context();
+    return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
+        detail::context_checkpoint(context);
+        const auto view = source.schema_layout();
+        if (!view || view->profile != Profile::schema || view->mode != static_cast<unsigned>(SchemaLayout::capacity) ||
+            source.version() != FormatVersion{1, 1}) {
+            return DocumentError{Code::unsupported_feature, 0, field_id};
+        }
+        std::size_t scratch = 0;
+        if (checked_mul(view->fields.size(), sizeof(SchemaFieldInput), scratch) != BinaryError::none ||
+            scratch > max_bytes || capacity > max_bytes) {
+            return DocumentError{Code::resource_limit, 0, field_id};
+        }
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context, scratch);
+        detail::require_status(status);
+        std::vector<SchemaFieldInput> fields;
+        fields.reserve(view->fields.size());
+        bool found = false;
+        for (const auto& field : view->fields) {
+            detail::context_checkpoint(context);
+            if (context) detail::require_status(context->charge_work(1));
+            std::size_t width = 0;
+            if (narrow_to_size(field.width, width) != BinaryError::none) {
+                return DocumentError{Code::resource_limit, 0, field.id};
+            }
+            if (field.id == field_id) {
+                if (capacity <= width) return DocumentError{Code::constraint_violation, 0, field_id};
+                width = capacity;
+                found = true;
+            }
+            fields.push_back({field.id, static_cast<ValueType>(field.type_id), width,
+                              false, false, {}, (field.flags & 1) != 0});
+        }
+        if (!found) return DocumentError{Code::invalid_structure, 0, field_id};
+        const auto info = source.info();
+        const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
+        SchemaMigrationReport report{};
+        return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, fields,
+                                       SchemaLayout::capacity, widths, max_bytes - scratch, context, report, {});
+    });
 }
 
 DocumentResult<std::vector<std::byte>> migrate_schema_records(

@@ -140,6 +140,19 @@ struct SchemaCatalogKey {
     const std::filesystem::path& directory, SchemaCatalogKey key,
     std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
 
+// Rewrite one independent mode 9 SchemaDDM block with a strictly larger
+// inline capacity. Preserve logical identity and existing metadata widths.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> grow_schema_block(
+    const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
+    std::size_t max_bytes = 64 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
+
+// Publish the next physical revision of an existing mode 9 catalog entry.
+// Same directory requirements as publish_schema_layout. Never rewrite rows.
+[[nodiscard]] DocumentResult<SchemaCatalogKey> grow_schema_layout(
+    const std::filesystem::path& directory, SchemaCatalogKey key,
+    std::uint64_t field_id, std::size_t capacity,
+    std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
+
 // Borrowed rule spans need only live for the duration of the call.
 // max_bytes also bounds the migration's intermediate row and cell tables.
 struct SchemaMigrationOptions {

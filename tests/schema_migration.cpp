@@ -44,6 +44,77 @@ Bytes descriptor() {
     return result;
 }
 
+// 5.2.4.2. Independent mode 9 input from fixtures/schema-capacity.md.
+void capacity_growth(const fs::path& dir) {
+    const auto input = literal({0x44,0x44,0x4d,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+                                9,1,1,1,1,1,5,2,1,8,1,3,0,0,0,65,66,67});
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    auto target = input;
+    target[24] = std::byte{3};
+    target[26] = std::byte{6};
+    target[27] = std::byte{0};
+    target.erase(target.begin()+30, target.begin()+32);
+    check(std::get<Bytes>(grow_schema_block(source, 1, 3)) == target, "inline ABC without tail");
+    auto pair = input;
+    pair[18] = std::byte{2};
+    pair.insert(pair.end(), input.begin()+26, input.end());
+    auto two = std::get<DocumentReader>(DocumentReader::open_memory(pair));
+    auto result = std::get<Bytes>(grow_schema_block(two, 1, 4));
+    auto updated = std::get<DocumentReader>(DocumentReader::open_memory(result));
+    check(!updated.validate_all() && updated.info().entry_count == 2 &&
+          updated.schema_layout()->fields[0].width == 4, "two rows widened");
+    for (unsigned row = 0; row < 2; ++row) {
+        check(std::get<std::optional<FieldValue>>(updated.record_field(row, 1))->bytes ==
+              literal({65,66,67}), "row preserved");
+    }
+    check(std::get<DocumentError>(grow_schema_block(source, 1, 2)).code == Code::constraint_violation &&
+          std::get<DocumentError>(grow_schema_block(source, 1, 1)).code == Code::constraint_violation &&
+          std::get<DocumentError>(grow_schema_block(source, 9, 4)).field_id == 9, "invalid growth");
+    check(std::get<DocumentError>(grow_schema_block(source, 1, 3, 10)).code == Code::resource_limit &&
+          std::holds_alternative<DocumentError>(grow_schema_block(source, 1, 256)), "bounds");
+    auto stopped = OperationContext::create();
+    stopped->cancel();
+    check(std::get<DocumentError>(grow_schema_block(source, 1, 3, 4096, stopped)).code ==
+          Code::cancelled, "cancel growth");
+    auto other = std::get<DocumentReader>(DocumentReader::open_memory(original));
+    check(std::get<DocumentError>(grow_schema_block(other, 4, 4)).code == Code::unsupported_feature,
+          "reject presence mode");
+    auto bad = input;
+    bad[29] = std::byte{1};
+    auto broken = DocumentReader::open_memory(bad);
+    if (auto* reader = std::get_if<DocumentReader>(&broken)) {
+        check(std::holds_alternative<DocumentError>(grow_schema_block(*reader, 1, 3)), "bad tail");
+    }
+    const std::array fields{SchemaFieldInput{1, Type::string, 3, false, false, {}, true}};
+    check(std::holds_alternative<DocumentError>(migrate_schema_records(
+        source, {1,1}, fields, SchemaLayout::capacity, {1,1,1,1,1})), "logical revision guard");
+
+    auto layout = input;
+    layout.resize(26);
+    layout[18] = std::byte{0};
+    const SchemaCatalogKey key{{1,1}, 58, 1};
+    check(std::holds_alternative<DocumentError>(grow_schema_layout(dir, key, 1, 3)), "missing key");
+    check(!publish_schema_layout(dir, key, layout), "seed capacity catalog");
+    const auto next = std::get<SchemaCatalogKey>(grow_schema_layout(dir, key, 1, 3));
+    check(next.logical.id == 1 && next.logical.revision == 1 && next.layout_id == 58 &&
+          next.layout_revision == 2, "physical revision only");
+    check(std::get<DocumentError>(grow_schema_layout(dir, key, 1, 4)).code ==
+          Code::destination_exists, "refuse collision");
+    auto last = key;
+    last.layout_revision = UINT64_MAX;
+    check(std::get<DocumentError>(grow_schema_layout(dir, last, 1, 3)).code ==
+          Code::constraint_violation, "revision exhausted");
+    for (auto k : {key, next}) {
+        auto entry = std::get<std::optional<DocumentReader>>(open_schema_layout(dir, k));
+        check(entry && !entry->validate_all() && entry->info().entry_count == 0 &&
+              entry->schema_layout()->fields[0].width == k.layout_revision + 1 &&
+              entry->schema_layout()->fields[0].flags == 1, "both generations readable");
+    }
+    check(!source.validate_all() && source.schema_layout()->fields[0].width == 2 &&
+          std::get<std::optional<FieldValue>>(source.record_field(0,1))->bytes ==
+          literal({65,66,67}), "old block readable");
+}
+
 void baseline() {
     const auto source = std::get<DocumentReader>(DocumentReader::open_memory(original));
     const std::array fields{
@@ -395,5 +466,6 @@ int main(int argc, char** argv) {
     const auto count = argc == 3 ? std::stoul(argv[2]) : 128ul;
     check(count > 0 && count <= 16384, "scale rows in 1..16384");
     scale(dir, count);
+    capacity_growth(dir);
     fs::remove_all(dir);
 }

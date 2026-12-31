@@ -308,4 +308,25 @@ DocumentResult<SchemaMigrationReport> migrate_schema_file(
     const fs::path& destination, SchemaMigrationOptions options) {
     return process_file(source, catalog, key, &destination, options);
 }
+DocumentResult<SchemaCatalogKey> grow_schema_layout(
+    const std::filesystem::path& directory, SchemaCatalogKey key,
+    std::uint64_t field_id, std::size_t capacity, std::size_t max_bytes, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<SchemaCatalogKey> {
+        detail::context_checkpoint(limits.context);
+        if (key.layout_revision == UINT64_MAX) return DocumentError{Code::constraint_violation, 0, field_id};
+        auto opened = open_schema_layout(directory, key, max_bytes, limits);
+        if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
+        const auto& source = std::get<std::optional<DocumentReader>>(opened);
+        if (!source) return DocumentError{Code::invalid_structure, 0, field_id};
+        auto grown = grow_schema_block(*source, field_id, capacity, max_bytes, limits.context);
+        if (auto* error = std::get_if<DocumentError>(&grown)) return *error;
+        const auto& bytes = std::get<std::vector<std::byte>>(grown);
+        auto [status, lease] = OperationContext::AllocationLease::acquire(limits.context, bytes.capacity());
+        detail::require_status(status);
+        ++key.layout_revision;
+        if (auto error = publish_schema_layout(directory, key, bytes, max_bytes, limits)) return *error;
+        return key;
+    });
+}
+
 } // namespace ddm
