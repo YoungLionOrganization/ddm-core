@@ -2535,15 +2535,19 @@ struct DocumentReader::State {
         return std::nullopt;
     }
 
+    Extent block_extent(std::uint64_t index) const {
+        const auto next = std::ranges::upper_bound(blocks, index, {}, &Block::first);
+        const auto& block = *std::prev(next);
+        return {block.offset + (index - block.first) * block.stride, block.stride};
+    }
+
     std::optional<FieldValue> scan_blocks(std::optional<std::uint64_t> index,
                                          ValidationBudget* budget = nullptr, const ListVisitor* visitor = nullptr) const {
         if (index) {
             checkpoint(body);
-            const auto next = std::ranges::upper_bound(blocks, *index, {}, &Block::first);
-            const auto& block = *std::prev(next);
+            const auto extent = block_extent(*index);
             try {
-                return read_value(common_type, block.offset + (*index - block.first) * block.stride,
-                                  block.stride);
+                return read_value(common_type, extent.offset, extent.length);
             } catch (DocumentError& error) {
                 if (!error.path.logical_index) {
                     error.path.logical_index = *index;
@@ -2617,9 +2621,7 @@ struct DocumentReader::State {
         }
     }
 
-    FieldValue read_offset_element(std::uint64_t index,
-                                   std::size_t budget = std::numeric_limits<std::size_t>::max(),
-                                   ValidationBudget* validation = nullptr) const {
+    std::pair<Extent, bool> offset_extent(std::uint64_t index) const {
         auto entry = offsets + index * offset_width;
         const auto first = read_uint(entry, offset_width);
         const auto last = read_uint(entry, offset_width);
@@ -2630,18 +2632,26 @@ struct DocumentReader::State {
                 if (first != last) {
                     fail(Code::invalid_structure, body + first);
                 }
-                if (validation) {
-                    validation->visit(body + first);
-                } else if (limits.context) {
-                    detail::require_status(limits.context->charge_nodes(1), body + first);
-                }
-                return FieldValue{ValueType::null, {}};
+                return {{body + first, 0}, true};
             }
         }
-        if (last - first > budget) {
-            fail(Code::resource_limit, body + first);
+        return {{body + first, last - first}, false};
+    }
+
+    FieldValue read_offset_element(std::uint64_t index,
+                                   std::size_t budget = std::numeric_limits<std::size_t>::max(),
+                                   ValidationBudget* validation = nullptr) const {
+        const auto [extent, is_null] = offset_extent(index);
+        if (is_null) {
+            if (validation) {
+                validation->visit(extent.offset);
+            } else if (limits.context) {
+                detail::require_status(limits.context->charge_nodes(1), extent.offset);
+            }
+            return FieldValue{ValueType::null, {}};
         }
-        return read_value(common_type, body + first, last - first, validation);
+        if (extent.length > budget) fail(Code::resource_limit, extent.offset);
+        return read_value(common_type, extent.offset, extent.length, validation);
     }
 
     static bool known_profile(std::uint64_t profile) noexcept {
@@ -4840,6 +4850,49 @@ DocumentResult<std::optional<FieldValue>> DocumentReader::field(std::uint64_t id
 }
 
 using ScalarResult = DocumentResult<std::optional<ScalarFieldInfo>>;
+
+ScalarResult DocumentReader::stream_list_scalar_path(
+    std::uint64_t index, std::span<const std::uint64_t> path, std::ostream& output) const {
+    const auto state = state_;
+    const auto& s = *state;
+    auto result = detail::translate_document_result([&]() -> ScalarResult {
+        s.checkpoint();
+        if (s.root != RootKind::list || s.profile != Profile::standard || s.mode > 4)
+            fail(Code::unsupported_feature, 13);
+        if (s.descriptor_error) return *s.descriptor_error;
+        if (index >= s.field_count) return std::optional<ScalarFieldInfo>{};
+        const auto& limits = s.limits;
+        if (path.size() > std::min<std::size_t>(limits.max_value_depth, 256))
+            fail(Code::resource_limit, s.body);
+
+        auto raw = s.common_type;
+        State::Extent extent{};
+        if (s.mode <= 1) {
+            s.visit_sized_list(index, [&](auto, auto, auto type, auto offset, auto length) {
+                raw = type;
+                extent = {offset, length};
+                return false;
+            });
+        } else if (s.mode == 2) {
+            extent = {s.body + index * s.stride, s.stride};
+        } else if (s.mode == 3) {
+            extent = s.block_extent(index);
+        } else {
+            const auto [range, is_null] = s.offset_extent(index);
+            extent = range;
+            if (is_null) raw = static_cast<unsigned>(ValueType::null);
+        }
+        if (raw == static_cast<unsigned>(ValueType::dynamic))
+            fail(Code::unsupported_feature, extent.offset);
+        auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
+                                                limits.max_reader_allocation_bytes, limits.context);
+        ValidationBudget::spend(budget.bytes, extent.length, extent.offset);
+        auto work = limits.max_canonical_work;
+        return s.walk_field(raw, extent, path, &output, 0, work, budget.allocations, &budget);
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) s.annotate_error(*error, index);
+    return result;
+}
 
 ScalarResult DocumentReader::stream_scalar_path(
     std::uint64_t id, std::span<const std::uint64_t> path, std::ostream& output) const {

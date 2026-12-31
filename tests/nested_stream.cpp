@@ -268,6 +268,58 @@ void whole(const Bytes& bytes, std::optional<Code> expected = {}, std::uint64_t 
 const auto collections = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,25,0,
     2,1,18,1,'m',2,19,1,'s',2,1,7,1,3,1,1,5,1,65,2,8,2,3,1,1,3,2,0,1});
 
+// 6.2.6. Independent list-registry.md, first example.
+void list_paths() {
+    using Layout = SequenceLayout;
+    const auto golden = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,1,34,0,0,
+        1,0,1,10,0,0,0,1,2,5,5,1,115,9,3,1,110,
+        0,1,16,8,2,9,2,0,1,5,1,65});
+    const auto body = literal({2,9,2,0,1,5,1,65});
+    const std::array items{RecordValueInput{Type::record,body}};
+    const std::array registry{FieldDefinition{5,"s",Type::string},FieldDefinition{9,"n",Type::unsigned_integer}};
+    check(std::get<Bytes>(encode_registered_sequence(Profile::standard,Layout::heterogeneous,
+        Type::record,items,registry,{1,1,1,1,1})) == golden,"list registry wire");
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(golden));
+    std::ostringstream output;
+    auto info = std::get<Info>(reader.stream_list_scalar_path(0,Path{5},output));
+    check(info && info->type == Type::string && info->length == 1 && output.str()=="A","list record");
+    check(!std::get<Info>(reader.stream_list_scalar_path(0,Path{6},output)) &&
+          !std::get<Info>(reader.stream_list_scalar_path(1,{},output)) && output.str()=="A","missing");
+    const auto dynamic = literal({1,7,4,25,5,1,65});
+    const std::array rows{RecordValueInput{Type::record,dynamic},RecordValueInput{Type::record,dynamic}};
+    const std::array definitions{FieldDefinition{7,"x",Type::dynamic}};
+    for (auto layout : {Layout::heterogeneous,Layout::variable,Layout::fixed,Layout::adaptive,Layout::offsets}) {
+        auto wire = std::get<Bytes>(encode_registered_sequence(Profile::standard,layout,Type::record,
+            rows,definitions,{1,1,1,1,1}));
+        for (auto interval : {0u,1u}) {
+            ReadLimits limits;
+            limits.list_checkpoint_interval = interval;
+            auto source = std::get<DocumentReader>(DocumentReader::open_memory(wire,limits));
+            std::ostringstream out;
+            auto value = std::get<Info>(source.stream_list_scalar_path(1,Path{7,0},out));
+            check(value && value->type==Type::string && out.str()=="A","dynamic union in list");
+        }
+        for (auto tag : {27,255}) {
+            wire[wire.size()-4] = static_cast<std::byte>(tag);
+            auto source = std::get<DocumentReader>(DocumentReader::open_memory(wire));
+            auto error = std::get<DocumentError>(source.stream_list_scalar_path(1,Path{7,0},output));
+            check(error.code==Code::unsupported_feature && error.path.logical_index==1 &&
+                  error.offset==wire.size()-4,"bad actual tag");
+            check(std::get<Info>(source.stream_list_scalar_path(0,Path{7,0},output)).has_value(),
+                  "unrelated ordinal excluded");
+        }
+    }
+    const std::array nullable{RecordValueInput{Type::null,{}},RecordValueInput{Type::bytes,{}}};
+    auto encoded = std::get<Bytes>(encode_sequence(Profile::standard,Layout::offsets,Type::bytes,
+        nullable,{1,1,1,1,1}));
+    auto source = std::get<DocumentReader>(DocumentReader::open_memory(encoded));
+    check(std::get<Info>(source.stream_list_scalar_path(0,{},output))->type==Type::null &&
+          std::get<Info>(source.stream_list_scalar_path(1,{},output))->type==Type::bytes,"validity bit");
+    auto fields = std::get<DocumentReader>(DocumentReader::open_memory(list));
+    check(std::get<DocumentError>(fields.stream_list_scalar_path(0,{},output)).code==
+          Code::unsupported_feature,"reject fields");
+}
+
 void verified_paths() {
     auto run = [](const Bytes& bytes, std::uint64_t id, Path path, std::string expected,
                   ReadLimits limits = {}) {
@@ -2235,6 +2287,7 @@ int main(int argc, char** argv) {
     identities();
     collection_limits();
     verified_paths();
+    list_paths();
     verified_limits();
     check(argc>=2,"collection scratch");
     registered_imports(argv[1]);

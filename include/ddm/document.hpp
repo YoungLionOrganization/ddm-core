@@ -351,6 +351,11 @@ public:
     // Discard output on error, including errors after the selected leaf.
     [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_scalar_path(
         std::uint64_t id, std::span<const std::uint64_t> path, std::ostream& output) const;
+    // Standard list modes 0–4. Verify the selected item including siblings,
+    // not other items. An empty path selects a scalar item. Discard output
+    // on error, even when the requested scalar was already written.
+    [[nodiscard]] DocumentResult<std::optional<ScalarFieldInfo>> stream_list_scalar_path(
+        std::uint64_t index, std::span<const std::uint64_t> path, std::ostream& output) const;
     // As above, consuming all remaining frames of one known-size root
     // on success, including a missing path. No seeks or lookahead.
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_path(
