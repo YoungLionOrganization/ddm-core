@@ -254,6 +254,15 @@ struct StandardFieldEdit {
     const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
     std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// POSIX cooperative compare and replace. Borrow the entire expected file
+// unchanged until return. Conflict means stale contents or a busy directory.
+// Writers must share the MappedEdit directory lock protocol. Windows returns
+// unsupported_feature. See docs/CONDITIONAL-FIELDS.md for retry semantics.
+[[nodiscard]] DocumentResult<WidthPlanOutcome> commit_standard_fields_if_unchanged(
+    const std::filesystem::path& target, std::span<const std::byte> expected,
+    StandardFieldEdit edit, WidthGrowthPolicy policy,
+    std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Same publication and caller requirements as commit_standard_fields.
 // Replace one or more present root STRING or BYTES fields. Strict caps each
 // replacement at its original byte length. value_grow permits larger values.

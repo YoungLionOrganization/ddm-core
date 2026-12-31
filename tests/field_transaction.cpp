@@ -159,6 +159,57 @@ void segments(const Path& path) {
     CHECK(std::filesystem::remove(target));
 }
 
+void conditional_fields(const Path& path) {
+    using enum DocumentErrorCode;
+    const auto baseline = original();
+    store(path, baseline);
+    const Bytes value(5, B{7});
+    const std::array changes{FieldMutation{1, value}};
+    const auto commit = [&](std::span<const B> expected, ReadLimits limits = {}) {
+        return commit_standard_fields_if_unchanged(path, expected, {{}, {}, changes},
+                                                    WidthGrowthPolicy::reject, 1024, limits);
+    };
+#ifdef _WIN32
+    CHECK(std::get<DocumentError>(commit(baseline)).code == unsupported_feature);
+    CHECK(load(path) == baseline);
+#else
+    auto retained = take(FileSource::open(path));
+    CHECK(std::get<DocumentError>(commit({})).code == conflict);
+    CHECK(std::get<DocumentError>(commit(std::span{baseline}.first(41))).code == conflict);
+    auto stale = baseline;
+    stale.back() = B{1};
+    CHECK(std::get<DocumentError>(commit(stale)).code == conflict);
+    const std::array bad{FieldMutation{99, value}};
+    CHECK(std::get<DocumentError>(commit_standard_fields_if_unchanged(
+        path, baseline, {{}, {}, bad}, WidthGrowthPolicy::reject)).code == invalid_structure);
+    for (auto cap : {&OperationLimits::max_work, &OperationLimits::max_input_bytes,
+                     &OperationLimits::max_live_allocated_bytes, &OperationLimits::max_output_bytes,
+                     &OperationLimits::max_temp_storage_bytes}) {
+        OperationLimits budget;
+        budget.*cap = baseline.size() - 1;
+        ReadLimits limits;
+        limits.context = std::make_shared<OperationContext>(budget);
+        CHECK(std::get<DocumentError>(commit(baseline, limits)).code == resource_limit);
+        const auto usage = limits.context->usage();
+        CHECK(!usage.temp_storage_bytes && !usage.live_allocated_bytes);
+        if (cap == &OperationLimits::max_work) CHECK(!usage.output_bytes);
+    }
+    CancellationToken token;
+    token.cancel();
+    ReadLimits limits;
+    limits.context = std::make_shared<OperationContext>(OperationLimits{}, token);
+    CHECK(std::get<DocumentError>(commit(baseline, limits)).code == cancelled);
+    CHECK(load(path) == baseline);
+    CHECK(take(commit(baseline)).total_bytes == baseline.size());
+    auto expected = baseline;
+    std::copy(value.begin(), value.end(), expected.begin() + 35);
+    CHECK(std::get<DocumentError>(commit(baseline)).code == conflict);
+    CHECK(load(path) == expected);
+    Bytes old(baseline.size());
+    CHECK(!retained.read_at(0, old) && old == baseline);
+#endif
+}
+
 void success(const Path& path) {
     auto expected = original();
     store(path, expected);
@@ -382,6 +433,7 @@ int main(int argc, char** argv) {
     const auto path = dir / "data.ddm";
     CHECK(std::get<DocumentError>(commit_standard_fields(path, {}, WidthGrowthPolicy::reject)).code ==
           DocumentErrorCode::io_error);
+    conditional_fields(path);
     success(path);
     rollback(path);
     envelopes(path);

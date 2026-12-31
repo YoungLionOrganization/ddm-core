@@ -3,6 +3,7 @@
 #include "ddm/mapped_edit.hpp"
 #include "ddm/storage.hpp"
 #include "error_boundary.hpp"
+#include "directory_lock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,7 +14,6 @@
 #define NOMINMAX
 #include <windows.h>
 #elif !defined(_WIN32)
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -64,28 +64,6 @@ std::shared_ptr<void> map_private(const std::filesystem::path& path, std::size_t
 
 }  // namespace
 
-
-#ifndef _WIN32
-namespace {
-// Cooperative publication only. The controlled directory remains stable
-// through validation, comparison, rename and (if requested) directory sync.
-struct DirectoryLock {
-    int fd = -1;
-    explicit DirectoryLock(const std::filesystem::path& target) {
-        fd = ::open(target.has_parent_path() ? target.parent_path().c_str() : ".",
-                    O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd < 0) throw failure(Code::io_error);
-        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-            const auto code = errno == EWOULDBLOCK ? Code::conflict : Code::unsupported_feature;
-            close(fd);
-            throw failure(code);
-        }
-    }
-    ~DirectoryLock() { close(fd); }
-};
-}  // namespace
-#endif
-
 struct MappedEdit::Snapshot {
 #ifndef _WIN32
     int fd = -1;
@@ -128,7 +106,7 @@ DocumentResult<MappedEdit> MappedEdit::open_conditional(
 #else
     return detail::translate_document_result([&]() -> DocumentResult<MappedEdit> {
         detail::context_checkpoint(context);
-        DirectoryLock lock(source);
+        detail::DirectoryLock lock(source);
         MappedEdit edit(max_bytes, context);
         edit.snapshot_ = std::make_shared<Snapshot>();
         auto& snapshot = *edit.snapshot_;
@@ -188,7 +166,7 @@ std::optional<DocumentError> MappedEdit::commit(
 #ifdef _WIN32
             if (policy == EditPolicy::replace_if_unchanged) return failure(Code::unsupported_feature);
 #else
-            DirectoryLock lock(target);
+            detail::DirectoryLock lock(target);
             if (policy == EditPolicy::replace_if_unchanged && !snapshot_->matches(target, limits.context)) {
                 return failure(Code::conflict);
             }

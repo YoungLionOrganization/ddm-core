@@ -5,6 +5,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
 #include "error_boundary.hpp"
+#include "directory_lock.hpp"
 #include "stream_io.hpp"
 #include "scalar_stream.hpp"
 #include "ddm/writer.hpp"
@@ -325,7 +326,8 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
 
 static DocumentResult<WidthPlanOutcome> commit_field_transaction(
     const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
-    std::size_t max_bytes, ReadLimits limits, std::optional<ValueGrowthPolicy> growth) {
+    std::size_t max_bytes, ReadLimits limits, std::optional<ValueGrowthPolicy> growth,
+    std::optional<std::span<const std::byte>> expected = std::nullopt) {
     return detail::translate_document_result([&]() -> DocumentResult<WidthPlanOutcome> {
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
@@ -333,7 +335,14 @@ static DocumentResult<WidthPlanOutcome> commit_field_transaction(
         if (policy != WidthGrowthPolicy::reject && policy != WidthGrowthPolicy::reencode) {
             return DocumentError{Code::invalid_structure, 0, {}};
         }
-        if (!valid_destination(target) || !std::filesystem::is_regular_file(std::filesystem::symlink_status(target))) {
+        if (!valid_destination(target)) return io_error();
+#ifdef _WIN32
+        if (expected) return DocumentError{Code::unsupported_feature, 0, {}};
+#else
+        std::optional<detail::DirectoryLock> lock;
+        if (expected) lock.emplace(target);
+#endif
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(target))) {
             return io_error();
         }
 
@@ -345,6 +354,9 @@ static DocumentResult<WidthPlanOutcome> commit_field_transaction(
             auto opened = FileSource::open(target, limits);
             if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
             auto& source = std::get<FileSource>(opened);
+            if (expected && expected->size() != source.size()) {
+                return DocumentError{Code::conflict, 0, {}};
+            }
             if (source.size() > std::vector<std::byte>{}.max_size() ||
                 (context && source.size() > context->remaining().input_bytes)) {
                 return DocumentError{Code::resource_limit, 0, {}};
@@ -353,6 +365,11 @@ static DocumentResult<WidthPlanOutcome> commit_field_transaction(
             detail::require_status(status);
             std::vector<std::byte> original(static_cast<std::size_t>(source.size()));
             if (auto error = source.read_at(0, original)) return *error;
+
+            if (expected) {
+                if (context) detail::require_status(context->charge_work(original.size()));
+                if (!std::ranges::equal(original, *expected)) return DocumentError{Code::conflict, 0, {}};
+            }
 
             auto planned = detail::plan_standard_fields_edit(original, edit.declarations, edit.renames,
                                                               edit.changes, policy, max_bytes, limits, {}, {}, growth);
@@ -383,6 +400,12 @@ DocumentResult<WidthPlanOutcome> commit_standard_fields(
     const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
     std::size_t max_bytes, ReadLimits limits) {
     return commit_field_transaction(target, edit, policy, max_bytes, std::move(limits), std::nullopt);
+}
+
+DocumentResult<WidthPlanOutcome> commit_standard_fields_if_unchanged(
+    const std::filesystem::path& target, std::span<const std::byte> expected,
+    StandardFieldEdit edit, WidthGrowthPolicy policy, std::size_t max_bytes, ReadLimits limits) {
+    return commit_field_transaction(target, edit, policy, max_bytes, std::move(limits), std::nullopt, expected);
 }
 
 DocumentResult<WidthPlanOutcome> replace_standard_fields(
