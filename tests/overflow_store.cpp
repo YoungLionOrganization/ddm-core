@@ -338,6 +338,39 @@ void compaction_limits() {
     CHECK(failure(tight->compact(4)) == Code::resource_limit && tight->space().allocated_bytes == 4);
 }
 
+void fragmented_rollback() {
+    auto probe = OperationContext::create();
+    auto sample = take(OverflowStore::create(3, 6, probe));
+    const auto base = probe->usage().live_allocated_bytes;
+    auto ctx = OperationContext::create({.max_live_allocated_bytes = base + 12});
+    auto store = take(OverflowStore::create(3, 6, ctx));
+    const Bytes pair{B{1}, B{2}};
+    const auto first = take(store->allocate(pair));
+    const auto old = take(store->allocate(pair));
+    const auto last = take(store->allocate(pair));
+    CHECK(take(store->compact(6)) == 6);
+    const Bytes changed{B{3}, B{4}};
+    const auto fresh = take(store->replace(old, changed));
+    // Six packed bytes plus two private bytes fit. A second six-byte
+    // destination would require fourteen live payload bytes.
+    CHECK(failure(store->compact(6)) == Code::resource_limit);
+    const auto stats = store->space();
+    CHECK(stats.allocated_bytes == 8 && stats.fragmented_bytes == 2 && stats.free_bytes == 0);
+    CHECK(ctx->usage().live_allocated_bytes == base + 8 && ctx->usage().retained_bytes == 8);
+    CHECK(failure(store->size(old)) == Code::conflict);
+    verify(*store, first, pair);
+    verify(*store, last, pair);
+    verify(*store, fresh, changed);
+    CHECK(!store->release(fresh));
+    CHECK(take(store->compact(4)) == 4 && store->space().allocated_bytes == 4);
+    CHECK(ctx->usage().live_allocated_bytes == base + 4);
+    CHECK(!store->release(last) && !store->release(first));
+    CHECK(store->space().allocated_bytes == 0 && store->space().free_bytes == 6);
+    CHECK(!ctx->usage().retained_bytes);
+    store.reset();
+    CHECK(!ctx->usage().live_allocated_bytes);
+}
+
 void model() {
     auto store = take(OverflowStore::create(8, 64));
     std::array<Bytes, 8> values;
@@ -381,6 +414,7 @@ int main() {
     model();
     compaction();
     compaction_limits();
+    fragmented_rollback();
     lifetime();
     rollback();
     pin_copy_and_reuse_failure();
