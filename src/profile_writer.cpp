@@ -1357,9 +1357,10 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list(
                                         policy, std::move(limits));
 }
 
-DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
+static DocumentResult<std::vector<std::byte>> edit_standard_list(
     std::span<const std::byte> source, std::span<const ListMutation> mutations,
-    SequenceBudgets budgets, WidthGrowthPolicy policy, ReadLimits limits) {
+    SequenceBudgets budgets, WidthGrowthPolicy policy, ReadLimits limits,
+    std::optional<SequenceLayout> target) {
     const auto max_output_bytes = budgets.max_output_bytes;
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         using Code = DocumentErrorCode;
@@ -1393,7 +1394,12 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
             default: return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
         }
 
-        const auto declared_type = reader.list_element_type().value_or(ValueType::null);
+        if (target && (*target < SequenceLayout::heterogeneous || *target > SequenceLayout::offsets))
+            return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+        // Explicit conversions accept mixed intermediate states. Apply
+        // the requested layout after the last edit and guard.
+        if (target) target_layout = SequenceLayout::heterogeneous;
+        auto declared_type = reader.list_element_type().value_or(ValueType::null);
         detail::ListScratch scratch;
         const auto loaded = scratch.load(reader, budgets.max_materialized_bytes);
         if (const auto* err = std::get_if<DocumentError>(&loaded)) {
@@ -1636,6 +1642,29 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
             }
         }
 
+        if (target) {
+            // Only the final sequence needs to fit the requested layout.
+            // A later edit may remove a transient mismatch.
+            target_layout = *target;
+            work(items.size());
+            bool present = false, has_null = false;
+            for (const auto& item : items) {
+                detail::context_checkpoint(limits.context);
+                if (item.type == ValueType::null) {
+                    has_null = true;
+                    continue;
+                }
+                if (!present) declared_type = item.type;
+                present = true;
+                if (const auto err = check_homogeneous(item, false)) return *err;
+            }
+            if (!present && target_layout == SequenceLayout::heterogeneous && reader.list_element_type())
+                return DocumentError{Code::invalid_structure, info.header_bytes, std::nullopt};
+            if (target_layout != SequenceLayout::heterogeneous && target_layout != SequenceLayout::offsets &&
+                declared_type != ValueType::null && has_null)
+                return DocumentError{Code::invalid_structure, info.header_bytes, std::nullopt};
+        }
+
         std::vector<FieldDefinition> out_registry;
         const auto& stored_registry = reader.field_registry();
         if (limits.context) {
@@ -1876,6 +1905,18 @@ DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
             Profile::standard, target_layout, declared_type, items, {},
             candidate, max_output_bytes, features, limits.context, reader.version(), limits);
     });
+}
+
+DocumentResult<std::vector<std::byte>> mutate_standard_list_bounded(
+    std::span<const std::byte> source, std::span<const ListMutation> mutations,
+    SequenceBudgets budgets, WidthGrowthPolicy policy, ReadLimits limits) {
+    return edit_standard_list(source, mutations, budgets, policy, std::move(limits), std::nullopt);
+}
+
+DocumentResult<std::vector<std::byte>> mutate_standard_list_as(
+    std::span<const std::byte> source, std::span<const ListMutation> mutations,
+    SequenceLayout target, SequenceBudgets budgets, WidthGrowthPolicy policy, ReadLimits limits) {
+    return edit_standard_list(source, mutations, budgets, policy, std::move(limits), target);
 }
 
 }  // namespace ddm

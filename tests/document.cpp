@@ -3523,6 +3523,18 @@ void test_ordered_list_edits() {
     for (auto mode : {Layout::heterogeneous,Layout::variable,Layout::fixed,Layout::adaptive,Layout::offsets}) {
         auto packed=std::get<Bytes>(ddm::repack_sequence(source,ddm::Profile::standard,mode));
         auto edited=std::get<Bytes>(ddm::mutate_standard_list(packed,append));
+        for (auto target : {Layout::heterogeneous,Layout::variable,Layout::fixed,Layout::adaptive,Layout::offsets}) {
+            const auto before = packed;
+            const auto converted = std::get<Bytes>(ddm::mutate_standard_list_as(packed,append,target));
+            auto result = std::get<DocumentReader>(DocumentReader::open_memory(converted));
+            auto rows = std::get<std::vector<ddm::FieldValue>>(result.list_values());
+            check(packed==before && converted[50]==static_cast<B>(target) &&
+                  std::equal(ordered.begin(),ordered.begin()+50,converted.begin()) &&
+                  !result.validate_all() && rows.size()==2 && rows[0].type==Type::record &&
+                  rows[1].type==Type::record && rows[0].bytes==first && rows[1].bytes==second,
+                  "6.2.7 atomic registered conversion");
+            if (target==mode) check(converted==edited,"explicit source layout");
+        }
         check(edited.size()>50 && std::equal(ordered.begin(),ordered.begin()+50,edited.begin()) &&
               edited[50]==static_cast<B>(mode),"ordered list edit header");
         auto reader=std::get<DocumentReader>(DocumentReader::open_memory(edited));

@@ -584,4 +584,13 @@ struct ListMutation {
     SequenceBudgets budgets, WidthGrowthPolicy policy = WidthGrowthPolicy::reencode,
     ReadLimits limits = {});
 
+// Apply the batch in logical order and encode only the final Standard
+// layout (0–4). Per-edit fallback flags cannot override this target.
+// Present values determine the common type. Without them a declared
+// type survives, so conversion to an untyped mode 0 can fail.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> mutate_standard_list_as(
+    std::span<const std::byte> source, std::span<const ListMutation> mutations,
+    SequenceLayout target, SequenceBudgets budgets = {},
+    WidthGrowthPolicy policy = WidthGrowthPolicy::reencode, ReadLimits limits = {});
+
 }  // namespace ddm
