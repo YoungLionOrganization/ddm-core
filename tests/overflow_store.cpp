@@ -102,6 +102,33 @@ void budgets() {
     CHECK(failure(bounded->allocate(bytes)) == Code::resource_limit);
 }
 
+void transfer_limits() {
+    auto ctx = OperationContext::create({.max_input_bytes = 3, .max_output_bytes = 3});
+    auto store = take(OverflowStore::create(2, 6, ctx));
+    const Bytes abc{B{65}, B{66}, B{67}};
+    const auto first = take(store->allocate(abc));
+    CHECK(failure(store->replace(first, Bytes(1))) == Code::resource_limit);
+    CHECK(failure(store->allocate(Bytes(1))) == Code::resource_limit);
+    const auto second = take(store->allocate({}));
+    CHECK(second.id() == 2);
+    verify(*store, first, abc);
+    Bytes out(1, B{42});
+    CHECK(store->read(first, 0, out)->code == Code::resource_limit && out.front() == B{42});
+    CHECK(ctx->usage().input_bytes == 3 && ctx->usage().output_bytes == 3);
+    const auto cleared = take(store->replace(first, {}));
+    CHECK(!take(store->size(cleared)) && !ctx->usage().retained_bytes);
+    store.reset();
+    CHECK(!ctx->usage().live_allocated_bytes);
+
+    // Even after destruction, a new store with identical numbers cannot
+    // adopt a handle issued by the old one.
+    auto fresh = take(OverflowStore::create(1, 3));
+    const auto current = take(fresh->allocate(abc));
+    CHECK(current.id() == first.id() && current.generation() == first.generation());
+    CHECK(failure(fresh->replace(first, {})) == Code::conflict);
+    verify(*fresh, current, abc);
+}
+
 void model() {
     auto store = take(OverflowStore::create(8, 64));
     std::array<Bytes, 8> values;
@@ -132,5 +159,6 @@ void model() {
 int main() {
     boundaries();
     budgets();
+    transfer_limits();
     model();
 }
