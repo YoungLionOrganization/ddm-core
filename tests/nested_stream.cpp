@@ -249,6 +249,54 @@ void whole(const Bytes& bytes, std::optional<Code> expected = {}, std::uint64_t 
 const auto collections = literal({68,68,77,0,1,1,1,0,1,1,1,1,1,0,25,0,
     2,1,18,1,'m',2,19,1,'s',2,1,7,1,3,1,1,5,1,65,2,8,2,3,1,1,3,2,0,1});
 
+void verified_paths() {
+    auto run = [](const Bytes& bytes, std::uint64_t id, Path path, std::string expected,
+                  ReadLimits limits = {}) {
+        Forward source(bytes);
+        std::istream input(&source);
+        std::ostringstream output;
+        limits.max_value_bytes = 1;
+        auto result = DocumentReader::read_verified_scalar_path(input, bytes.size(), id, path, output, limits);
+        check(output.str() == expected, "verified output");
+        if (std::holds_alternative<Info>(result)) check(input.get() == '!', "verified boundary");
+        return result;
+    };
+    auto select = [&](const Bytes& bytes, std::uint64_t id, Path path, Type type, std::string expected) {
+        auto info = std::get<Info>(run(bytes, id, path, expected));
+        check(info && info->type == type && info->length == expected.size(), "verified metadata");
+    };
+    select(collections, 1, {0}, Type::unsigned_integer, "\1");
+    select(collections, 1, {1}, Type::string, "A");
+    select(collections, 2, {1}, Type::unsigned_integer, std::string("\0\1", 2));
+    select(list, 1, {1,0}, Type::string, "A");
+    select(record, 1, {2}, Type::unsigned_integer, "\t");
+    select(record, 3, {0}, Type::boolean, "\1");
+    select(tagged, 1, {}, Type::unsigned_integer, "*");
+    auto empty = list;
+    empty.pop_back();
+    empty[23] = std::byte{9};
+    empty[29] = std::byte{3};
+    empty[32] = std::byte{0};
+    select(empty, 1, {1,0}, Type::string, "");
+    check(!std::get<Info>(run(list, 9, {}, "")) &&
+          !std::get<Info>(run(record, 1, {3}, "")), "validated absence");
+    auto duplicate = collections;
+    duplicate[43] = std::byte{1};
+    duplicate[44] = std::byte{0};
+    for (auto id : {1u, 9u}) {
+        auto error = std::get<DocumentError>(run(duplicate, id, {1}, id == 1 ? "A" : ""));
+        check(error.code == Code::invalid_structure && error.offset == 43 && error.field_id == 2,
+              "later duplicate invalidates projection");
+    }
+    auto malformed = list;
+    malformed.back() = std::byte{255};
+    auto error = std::get<DocumentError>(run(malformed, 1, {0}, "*"));
+    check(error.code == Code::invalid_utf8 && error.offset == 33 && error.field_id == 1,
+          "validate unselected sibling");
+    check(std::get<DocumentError>(run(list, 1, {0,0}, "")).code == Code::invalid_structure,
+          "path through scalar");
+}
+
 void collection_cases() {
     expect_path(collections,1,{1},Type::string,"A");
     expect_path(collections,1,{0},Type::unsigned_integer,"\1");
@@ -2119,6 +2167,7 @@ int main(int argc, char** argv) {
     collection_cases();
     identities();
     collection_limits();
+    verified_paths();
     check(argc>=2,"collection scratch");
     registered_imports(argv[1]);
     large_registered(argv[1],argc>2 ? std::stoull(argv[2]) : 131075);

@@ -4021,7 +4021,7 @@ struct DocumentReader::State {
     using IdentityIndex = std::map<ScalarIdentity, std::vector<Byte>>;
 
     void remember_identity(IdentityIndex& index, ValidationBudget& budget,
-                           ValueType type, Extent extent) const {
+                           ValueType type, Extent extent, std::ostream* output) const {
         const auto [offset, length] = extent;
         budget.index_entry(offset);
         budget.allocate(length, offset);
@@ -4031,7 +4031,7 @@ struct DocumentReader::State {
         }
         if (length > std::vector<Byte>{}.max_size()) fail(Code::resource_limit, offset);
         std::vector<Byte> bytes(static_cast<std::size_t>(length));
-        stream_extent(extent, nullptr, type, bytes);
+        stream_extent(extent, output, type, bytes);
         checkpoint(offset);
         const auto identity = scalar_identity({0, type, offset, bytes});
         if (!index.emplace(identity, std::move(bytes)).second) fail(Code::invalid_structure, offset);
@@ -4087,12 +4087,14 @@ struct DocumentReader::State {
             fail(Code::unsupported_feature, cursor);
         const auto type = base_type(declared);
         const auto payload_size = end - cursor;
+        if (output && !path.empty() && (identities || !composite(type)))
+            fail(Code::invalid_structure, cursor);
         if (identities && full) {
-            remember_identity(*identities, *full, detail::identity_type(type, payload_size, cursor), {cursor, payload_size});
-            return std::nullopt;
+            remember_identity(*identities, *full, detail::identity_type(type, payload_size, cursor),
+                              {cursor, payload_size}, output);
+            return ScalarFieldInfo{declared, payload_size};
         }
-        if (identities && !path.empty()) fail(Code::invalid_structure, cursor);
-        if (full ? !composite(type) : path.empty()) {
+        if (output ? path.empty() : !composite(type)) {
             const auto scalar = identities ? detail::identity_type(type, payload_size, cursor)
                                            : detail::scalar_type(type, payload_size, cursor);
             if (limits.context) detail::require_status(limits.context->charge_work(payload_size), cursor);
@@ -4135,10 +4137,15 @@ struct DocumentReader::State {
             const auto length = next(length_width);
             if (length > end - cursor) fail(Code::truncated_input, cursor);
             if (!admitted_type_number(child)) fail(Code::unsupported_feature, cursor);
-            if (full || key == path.front()) {
+            // Only the matching branch inherits the sink. Full validation
+            // still traverses all siblings without replacing the selection.
+            const bool selected = output && key == path.front();
+            if (full || selected) {
                 const bool identity = type == ValueType::set || (pairs && i % 2 == 0);
-                result = walk_field(child, {cursor, length}, full ? path : path.subspan(1),
-                                    output, depth + 1, work, index_bytes, full, identity ? &members : nullptr);
+                auto info = walk_field(child, {cursor, length}, selected ? path.subspan(1) : path,
+                                       selected ? output : nullptr, depth + 1, work, index_bytes,
+                                       full, identity ? &members : nullptr);
+                if (selected) result = info;
             } else if (forward) {
                 stream_extent({cursor, length}, nullptr);
             }
@@ -4936,7 +4943,28 @@ std::optional<DocumentError> DocumentReader::validate_scalar_fields() const {
     return validate_fields_impl(false);
 }
 
-std::optional<DocumentError> DocumentReader::validate_fields_impl(bool nested) const {
+struct DocumentReader::Projection {
+    std::uint64_t id;
+    std::span<const std::uint64_t> path;
+    std::ostream& output;
+    std::optional<ScalarFieldInfo> selected;
+};
+
+ScalarResult DocumentReader::read_verified_scalar_path(
+    std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+    std::span<const std::uint64_t> path, std::ostream& output, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> ScalarResult {
+        detail::StreamReadCursor cursor(input);
+        auto opened = State::open_forward(cursor, file_bytes, std::move(limits));
+        if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
+        Projection request{id, path, output, {}};
+        if (auto error = std::get<DocumentReader>(opened).validate_fields_impl(true, &request))
+            return *error;
+        return request.selected;
+    });
+}
+
+std::optional<DocumentError> DocumentReader::validate_fields_impl(bool nested, Projection* projection) const {
     const auto state = state_;
     auto result = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         state->checkpoint();
@@ -4946,11 +4974,17 @@ std::optional<DocumentError> DocumentReader::validate_fields_impl(bool nested) c
         auto budget = ValidationBudget::create(limits.max_validation_bytes, limits.max_validation_nodes,
                                                 limits.max_reader_allocation_bytes, limits.context);
         auto work = limits.max_canonical_work;
-        static_cast<void>(state->scan(std::nullopt, [&](auto, auto raw, auto offset, auto length) {
+        if (projection && projection->path.size() > std::min<std::size_t>(limits.max_value_depth, 256))
+            fail(Code::resource_limit, state->body);
+        static_cast<void>(state->scan(std::nullopt, [&](auto id, auto raw, auto offset, auto length) {
             // Child extents are already contained in this root payload.
             ValidationBudget::spend(budget.bytes, length, offset);
             if (nested) {
-                state->walk_field(raw, {offset, length}, {}, nullptr, 0, work, budget.allocations, &budget);
+                const bool selected = projection && projection->id == id;
+                auto info = state->walk_field(raw, {offset, length},
+                    selected ? projection->path : std::span<const std::uint64_t>{},
+                    selected ? &projection->output : nullptr, 0, work, budget.allocations, &budget);
+                if (selected) projection->selected = info;
                 return true;
             }
             budget.visit(offset);

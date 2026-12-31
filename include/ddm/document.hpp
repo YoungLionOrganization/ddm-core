@@ -356,6 +356,12 @@ public:
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_path(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
         std::span<const std::uint64_t> path, std::ostream& output, ReadLimits limits = {});
+    // Project one scalar while validating the entire supported field root
+    // as in validate_streamed_fields. Output is provisional until success.
+    // A valid missing path returns an empty optional after full validation.
+    [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_verified_scalar_path(
+        std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
+        std::span<const std::uint64_t> path, std::ostream& output, ReadLimits limits = {});
     // Consume one known-size root, checking all framing and the selected value.
     [[nodiscard]] static DocumentResult<std::optional<ScalarFieldInfo>> read_streamed_scalar_field(
         std::istream& input, std::uint64_t file_bytes, std::uint64_t id,
@@ -499,7 +505,8 @@ private:
     struct ReferenceCollector;
     friend class LazyReader;
     friend struct detail::ListScratch;
-    std::optional<DocumentError> validate_fields_impl(bool nested) const;
+    struct Projection;
+    std::optional<DocumentError> validate_fields_impl(bool nested, Projection* projection = nullptr) const;
     DocumentResult<std::optional<ScalarFieldInfo>> stream_field_impl(
         std::uint64_t id, std::ostream& output, bool bytes_only) const;
     static DocumentResult<std::optional<ScalarFieldInfo>> read_forward_field(
