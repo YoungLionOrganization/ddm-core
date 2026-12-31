@@ -3491,6 +3491,64 @@ void test_persistent_type_registry() {
           DocumentErrorCode::invalid_structure, "reject duplicate logical type identity");
 }
 
+// 6.2.7. Independent variable and fixed vectors in standard-list.md.
+void test_list_conversion_batch() {
+    using Bytes = std::vector<B>;
+    using Layout = ddm::SequenceLayout;
+    using Kind = ddm::ListMutationKind;
+    using Edit = ddm::ListMutation;
+    using Type = ddm::ValueType;
+    using Code = DocumentErrorCode;
+    const Bytes header{B{68},B{68},B{77},B{0},B{1},B{0},B{1},B{0},B{1},B{1},
+                       B{2},B{1},B{2},B{1},B{18},B{0},B{0},B{0}};
+    auto variable = header, fixed = header;
+    variable.insert(variable.end(),{B{1},B{2},B{0},B{3},B{1},B{0},B{255},B{2},B{0},B{0},B{1}});
+    fixed.insert(fixed.end(),{B{2},B{2},B{0},B{3},B{3},B{0},B{255},B{0},B{0},B{0},B{0},B{1}});
+    const auto uint = Type::unsigned_integer;
+    const Bytes a{B{255}}, b{B{0},B{1}}, padded{B{255},B{0},B{0}}, large{B{0},B{0},B{1}};
+    const std::array edits{Edit{Kind::replace,0,0,{uint,padded}},
+                           Edit{Kind::replace,1,0,{uint,large},ddm::RecordValueInput{uint,b}}};
+    const auto original = variable;
+    ddm::SequenceBudgets caps{2*sizeof(ddm::FieldValue)+3,fixed.size()};
+    check(std::get<Bytes>(ddm::mutate_standard_list_as(variable,edits,Layout::fixed,caps))==fixed,
+          "independent fixed encoding at exact caps");
+    for (int mode=0; mode<4; ++mode) {
+        auto limits = caps;
+        if (mode==0) --limits.max_output_bytes;
+        if (mode==1) --limits.max_materialized_bytes;
+        ddm::ReadLimits read;
+        read.context = ddm::OperationContext::create({.max_work=mode==2 ? 0u : UINT64_MAX});
+        if (mode==3) read.context->cancel();
+        auto result = ddm::mutate_standard_list_as(variable,edits,Layout::fixed,limits,
+            ddm::WidthGrowthPolicy::reject,read);
+        check(std::get<DocumentError>(result).code==(mode==3 ? Code::cancelled : Code::resource_limit) &&
+              !read.context->usage().live_allocated_bytes && variable==original,"conversion failure cleanup");
+    }
+    const Bytes longer{B{1},B{2},B{3},B{4}};
+    const std::array append{Edit{Kind::append,0,0,{uint,longer}}};
+    check(std::get<DocumentError>(ddm::mutate_standard_list(fixed,append)).code==Code::invalid_width,
+          "implicit fixed edit preserves stride");
+    auto result = std::get<Bytes>(ddm::mutate_standard_list_as(fixed,append,Layout::variable));
+    auto reader = std::get<DocumentReader>(DocumentReader::open_memory(result));
+    check(result[18]==B{1} && !reader.validate_all() &&
+          std::get<std::optional<ddm::FieldValue>>(reader.at(2))->bytes==longer,"fixed to variable");
+    const Edit mixed{Kind::append,0,0,{Type::string,b},{},true};
+    const std::array repair{mixed,Edit{Kind::erase,2,0,{},mixed.value}};
+    check(std::get<Bytes>(ddm::mutate_standard_list_as(variable,repair,Layout::variable))==variable,
+          "guard sees transient value");
+    auto stale = repair;
+    stale[1].expected = ddm::RecordValueInput{uint,a};
+    check(std::get<DocumentError>(ddm::mutate_standard_list_as(variable,stale,Layout::variable)).code==
+          Code::conflict && variable==original,"late conflict");
+    check(std::get<DocumentError>(ddm::mutate_standard_list_as(variable,std::array{mixed},Layout::variable)).code==
+          Code::invalid_structure,"explicit target wins over fallback");
+    check(std::get<DocumentError>(ddm::mutate_standard_list_as(variable,{},Layout::dictionary)).code==
+          Code::unsupported_feature,"reject packed target");
+    fixed.pop_back();
+    check(std::holds_alternative<DocumentError>(ddm::mutate_standard_list_as(fixed,
+          std::array{Edit{Kind::clear}},Layout::variable)),"clear cannot hide invalid input");
+}
+
 // 6.2.7.1. Independent list-registry.md and an ordered envelope derivative.
 void test_ordered_list_edits() {
     using Bytes = std::vector<B>;
@@ -3579,6 +3637,27 @@ void test_ordered_list_edits() {
     auto opaque=make_full(std::array{ddm::FeatureEnvelope{17,false,{}},registry});
     check(std::get<DocumentError>(ddm::mutate_standard_list(opaque,append)).code==
           DocumentErrorCode::unsupported_feature,"opaque growth rejected");
+    check(std::get<DocumentError>(ddm::mutate_standard_list_as(opaque,append,Layout::variable)).code==
+          DocumentErrorCode::unsupported_feature,"opaque conversion growth rejected");
+    const std::array empty{ddm::RecordValueInput{Type::string,{}}};
+    const auto text = std::get<Bytes>(ddm::encode_sequence(ddm::Profile::standard,Layout::variable,
+        Type::string,empty,{1,1,1,1,1}));
+    const std::array add_null{ddm::ListMutation{Kind::append,0,0,{Type::null,{}}}};
+    const auto nullable = std::get<Bytes>(ddm::mutate_standard_list_as(text,add_null,Layout::offsets));
+    auto valid = std::get<DocumentReader>(DocumentReader::open_memory(nullable));
+    auto slots = std::get<std::vector<ddm::FieldValue>>(valid.list_values());
+    check(slots.size()==2 && slots[0].type==Type::string && slots[0].bytes.empty() &&
+          slots[1].type==Type::null && !valid.validate_all(),"empty and null remain distinct");
+    check(std::get<DocumentError>(ddm::mutate_standard_list_as(nullable,{},Layout::variable)).code==
+          DocumentErrorCode::invalid_structure,"nullable requires bitmap");
+    for (auto kind : {Kind::clear,Kind::erase}) {
+        const std::array remove{ddm::ListMutation{kind}};
+        const auto typed = std::get<Bytes>(ddm::mutate_standard_list_as(nullable,remove,Layout::offsets));
+        auto retained = std::get<DocumentReader>(DocumentReader::open_memory(typed));
+        check(retained.list_element_type()==Type::string && !retained.validate_all() &&
+              std::get<DocumentError>(ddm::mutate_standard_list_as(nullable,remove,Layout::heterogeneous)).code==
+                  DocumentErrorCode::invalid_structure,"preserve empty or all-null declaration");
+    }
 }
 
 // 6.2.7.2. Equal output lengths isolate the cost of shifting item views.
@@ -4843,6 +4922,7 @@ int main(int argc, char** argv) {
     test_schema_capacity();
     test_registry_only_definitions();
     test_ordered_list_edits();
+    test_list_conversion_batch();
     test_list_edit_budgets();
     test_sequence_budgets();
     test_compressed_work();
