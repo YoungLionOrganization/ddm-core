@@ -133,6 +133,45 @@ void race(const fs::path& path, const Bytes& a, const Bytes& b, int rounds) {
             "retained handle changed");
 }
 
+// 5.2.7. Suspend a real conditional writer just before rename, while
+// its baseline still matches the file and only the lock prevents loss.
+int rename_barrier = -1;
+
+void field_race(const fs::path& path, const Bytes& a, const Bytes& b) {
+    require(!publish_document(path, a), "field baseline");
+    auto stale = std::get<MappedEdit>(MappedEdit::open_conditional(path));
+    int pair[2];
+    require(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "field barrier");
+    const auto change = [&](unsigned char fill) {
+        const Bytes payload(256 * 1024, static_cast<std::byte>(fill));
+        const std::array changes{FieldMutation{1, payload}};
+        return commit_standard_fields_if_unchanged(path, a, {{}, {}, changes}, WidthGrowthPolicy::reject);
+    };
+    const auto child = fork();
+    require(child >= 0, "fork field writer");
+    if (!child) {
+        alarm(10);
+        close(pair[0]);
+        rename_barrier = pair[1];
+        _exit(std::holds_alternative<WidthPlanOutcome>(change(0xaa)) ? 0 : 1);
+    }
+    close(pair[1]);
+    require(receive(pair[0]) == 'S', "writer staged");
+    require(observe(path, a, b) == a, "reader before rename");
+    require(std::get<DocumentError>(change(0x33)).code == DocumentErrorCode::conflict,
+            "second field writer must conflict");
+    auto blocked = stale.commit(path, EditPolicy::replace_if_unchanged);
+    require(blocked && blocked->code == DocumentErrorCode::conflict && stale.active(),
+            "mapped writer shares directory lock");
+    signal_peer(pair[0], 'R');
+    close(pair[0]);
+    reap(child);
+    require(observe(path, a, b) == b, "winning field snapshot");
+    auto outdated = stale.commit(path, EditPolicy::replace_if_unchanged);
+    require(outdated && outdated->code == DocumentErrorCode::conflict && stale.active() &&
+            observe(path, a, b) == b, "mapped writer detects field replacement");
+}
+
 void conditional(const fs::path& path, const Bytes& a, const Bytes& b) {
     require(!publish_document(path, a), "conditional baseline");
     auto stale = std::get<MappedEdit>(MappedEdit::open_conditional(path));
@@ -218,6 +257,10 @@ int __wrap_fsync(int fd) {
 }
 int __real_rename(const char*, const char*);
 int __wrap_rename(const char* from, const char* to) {
+    if (rename_barrier >= 0) {
+        signal_peer(rename_barrier, 'S');
+        require(receive(rename_barrier) == 'R', "resume field writer");
+    }
     checkpoint(Phase::staged);
     const int result = __real_rename(from, to);
     if (result == 0) checkpoint(Phase::visible);
@@ -237,11 +280,12 @@ int main(int argc, char** argv) {
     const auto b = candidate(0xaa);
     race(path, a, b, rounds);
     conditional(path, a, b);
+    field_race(path, a, b);
     for (auto point : {Phase::created, Phase::partial, Phase::written, Phase::flushed,
                        Phase::staged, Phase::visible, Phase::synced}) {
         interrupt(path, a, b, point);
     }
     require(fs::remove(path) && fs::remove(directory), "clean scratch directory");
-    std::printf("rounds=%d replacements=%d reader_checks=%d crashes=7 conflicts=2 bytes=%zu\n",
+    std::printf("rounds=%d replacements=%d reader_checks=%d crashes=7 conflicts=5 bytes=%zu\n",
                 rounds, rounds*2, rounds*6, a.size());
 }
