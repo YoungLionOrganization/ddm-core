@@ -234,6 +234,14 @@ struct StreamedSection {
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {},
     std::span<const FeatureEnvelope> features = {});
 
+// Append one required plaintext StandardDDM 1.1 field segment to a
+// validated 1.1 container. Publish only at a fresh name. Keep source
+// stable and control both directories. Failure can consume input.
+[[nodiscard]] std::optional<DocumentError> publish_new_segment(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t id, std::istream& input, std::uint64_t length, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Rewrite a verified container with a single replacement stored extent.
 // Keep the directory order, IDs, profiles, flags, envelopes and all other
 // stored bytes. Keep the source stable until publication completes.

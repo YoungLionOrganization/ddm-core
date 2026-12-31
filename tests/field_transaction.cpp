@@ -56,6 +56,90 @@ Bytes original() {
     return {bytes.begin(), bytes.end()};
 }
 
+// 5.2.4.4. A new segment owns its registry and resolves references in
+// the final directory, even when widening moves every old section.
+void segments(const Path& path) {
+    using enum DocumentErrorCode;
+    using enum WidthGrowthPolicy;
+    const auto data = original();
+    const Bytes opaque{B{0xff}, B{0}};
+    const Bytes link{B{0x44}, B{0x44}, B{0x4d}, B{0}, B{1}, B{1}, B{1}, B{0},
+        B{1}, B{1}, B{1}, B{1}, B{1}, B{0}, B{21}, B{0},
+        B{1}, B{1}, B{0x15}, B{1}, B{'r'}, B{1}, B{1}, B{1}, B{7}};
+    const std::array sections{ContainerSection{7, 1, true, data}, ContainerSection{8, 1, true, link},
+                              ContainerSection{9, 0xff, false, opaque}};
+    const std::array features{FeatureEnvelope{610, false, {B{42}}}};
+    const auto source = take(encode_container(sections, 2048, {}, features));
+    store(path, source);
+    const auto target = path.parent_path() / "next.ddm";
+    const auto append = [&](const Bytes& bytes, std::uint64_t id, WidthGrowthPolicy policy,
+                            ReadLimits limits = {}, std::size_t cap = 2048, bool short_input = false) {
+        struct Forward : std::streambuf {
+            explicit Forward(std::string& input) { setg(input.data(), input.data(), input.data()+input.size()); }
+        };
+        std::string input(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (!short_input) input.push_back('!');
+        Forward buffer(input);
+        std::istream stream(&buffer);
+        auto result = publish_new_segment(path, target, id, stream, bytes.size() + (short_input ? 1u : 0u),
+                                          policy, cap, limits);
+        if (!result) CHECK(stream.get() == '!');
+        if (result && (result->code == invalid_width || id == 7)) CHECK(stream.peek() == 'D');
+        CHECK(load(path) == source);
+        if (limits.context) {
+            CHECK(!limits.context->usage().live_allocated_bytes && !limits.context->usage().temp_storage_bytes);
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+            CHECK(entry.path() == path || entry.path() == target);
+        }
+        return result;
+    };
+    CHECK(append(link, 7, reencode)->code == invalid_structure);
+    CHECK(append(link, 256, reject)->code == invalid_width);
+    CHECK(append(link, 256, static_cast<WidthGrowthPolicy>(99))->code == invalid_structure);
+    CHECK(append(link, 256, reencode, {}, 2048, true).has_value());
+    auto bad = link;
+    bad.back() = B{99};
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    CHECK(append(bad, 256, reencode, limits).has_value());
+    CHECK(limits.context->usage().peak_temp_storage_bytes > source.size());
+    bad = link;
+    bad[5] = B{0};
+    CHECK(append(bad, 256, reencode).has_value());
+    CHECK(append(take(encode_blob({})), 256, reencode).has_value());
+    CHECK(append(link, 256, reencode, {}, source.size())->code == resource_limit);
+    limits.context = OperationContext::create({.max_temp_storage_bytes = 1});
+    CHECK(append(link, 256, reencode, limits)->code == resource_limit);
+    limits.context = OperationContext::create({.max_output_bytes = 1});
+    CHECK(append(link, 256, reencode, limits)->code == resource_limit);
+    limits.context = OperationContext::create();
+    limits.context->cancel();
+    CHECK(append(link, 256, reencode, limits)->code == cancelled);
+    CHECK(!std::filesystem::exists(target));
+    limits.context = OperationContext::create();
+    CHECK(!append(link, 256, reencode, limits));
+    const auto saved = load(target);
+    CHECK(limits.context->usage().output_bytes == saved.size());
+    CHECK(append(data, 10, reject)->code == destination_exists && load(target) == saved);
+    const auto before = take(DocumentReader::open_memory(source));
+    const auto after = take(DocumentReader::open_memory(saved));
+    CHECK(!after.validate_all() && after.info().id_width == 2 && after.sections().size() == 4);
+    CHECK(after.features().size() == 1 && after.features()[0].payload == features[0].payload);
+    CHECK(after.sections()[0].offset > before.sections()[0].offset);
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        CHECK(after.sections()[i].id == sections[i].id && after.sections()[i].required == sections[i].required);
+        CHECK(std::ranges::equal(take(after.section_bytes(sections[i].id))->bytes(), sections[i].document));
+    }
+    for (auto id : {8u, 256u}) {
+        auto child = take(after.section(id));
+        CHECK(child && child->info().id_width == 1 && child->field_definition(1)->name == "r");
+        auto resolved = take(child->resolve_reference(*take(child->field(1))));
+        CHECK(resolved.field_definition(1)->name == "data" && take(resolved.field(1))->bytes.size() == 5);
+    }
+    CHECK(std::filesystem::remove(target));
+}
+
 void success(const Path& path) {
     auto expected = original();
     store(path, expected);
@@ -283,6 +367,7 @@ int main(int argc, char** argv) {
     rollback(path);
     envelopes(path);
     growth(path);
+    segments(path);
     CHECK(std::filesystem::remove(path));
     CHECK(std::filesystem::remove(dir));
 }

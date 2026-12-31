@@ -688,9 +688,13 @@ std::optional<DocumentError> publish_standard_eof_fields(
     });
 }
 
-std::optional<DocumentError> publish_streamed_container(
+namespace {
+// Only segment creation supplies the prior directory widths. It requires
+// a fresh destination and validates the final child in its parent scope.
+std::optional<DocumentError> stage_container(
     const std::filesystem::path& target, std::span<const StreamedSection> sections,
-    std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features) {
+    std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features,
+    std::optional<MetadataWidths> baseline, WidthGrowthPolicy policy) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         using Code = DocumentErrorCode;
         const auto& context = limits.context;
@@ -708,12 +712,13 @@ std::optional<DocumentError> publish_streamed_container(
         auto [status, metadata] = OperationContext::AllocationLease::acquire(context, sections.size() * 128ULL);
         detail::require_status(status);
         const auto planned = detail::plan_container_extents(
-            sections, [](const auto& section) { return section.length; }, features, std::nullopt,
-            WidthGrowthPolicy::reencode, max_output_bytes, context);
+            sections, [](const auto& section) { return section.length; }, features, baseline,
+            policy, max_output_bytes, context);
         if (const auto* error = std::get_if<DocumentError>(&planned)) {
             return *error;
         }
         const auto& plan = std::get<WidthPlanOutcome>(planned);
+        if (plan.action == WidthPlanAction::reject) return plan.reason;
         const auto widths = plan.planned_widths;
         // The planner already checked each sum and product against max_output_bytes.
         const auto prefix = static_cast<std::size_t>(plan.header_bytes) + widths.length +
@@ -812,18 +817,31 @@ std::optional<DocumentError> publish_streamed_container(
             if (auto error = std::get<DocumentReader>(opened).validate_all()) {
                 return error;
             }
+            if (baseline) {
+                const auto id = sections.back().id;
+                auto child = std::get<DocumentReader>(opened).section(id);
+                if (auto* error = std::get_if<DocumentError>(&child)) return *error;
+                const auto& segment = std::get<std::optional<DocumentReader>>(child);
+                if (!segment || segment->version() != FormatVersion{1, 1} ||
+                    segment->profile() != Profile::standard || segment->root_kind() != RootKind::fields) {
+                    return DocumentError{Code::unsupported_feature, plan.total_bytes - sections.back().length, {}};
+                }
+            }
         }
-        return move_staged(staged, target, true, plan.total_bytes, context);
+        return move_staged(staged, target, !baseline, plan.total_bytes, context);
     });
 }
 
-std::optional<DocumentError> replace_streamed_section(
+std::optional<DocumentError> edit_streamed_container(
     const std::filesystem::path& source, const std::filesystem::path& target,
     std::uint64_t id, std::istream& replacement, std::uint64_t length,
-    std::size_t max_output_bytes, ReadLimits limits) {
+    std::size_t max_output_bytes, ReadLimits limits, std::optional<WidthGrowthPolicy> append) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         using Code = DocumentErrorCode;
         detail::context_checkpoint(limits.context);
+        if (append && *append != WidthGrowthPolicy::reject && *append != WidthGrowthPolicy::reencode) {
+            return DocumentError{Code::invalid_structure, 0, {}};
+        }
         if (length == 0) {
             return DocumentError{Code::invalid_structure, 0, std::nullopt};
         }
@@ -832,11 +850,12 @@ std::optional<DocumentError> replace_streamed_section(
             return *error;
         }
         const auto& reader = std::get<DocumentReader>(opened);
-        if (reader.profile() != Profile::container) {
+        if (reader.profile() != Profile::container || (append && reader.version() != FormatVersion{1, 1})) {
             return DocumentError{Code::unsupported_feature, 6, std::nullopt};
         }
         const auto entries = reader.sections();
-        if (std::ranges::find(entries, id, &SectionInfo::id) == entries.end()) {
+        const bool exists = std::ranges::find(entries, id, &SectionInfo::id) != entries.end();
+        if (exists == append.has_value()) {
             return DocumentError{Code::invalid_structure, reader.info().header_bytes, std::nullopt};
         }
         if (auto error = reader.validate_all()) {
@@ -847,14 +866,15 @@ std::optional<DocumentError> replace_streamed_section(
             return io_error();
         }
         std::vector<StreamedSection> sections;
-        if (entries.size() > sections.max_size() ||
-            entries.size() > limits.max_reader_allocation_bytes / sizeof(StreamedSection)) {
+        const auto count = entries.size() + (append ? 1u : 0u);
+        if (count > sections.max_size() || count > limits.max_fields ||
+            count > limits.max_reader_allocation_bytes / sizeof(StreamedSection)) {
             return DocumentError{Code::resource_limit, 0, std::nullopt};
         }
         auto [status, lease] = OperationContext::AllocationLease::acquire(
-            limits.context, entries.size() * sizeof(StreamedSection));
+            limits.context, count * sizeof(StreamedSection));
         detail::require_status(status);
-        sections.reserve(entries.size());
+        sections.reserve(count);
         for (const auto& entry : entries) {
             detail::context_checkpoint(limits.context, entry.offset);
             const bool replace = entry.id == id;
@@ -862,8 +882,39 @@ std::optional<DocumentError> replace_streamed_section(
                                 replace ? replacement : original, replace ? length : entry.length,
                                 entry.encrypted, replace ? std::nullopt : std::optional{entry.offset}});
         }
+        if (append) {
+            sections.push_back({id, static_cast<std::uint8_t>(Profile::standard), true, replacement, length});
+            const auto info = reader.info();
+            const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                        info.ref_width, info.offset_width};
+            return stage_container(target, sections, max_output_bytes, limits, reader.features(), widths, *append);
+        }
         return publish_streamed_container(target, sections, max_output_bytes, limits, reader.features());
     });
+}
+
+}  // namespace
+
+std::optional<DocumentError> publish_streamed_container(
+    const std::filesystem::path& target, std::span<const StreamedSection> sections,
+    std::size_t max_output_bytes, ReadLimits limits, std::span<const FeatureEnvelope> features) {
+    return stage_container(target, sections, max_output_bytes, std::move(limits), features,
+                           std::nullopt, WidthGrowthPolicy::reencode);
+}
+
+std::optional<DocumentError> replace_streamed_section(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t id, std::istream& replacement, std::uint64_t length,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    return edit_streamed_container(source, target, id, replacement, length, max_output_bytes,
+                                   std::move(limits), std::nullopt);
+}
+
+std::optional<DocumentError> publish_new_segment(
+    const std::filesystem::path& source, const std::filesystem::path& target,
+    std::uint64_t id, std::istream& input, std::uint64_t length, WidthGrowthPolicy policy,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    return edit_streamed_container(source, target, id, input, length, max_output_bytes, std::move(limits), policy);
 }
 
 std::optional<DocumentError> publish_snapshot(const std::filesystem::path& target,
