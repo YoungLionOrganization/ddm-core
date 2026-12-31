@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-58 Physical capacity growth (5.2.4.2)
+
+At `a15bb8bb50b85f995d024b2eecc4d7773e7fa7c89942131bb9120fdff1a59810`,
+[mode 9 growth](SCHEMA-GROWTH.md) rewrites a single independent block
+or publishes the next catalog layout revision. Both installed builds
+verified the rebased tail and the old and new catalog entries. WD-009
+remains open for persisted policies.
+
 ### DDM-57 Dynamic field growth (5.2.4.1)
 
 At `d869313277b16e6dd4d882410cc7116262a84815e484ea152ad8edda48271a51`,
