@@ -753,17 +753,46 @@ void write_record_frames(ProfileOutput& output, std::span<const SchemaFieldInput
     bitmap_lease.release();
 }
 
-// record_extents validates kind, permissions, padding, offsets and tail
-// consumption. For a validated payload only spills exceed the inline width.
-SchemaValueRef checked_reference(const SchemaLayoutView& schema, std::uint64_t row,
-                                 const SchemaFieldLayout& field, const RecordFieldExtent& extent) {
-    if (schema.mode != 9 && schema.mode != 12) {
-        throw DocumentError{DocumentErrorCode::unsupported_feature, 0, field.id};
+struct CheckedRow {
+    DocumentReader reader;
+    std::vector<RecordFieldExtent> extents;
+    std::size_t position;
+
+    SchemaValueRef reference(std::uint64_t row) const {
+        const auto schema = *reader.schema_layout();
+        const auto& field = schema.fields[position];
+        const auto& extent = extents[position];
+        if (reader.version() != FormatVersion{1, 1} || (schema.mode != 9 && schema.mode != 12)) {
+            throw DocumentError{DocumentErrorCode::unsupported_feature, 0, field.id};
+        }
+        if (extent.storage != RecordStorage::payload || field.type_id == static_cast<unsigned>(ValueType::null)) {
+            throw DocumentError{DocumentErrorCode::constraint_violation, 0, field.id};
+        }
+        // record_extents validates the marker, permission, padding and tail.
+        // Only a validated spill can exceed the declared capacity.
+        return {schema.logical, row, field.id, extent.length > field.width, extent.offset, extent.length};
     }
-    if (extent.storage != RecordStorage::payload || field.type_id == static_cast<unsigned>(ValueType::null)) {
-        throw DocumentError{DocumentErrorCode::constraint_violation, 0, field.id};
+};
+
+CheckedRow check_row(std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id,
+                     const ReadLimits& limits) {
+    auto opened = DocumentReader::open_memory(source, limits);
+    if (auto* error = std::get_if<DocumentError>(&opened)) throw *error;
+    auto& reader = std::get<DocumentReader>(opened);
+    const auto schema = reader.schema_layout();
+    if (!schema || schema->profile != Profile::schema) {
+        throw DocumentError{DocumentErrorCode::unsupported_feature, 0, field_id};
     }
-    return {schema.logical, row, field.id, extent.length > field.width, extent.offset, extent.length};
+    if (auto error = reader.validate_all()) throw *error;
+    const auto fields = schema->fields;
+    const auto found = std::ranges::find(fields, field_id, &SchemaFieldLayout::id);
+    if (row >= reader.info().entry_count || found == fields.end()) {
+        throw DocumentError{DocumentErrorCode::constraint_violation, 0, field_id};
+    }
+    auto locations = reader.record_extents(row);
+    if (auto* error = std::get_if<DocumentError>(&locations)) throw *error;
+    const auto position = static_cast<std::size_t>(found - fields.begin());
+    return {std::move(reader), std::get<std::vector<RecordFieldExtent>>(std::move(locations)), position};
 }
 
 struct PlacementGuard {
@@ -777,46 +806,28 @@ DocumentResult<std::vector<std::byte>> rewrite_schema_field(
     std::optional<PlacementGuard> guard) {
     using Result = DocumentResult<std::vector<std::byte>>;
     return detail::translate_document_result([&]() -> Result {
-        const auto opened = DocumentReader::open_memory(source, limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) {
-            return *error;
-        }
-        const auto& reader = std::get<DocumentReader>(opened);
+        const auto checked = check_row(source, row, field_id, limits);
+        const auto& reader = checked.reader;
         const auto schema = reader.schema_layout();
-        if (!schema || schema->profile != Profile::schema) {
-            return DocumentError{DocumentErrorCode::unsupported_feature, 0, field_id};
-        }
-        if (const auto error = reader.validate_all()) {
-            return *error;
-        }
         const auto fields = schema->fields;
-        const auto found = std::ranges::find(fields, field_id, &SchemaFieldLayout::id);
-        if (row >= reader.info().entry_count || found == fields.end()) {
-            return DocumentError{DocumentErrorCode::constraint_violation, 0, field_id};
-        }
-        const auto locations = reader.record_extents(row);
-        if (const auto* error = std::get_if<DocumentError>(&locations)) {
-            return *error;
-        }
-        const auto& extents = std::get<std::vector<RecordFieldExtent>>(locations);
         if (guard) {
             using Code = DocumentErrorCode;
-            const auto index = static_cast<std::size_t>(found - fields.begin());
-            const auto actual = checked_reference(*schema, row, *found, extents[index]);
+            const auto& field = fields[checked.position];
+            const auto actual = checked.reference(row);
             const auto& expected = guard->expected;
             if (actual.schema.id != expected.schema.id || actual.schema.revision != expected.schema.revision ||
                 actual.overflow != expected.overflow || actual.offset != expected.offset ||
                 actual.length != expected.length) {
                 return DocumentError{Code::conflict, actual.offset, field_id};
             }
-            if (!replacement || replacement->type != static_cast<ValueType>(found->type_id)) {
+            if (!replacement || replacement->type != static_cast<ValueType>(field.type_id)) {
                 return DocumentError{Code::invalid_structure, actual.offset, field_id};
             }
             if (replacement->bytes.size() > limits.max_value_bytes) {
                 return DocumentError{Code::resource_limit, actual.offset, field_id};
             }
-            const bool spill = replacement->bytes.size() > found->width;
-            const bool permitted = (found->flags & (schema->mode == 9 ? 1u : 8u)) != 0;
+            const bool spill = replacement->bytes.size() > field.width;
+            const bool permitted = (field.flags & (schema->mode == 9 ? 1u : 8u)) != 0;
             if ((spill && !permitted) || (guard->policy == SchemaOverflowPolicy::overflow_ref && !spill) ||
                 (guard->policy == SchemaOverflowPolicy::relocate && !actual.overflow)) {
                 return DocumentError{Code::constraint_violation, actual.offset, field_id};
@@ -845,7 +856,7 @@ DocumentResult<std::vector<std::byte>> rewrite_schema_field(
             // Mode 9 uses bit 0 for overflow. Mode 12 uses it for presence.
             descriptors.push_back({field.id, type, width, !capacity && (field.flags & 1) != 0,
                                    (field.flags & 2) != 0, {}, (field.flags & (capacity ? 1u : 8u)) != 0});
-            const auto& extent = extents[i];
+            const auto& extent = checked.extents[i];
             if (field.id == field_id) {
                 cells[i] = replacement;
             } else if (extent.storage == RecordStorage::null_value) {
@@ -883,29 +894,7 @@ DocumentResult<std::vector<std::byte>> rewrite_schema_field(
 DocumentResult<SchemaValueRef> resolve_schema_value(
     std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id, ReadLimits limits) {
     return detail::translate_document_result([&]() -> DocumentResult<SchemaValueRef> {
-        const auto opened = DocumentReader::open_memory(source, limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) {
-            return *error;
-        }
-        const auto& reader = std::get<DocumentReader>(opened);
-        const auto schema = reader.schema_layout();
-        if (!schema || schema->profile != Profile::schema) {
-            return DocumentError{DocumentErrorCode::unsupported_feature, 0, field_id};
-        }
-        if (const auto error = reader.validate_all()) {
-            return *error;
-        }
-        const auto fields = schema->fields;
-        const auto found = std::ranges::find(fields, field_id, &SchemaFieldLayout::id);
-        if (row >= reader.info().entry_count || found == fields.end()) {
-            return DocumentError{DocumentErrorCode::constraint_violation, 0, field_id};
-        }
-        const auto locations = reader.record_extents(row);
-        if (const auto* error = std::get_if<DocumentError>(&locations)) {
-            return *error;
-        }
-        const auto& extents = std::get<std::vector<RecordFieldExtent>>(locations);
-        return checked_reference(*schema, row, *found, extents[static_cast<std::size_t>(found - fields.begin())]);
+        return check_row(source, row, field_id, limits).reference(row);
     });
 }
 
