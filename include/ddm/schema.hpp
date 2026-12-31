@@ -146,6 +146,12 @@ struct SchemaCatalogKey {
     const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
     std::size_t max_bytes = 64 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
 
+// Grow one mode 9 field to its largest stored payload, up to max_capacity.
+// No growth or a ceiling below the required width yields constraint_violation.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> fit_schema_block(
+    const DocumentReader& source, std::uint64_t field_id, std::size_t max_capacity,
+    std::size_t max_bytes = 64 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
+
 // Publish the next physical revision of an existing mode 9 catalog entry.
 // Same directory requirements as publish_schema_layout. Never rewrite rows.
 [[nodiscard]] DocumentResult<SchemaCatalogKey> grow_schema_layout(

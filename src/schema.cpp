@@ -369,7 +369,7 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context, SchemaMigrationReport& report,
-    const VerifyMigration& verify) {
+    const VerifyMigration& verify, SchemaFieldInput* fit = nullptr, std::size_t ceiling = 0) {
     if (!context) {
         context = source.operation_context();
     }
@@ -511,6 +511,7 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
         std::vector<std::optional<FieldValue>> owned;
         std::vector<std::optional<RecordValueInput>> encoded;
         std::vector<RecordInput> input;
+        std::size_t largest = 0;
         owned.reserve(cells);
         encoded.reserve(cells);
         input.reserve(rows);
@@ -553,12 +554,19 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
                 if (context) {
                     detail::require_status(buffer_lease.add(saved.bytes.capacity()));
                 }
+                // Measure encoded payloads during the existing checked conversion.
+                if (&field == fit) largest = std::max(largest, saved.bytes.size());
                 remaining -= saved.bytes.capacity();
                 encoded.emplace_back(RecordValueInput{saved.type, saved.bytes});
             }
             input.push_back(std::span{encoded}.last(fields.size()));
         }
         active_row.reset();
+        if (fit) {
+            if (largest <= fit->fixed_width || largest > ceiling)
+                return DocumentError{Code::constraint_violation, 0, fit->id};
+            fit->fixed_width = largest;
+        }
         auto output = encode_schema_records(
             target, fields, input, layout, widths, max_bytes, source.features(), std::move(context));
         if (const auto* bytes = std::get_if<std::vector<std::byte>>(&output)) {
@@ -585,9 +593,9 @@ DocumentResult<std::vector<std::byte>> detail::run_migration(
                            std::move(context), report, verify);
 }
 
-DocumentResult<std::vector<std::byte>> grow_schema_block(
+static DocumentResult<std::vector<std::byte>> resize_schema_block(
     const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
-    std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context, bool automatic) {
     if (!context) context = source.operation_context();
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(context);
@@ -598,14 +606,14 @@ DocumentResult<std::vector<std::byte>> grow_schema_block(
         }
         std::size_t scratch = 0;
         if (checked_mul(view->fields.size(), sizeof(SchemaFieldInput), scratch) != BinaryError::none ||
-            scratch > max_bytes || capacity > max_bytes) {
+            scratch > max_bytes || (!automatic && capacity > max_bytes)) {
             return DocumentError{Code::resource_limit, 0, field_id};
         }
         auto [status, lease] = OperationContext::AllocationLease::acquire(context, scratch);
         detail::require_status(status);
         std::vector<SchemaFieldInput> fields;
         fields.reserve(view->fields.size());
-        bool found = false;
+        SchemaFieldInput* selected = nullptr;
         for (const auto& field : view->fields) {
             detail::context_checkpoint(context);
             if (context) detail::require_status(context->charge_work(1));
@@ -613,21 +621,36 @@ DocumentResult<std::vector<std::byte>> grow_schema_block(
             if (narrow_to_size(field.width, width) != BinaryError::none) {
                 return DocumentError{Code::resource_limit, 0, field.id};
             }
-            if (field.id == field_id) {
-                if (capacity <= width) return DocumentError{Code::constraint_violation, 0, field_id};
-                width = capacity;
-                found = true;
-            }
             fields.push_back({field.id, static_cast<ValueType>(field.type_id), width,
                               false, false, {}, (field.flags & 1) != 0});
+            if (field.id == field_id) {
+                selected = &fields.back(); // reserve above keeps this address stable
+                if (!automatic) {
+                    if (capacity <= width) return DocumentError{Code::constraint_violation, 0, field_id};
+                    selected->fixed_width = capacity;
+                }
+            }
         }
-        if (!found) return DocumentError{Code::invalid_structure, 0, field_id};
+        if (!selected) return DocumentError{Code::invalid_structure, 0, field_id};
         const auto info = source.info();
         const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
         SchemaMigrationReport report{};
         return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, fields,
-                                       SchemaLayout::capacity, widths, max_bytes - scratch, context, report, {});
+                                       SchemaLayout::capacity, widths, max_bytes - scratch, context, report, {},
+                                       automatic ? selected : nullptr, capacity);
     });
+}
+
+DocumentResult<std::vector<std::byte>> grow_schema_block(
+    const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+    return resize_schema_block(source, field_id, capacity, max_bytes, std::move(context), false);
+}
+
+DocumentResult<std::vector<std::byte>> fit_schema_block(
+    const DocumentReader& source, std::uint64_t field_id, std::size_t max_capacity,
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+    return resize_schema_block(source, field_id, max_capacity, max_bytes, std::move(context), true);
 }
 
 DocumentResult<std::vector<std::byte>> migrate_schema_records(

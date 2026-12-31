@@ -152,6 +152,7 @@ void capacity_growth(const fs::path& dir) {
     target[27] = std::byte{0};
     target.erase(target.begin()+30, target.begin()+32);
     check(std::get<Bytes>(grow_schema_block(source, 1, 3)) == target, "inline ABC without tail");
+    check(std::get<Bytes>(fit_schema_block(source, 1, 20)) == target, "7.1.8.1 infer exact inline capacity");
     // Two overflowing slots. Moving ABC inline must rebase the second
     // tail from offset three to zero without changing the BYTES field.
     auto multiple = input;
@@ -168,6 +169,43 @@ void capacity_growth(const fs::path& dir) {
     const auto frames = literal({12, 0,3,0,65,66,67, 1,2,0,0, 0,255});
     wanted.insert(wanted.end(), frames.begin(), frames.end());
     check(rebased == wanted, "unaffected capacity and rebased sibling tail");
+    check(std::get<Bytes>(fit_schema_block(multi_reader, 1, 3)) == wanted,
+          "fit only selected field and rebase sibling tail");
+    auto fit_second = std::get<Bytes>(fit_schema_block(multi_reader, 2, 2));
+    auto second = std::get<DocumentReader>(DocumentReader::open_memory(fit_second));
+    check(!second.validate_all() && second.schema_layout()->fields[0].width == 2 &&
+          second.schema_layout()->fields[1].width == 2 &&
+          std::get<std::optional<FieldValue>>(second.record_field(0,2))->bytes == literal({0,255}),
+          "fit second field with embedded zero");
+    auto varied = input;
+    varied[18] = std::byte{2};
+    const auto longer = literal({10,1,5,0,0,0,65,66,67,68,69});
+    varied.insert(varied.end(), longer.begin(), longer.end());
+    auto rows = std::get<DocumentReader>(DocumentReader::open_memory(varied));
+    auto grown = std::get<Bytes>(fit_schema_block(rows, 1, 5));
+    auto exact = std::get<DocumentReader>(DocumentReader::open_memory(grown));
+    check(!exact.validate_all() && exact.schema_layout()->fields[0].width == 5 &&
+          grown == std::get<Bytes>(grow_schema_block(rows, 1, 5)) &&
+          std::get<DocumentError>(fit_schema_block(rows, 1, 4)).code == Code::constraint_violation &&
+          std::get<DocumentError>(fit_schema_block(exact, 1, 6)).code == Code::constraint_violation,
+          "later maximum, short ceiling and no growth");
+    auto empty = input;
+    empty.resize(26);
+    empty[18] = std::byte{0};
+    auto none = std::get<DocumentReader>(DocumentReader::open_memory(empty));
+    check(std::get<DocumentError>(fit_schema_block(none, 1, 3)).code == Code::constraint_violation &&
+          std::get<DocumentError>(fit_schema_block(source, 99, 3)).field_id == 99 &&
+          std::get<DocumentError>(fit_schema_block(source, 1, 3, 1)).code == Code::resource_limit,
+          "empty block, unknown field and rewrite bound");
+    auto tight = OperationContext::create({.max_live_allocated_bytes=1});
+    check(std::get<DocumentError>(fit_schema_block(source, 1, 3, 4096, tight)).code == Code::resource_limit &&
+          !tight->usage().live_allocated_bytes, "automatic fit allocation limit");
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    auto attached = std::get<DocumentReader>(DocumentReader::open_memory(input, limits));
+    limits.context->cancel();
+    check(std::get<DocumentError>(fit_schema_block(attached, 1, 3)).code == Code::cancelled,
+          "inherit source cancellation");
     auto limited = OperationContext::create({.max_live_allocated_bytes = 1});
     check(std::get<DocumentError>(grow_schema_block(multi_reader, 1, 3, 4096, limited)).code ==
           Code::resource_limit && !limited->usage().live_allocated_bytes, "descriptor allocation bound");
@@ -195,11 +233,14 @@ void capacity_growth(const fs::path& dir) {
     auto other = std::get<DocumentReader>(DocumentReader::open_memory(original));
     check(std::get<DocumentError>(grow_schema_block(other, 4, 4)).code == Code::unsupported_feature,
           "reject presence mode");
+    check(std::get<DocumentError>(fit_schema_block(other, 4, 4)).code == Code::unsupported_feature,
+          "automatic fit requires mode 9");
     auto bad = input;
     bad[29] = std::byte{1};
     auto broken = DocumentReader::open_memory(bad);
     if (auto* reader = std::get_if<DocumentReader>(&broken)) {
         check(std::holds_alternative<DocumentError>(grow_schema_block(*reader, 1, 3)), "bad tail");
+        check(std::holds_alternative<DocumentError>(fit_schema_block(*reader, 1, 3)), "fit rejects bad tail");
     }
     const std::array fields{SchemaFieldInput{1, Type::string, 3, false, false, {}, true}};
     check(std::holds_alternative<DocumentError>(migrate_schema_records(
