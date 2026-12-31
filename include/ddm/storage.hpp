@@ -4,6 +4,7 @@
 
 #include "ddm/document.hpp"
 #include "ddm/transform.hpp"
+#include "ddm/writer.hpp"
 
 #include <utility>
 
@@ -136,6 +137,19 @@ private:
 [[nodiscard]] std::optional<DocumentError> publish_document(
     const std::filesystem::path& target, std::span<const std::byte> bytes,
     ReadLimits limits = {});
+
+struct StandardFieldEdit {
+    std::span<const FieldDefinition> declarations{};
+    std::span<const FieldRename> renames{};
+    std::span<const FieldMutation> changes{};
+};
+
+// Replace one existing regular file after planning and full staged validation.
+// The caller controls the directory, serializes writers and keeps edit data
+// stable until return. max_bytes bounds each file and the editor workspace.
+[[nodiscard]] DocumentResult<WidthPlanOutcome> commit_standard_fields(
+    const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
+    std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
 // Copy one known-size encoded StandardDDM field root into private staging.
 // Validate all nested fields before creating a fresh file. Failures may

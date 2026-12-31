@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
-DOCUMENT_SRCS = src/stream_adapter.cpp src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp
+DOCUMENT_SRCS = src/file_source.cpp src/stream_adapter.cpp src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp
 
 ifeq ($(DDM_WITH_ZSTD),1)
 CPPFLAGS += -DDDM_WITH_ZSTD
@@ -36,7 +36,7 @@ else
 test_sources = $(1)
 endif
 
-TEST_TARGETS = test-storage-integration test-stream-adapter test-file-source test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
+TEST_TARGETS = test-field-transaction test-storage-integration test-stream-adapter test-file-source test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
                test-decimal test-blob-stream test-revisions test-compression test-numeric test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
 .PHONY: test-suite $(TEST_TARGETS)
 test-suite: $(TEST_TARGETS)
@@ -46,6 +46,8 @@ test-binary: $(call test_sources,src/binary.cpp) tests/binary.cpp
 test-memory-source: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp) tests/memory_source.cpp
 test-storage-integration: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp src/lazy.cpp src/profile_writer.cpp src/blob_stream.cpp src/writer.cpp) tests/storage_integration.cpp
 test-stream-adapter: $(call test_sources,src/stream_adapter.cpp) tests/stream_adapter.cpp
+test-field-transaction: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/field_transaction.cpp
+test-field-transaction: test_argument = field-transaction
 test-file-source: $(call test_sources,src/file_source.cpp) tests/file_source.cpp
 test-file-source: test_argument = file-source.bin
 test-document: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/document.cpp

@@ -323,6 +323,61 @@ std::optional<DocumentError> publish_document(const std::filesystem::path& targe
     return publish_impl(target, bytes, std::move(limits), true);
 }
 
+DocumentResult<WidthPlanOutcome> commit_standard_fields(
+    const std::filesystem::path& target, StandardFieldEdit edit, WidthGrowthPolicy policy,
+    std::size_t max_bytes, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<WidthPlanOutcome> {
+        using Code = DocumentErrorCode;
+        const auto& context = limits.context;
+        detail::context_checkpoint(context);
+        if (policy != WidthGrowthPolicy::reject && policy != WidthGrowthPolicy::reencode) {
+            return DocumentError{Code::invalid_structure, 0, {}};
+        }
+        if (!valid_destination(target) || !std::filesystem::is_regular_file(std::filesystem::symlink_status(target))) {
+            return io_error();
+        }
+
+        limits.max_file_bytes = std::min<std::uint64_t>(max_bytes, limits.max_file_bytes);
+        OperationContext::AllocationLease output_lease;
+        std::vector<std::byte> replacement;
+        WidthPlanOutcome outcome;
+        {
+            auto opened = FileSource::open(target, limits);
+            if (auto* error = std::get_if<DocumentError>(&opened)) return *error;
+            auto& source = std::get<FileSource>(opened);
+            if (source.size() > std::vector<std::byte>{}.max_size()) {
+                return DocumentError{Code::resource_limit, 0, {}};
+            }
+            auto [status, lease] = OperationContext::AllocationLease::acquire(context, source.size());
+            detail::require_status(status);
+            std::vector<std::byte> original(static_cast<std::size_t>(source.size()));
+            if (auto error = source.read_at(0, original)) return *error;
+
+            auto planned = detail::plan_standard_fields_edit(original, edit.declarations, edit.renames,
+                                                              edit.changes, policy, max_bytes, limits);
+            if (auto* error = std::get_if<DocumentError>(&planned)) return *error;
+            auto& plan = std::get<detail::PlannedStandardEdit>(planned);
+            if (plan.outcome.action == WidthPlanAction::reject) return *plan.outcome.reason;
+            const auto size = plan.outcome.total_bytes;
+            if (size > limits.max_file_bytes) return DocumentError{Code::resource_limit, 0, {}};
+            if (context) {
+                const auto remaining = context->remaining();
+                if (size > remaining.output_bytes || size > remaining.temp_storage_bytes) {
+                    return DocumentError{Code::resource_limit, 0, {}};
+                }
+            }
+            // Keep the allocation live until publication. move_staged charges output.
+            auto encoded = detail::apply_planned_standard_edit(plan, max_bytes, limits, {}, {}, &output_lease);
+            if (auto* error = std::get_if<DocumentError>(&encoded)) return *error;
+            replacement = std::get<std::vector<std::byte>>(std::move(encoded));
+            if (replacement.size() != size) return DocumentError{Code::invalid_structure, 0, {}};
+            outcome = std::move(plan.outcome);
+        }
+        if (auto error = publish_document(target, replacement, std::move(limits))) return *error;
+        return outcome;
+    });
+}
+
 std::optional<DocumentError> import_standard_fields(
     const std::filesystem::path& target, std::istream& input, std::uint64_t file_bytes,
     ReadLimits limits) {

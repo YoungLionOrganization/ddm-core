@@ -1005,12 +1005,10 @@ DocumentResult<WidthPlanOutcome> plan_standard_fields_widths(
     });
 }
 
-namespace {
-
-DocumentResult<std::vector<std::byte>> apply_planned_standard_edit(
+DocumentResult<std::vector<std::byte>> detail::apply_planned_standard_edit(
     detail::PlannedStandardEdit& edit, std::size_t max_output_bytes, const ReadLimits& limits,
-    std::span<const std::uint64_t> replace_path = {},
-    std::span<const std::byte> replacement_payload = {}) {
+    std::span<const std::uint64_t> replace_path,
+    std::span<const std::byte> replacement_payload, OperationContext::AllocationLease* output_lease) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         using Code = DocumentErrorCode;
         detail::context_checkpoint(limits.context);
@@ -1023,7 +1021,7 @@ DocumentResult<std::vector<std::byte>> apply_planned_standard_edit(
                                  std::span<const FieldInput>(edit.values),
                                  reader.features(), edit.minor, max_output_bytes,
                                  edit.outcome.current_widths, FieldValidation::standalone,
-                                 limits.context);
+                                 limits.context, output_lease);
         }
         const auto widths = edit.outcome.planned_widths;
         const auto charge = sizeof(FieldInput) + sizeof(std::vector<std::byte>);
@@ -1068,11 +1066,9 @@ DocumentResult<std::vector<std::byte>> apply_planned_standard_edit(
         return encode_fields(std::span<const FieldDefinition>(edit.registry),
                              std::span<const FieldInput>(fields),
                              reader.features(), edit.minor, max_output_bytes, widths,
-                             FieldValidation::standalone, limits.context);
+                             FieldValidation::standalone, limits.context, output_lease);
     });
 }
-
-}  // namespace
 
 DocumentResult<std::vector<std::byte>> mutate_standard_fields(
     std::span<const std::byte> source, std::span<const FieldMutation> changes,
@@ -1094,7 +1090,7 @@ DocumentResult<std::vector<std::byte>> edit_standard_fields(
         if (const auto* err = std::get_if<DocumentError>(&planned)) {
             return *err;
         }
-        return apply_planned_standard_edit(
+        return detail::apply_planned_standard_edit(
             std::get<detail::PlannedStandardEdit>(planned), max_output_bytes, limits);
     });
 }
@@ -1265,7 +1261,7 @@ DocumentResult<std::vector<std::byte>> replace_standard_record_field(
         if (edit.outcome.action == WidthPlanAction::unchanged) {
             return replace_standard_record_field(source, path, replacement, max_output_bytes, std::move(limits));
         }
-        return apply_planned_standard_edit(edit, max_output_bytes, limits, path, replacement);
+        return detail::apply_planned_standard_edit(edit, max_output_bytes, limits, path, replacement);
     });
 }
 

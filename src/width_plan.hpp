@@ -266,6 +266,7 @@ namespace ddm::detail {
 }
 
 struct PlannedStandardEdit {
+    OperationContext::AllocationLease allocation;
     std::vector<FieldDefinition> registry;
     std::vector<FieldInput> values;
     WidthPlanOutcome outcome;
@@ -273,6 +274,12 @@ struct PlannedStandardEdit {
     std::optional<DocumentReader> reader;
     std::unordered_map<std::uint64_t, std::uint64_t> type_by_id;
 };
+
+[[nodiscard]] DocumentResult<std::vector<std::byte>> apply_planned_standard_edit(
+    PlannedStandardEdit& edit, std::size_t max_output_bytes, const ReadLimits& limits,
+    std::span<const std::uint64_t> replace_path = {},
+    std::span<const std::byte> replacement_payload = {},
+    OperationContext::AllocationLease* output_lease = nullptr);
 
 [[nodiscard]] inline DocumentResult<PlannedStandardEdit> plan_standard_fields_edit(
     std::span<const std::byte> source,
@@ -511,7 +518,7 @@ struct PlannedStandardEdit {
                     outcome.action = WidthPlanAction::reencode;
                 }
                 const auto minor = reader.version().minor;
-                return PlannedStandardEdit{std::move(registry), std::move(values), std::move(outcome),
+                return PlannedStandardEdit{std::move(alloc_lease), std::move(registry), std::move(values), std::move(outcome),
                                            minor, std::move(reader), std::move(type_by_id)};
             }
             candidate = next;
