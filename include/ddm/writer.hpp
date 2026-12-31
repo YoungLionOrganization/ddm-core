@@ -480,6 +480,29 @@ enum class SchemaLayout {
     std::span<const FeatureEnvelope> features = {},
     std::shared_ptr<OperationContext> context = {});
 
+// Snapshot-relative placement of a present mode 9 or 12 payload. The
+// logical key assumes stable row order. This is not a content digest.
+struct SchemaValueRef {
+    SchemaInfo schema;
+    std::uint64_t row;
+    std::uint64_t field_id;
+    bool overflow;
+    std::uint64_t offset;
+    std::uint64_t length;
+};
+
+enum class SchemaOverflowPolicy { overflow_ref, relocate };
+
+[[nodiscard]] DocumentResult<SchemaValueRef> resolve_schema_value(
+    std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id,
+    ReadLimits limits = {});
+
+// Recheck placement before rewriting. overflow_ref requires a spill.
+// relocate requires an existing spill and permits a return inline.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> replace_schema_value(
+    std::span<const std::byte> source, SchemaValueRef expected, RecordValueInput replacement,
+    SchemaOverflowPolicy policy, std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Rebuild one SchemaDDM row with the same schema, version and metadata widths.
 // nullopt means absent. Dynamic inputs include the declared-width type prefix.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> replace_schema_field(

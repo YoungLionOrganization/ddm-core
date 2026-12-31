@@ -753,11 +753,28 @@ void write_record_frames(ProfileOutput& output, std::span<const SchemaFieldInput
     bitmap_lease.release();
 }
 
-}  // namespace
+// record_extents validates kind, permissions, padding, offsets and tail
+// consumption. For a validated payload only spills exceed the inline width.
+SchemaValueRef checked_reference(const SchemaLayoutView& schema, std::uint64_t row,
+                                 const SchemaFieldLayout& field, const RecordFieldExtent& extent) {
+    if (schema.mode != 9 && schema.mode != 12) {
+        throw DocumentError{DocumentErrorCode::unsupported_feature, 0, field.id};
+    }
+    if (extent.storage != RecordStorage::payload || field.type_id == static_cast<unsigned>(ValueType::null)) {
+        throw DocumentError{DocumentErrorCode::constraint_violation, 0, field.id};
+    }
+    return {schema.logical, row, field.id, extent.length > field.width, extent.offset, extent.length};
+}
 
-DocumentResult<std::vector<std::byte>> replace_schema_field(
+struct PlacementGuard {
+    SchemaValueRef expected;
+    SchemaOverflowPolicy policy;
+};
+
+DocumentResult<std::vector<std::byte>> rewrite_schema_field(
     std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id,
-    std::optional<RecordValueInput> replacement, std::size_t max_output_bytes, ReadLimits limits) {
+    std::optional<RecordValueInput> replacement, std::size_t max_output_bytes, ReadLimits limits,
+    std::optional<PlacementGuard> guard) {
     using Result = DocumentResult<std::vector<std::byte>>;
     return detail::translate_document_result([&]() -> Result {
         const auto opened = DocumentReader::open_memory(source, limits);
@@ -782,6 +799,29 @@ DocumentResult<std::vector<std::byte>> replace_schema_field(
             return *error;
         }
         const auto& extents = std::get<std::vector<RecordFieldExtent>>(locations);
+        if (guard) {
+            using Code = DocumentErrorCode;
+            const auto index = static_cast<std::size_t>(found - fields.begin());
+            const auto actual = checked_reference(*schema, row, *found, extents[index]);
+            const auto& expected = guard->expected;
+            if (actual.schema.id != expected.schema.id || actual.schema.revision != expected.schema.revision ||
+                actual.overflow != expected.overflow || actual.offset != expected.offset ||
+                actual.length != expected.length) {
+                return DocumentError{Code::conflict, actual.offset, field_id};
+            }
+            if (!replacement || replacement->type != static_cast<ValueType>(found->type_id)) {
+                return DocumentError{Code::invalid_structure, actual.offset, field_id};
+            }
+            if (replacement->bytes.size() > limits.max_value_bytes) {
+                return DocumentError{Code::resource_limit, actual.offset, field_id};
+            }
+            const bool spill = replacement->bytes.size() > found->width;
+            const bool permitted = (found->flags & (schema->mode == 9 ? 1u : 8u)) != 0;
+            if ((spill && !permitted) || (guard->policy == SchemaOverflowPolicy::overflow_ref && !spill) ||
+                (guard->policy == SchemaOverflowPolicy::relocate && !actual.overflow)) {
+                return DocumentError{Code::constraint_violation, actual.offset, field_id};
+            }
+        }
         constexpr auto per_field = sizeof(SchemaFieldInput) + sizeof(std::optional<RecordValueInput>);
         if (fields.size() > limits.max_reader_allocation_bytes / per_field) {
             return DocumentError{DocumentErrorCode::resource_limit, 0, field_id};
@@ -836,6 +876,53 @@ DocumentResult<std::vector<std::byte>> replace_schema_field(
         output.append(source.subspan(end));
         return output.finish_checked(std::move(limits));
     });
+}
+
+}  // namespace
+
+DocumentResult<SchemaValueRef> resolve_schema_value(
+    std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<SchemaValueRef> {
+        const auto opened = DocumentReader::open_memory(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) {
+            return *error;
+        }
+        const auto& reader = std::get<DocumentReader>(opened);
+        const auto schema = reader.schema_layout();
+        if (!schema || schema->profile != Profile::schema) {
+            return DocumentError{DocumentErrorCode::unsupported_feature, 0, field_id};
+        }
+        if (const auto error = reader.validate_all()) {
+            return *error;
+        }
+        const auto fields = schema->fields;
+        const auto found = std::ranges::find(fields, field_id, &SchemaFieldLayout::id);
+        if (row >= reader.info().entry_count || found == fields.end()) {
+            return DocumentError{DocumentErrorCode::constraint_violation, 0, field_id};
+        }
+        const auto locations = reader.record_extents(row);
+        if (const auto* error = std::get_if<DocumentError>(&locations)) {
+            return *error;
+        }
+        const auto& extents = std::get<std::vector<RecordFieldExtent>>(locations);
+        return checked_reference(*schema, row, *found, extents[static_cast<std::size_t>(found - fields.begin())]);
+    });
+}
+
+DocumentResult<std::vector<std::byte>> replace_schema_value(
+    std::span<const std::byte> source, SchemaValueRef expected, RecordValueInput replacement,
+    SchemaOverflowPolicy policy, std::size_t max_output_bytes, ReadLimits limits) {
+    if (policy != SchemaOverflowPolicy::overflow_ref && policy != SchemaOverflowPolicy::relocate) {
+        return DocumentError{DocumentErrorCode::invalid_structure, 0, expected.field_id};
+    }
+    return rewrite_schema_field(source, expected.row, expected.field_id, replacement, max_output_bytes,
+                                std::move(limits), PlacementGuard{expected, policy});
+}
+
+DocumentResult<std::vector<std::byte>> replace_schema_field(
+    std::span<const std::byte> source, std::uint64_t row, std::uint64_t field_id,
+    std::optional<RecordValueInput> replacement, std::size_t max_output_bytes, ReadLimits limits) {
+    return rewrite_schema_field(source, row, field_id, replacement, max_output_bytes, std::move(limits), std::nullopt);
 }
 
 DocumentResult<std::vector<std::byte>> encode_record_sequence(

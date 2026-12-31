@@ -44,6 +44,103 @@ Bytes descriptor() {
     return result;
 }
 
+// 5.2.4.3. The logical key survives relocation, the old extent does not.
+void relocation(const Bytes& input, const Bytes& multiple) {
+    using enum SchemaOverflowPolicy;
+    const auto ref = std::get<SchemaValueRef>(resolve_schema_value(input, 0, 1));
+    check(ref.schema.id == 1 && ref.schema.revision == 1 && ref.overflow &&
+          ref.offset == 32 && ref.length == 3, "validated ABC reference");
+    const auto xy = literal({88,89}), abc = literal({65,66,67});
+    const RecordValueInput small{Type::string, xy}, large{Type::string, abc};
+    auto compact = std::get<Bytes>(replace_schema_value(input, ref, small, relocate));
+    auto wanted = input;
+    wanted.resize(26);
+    const auto slot = literal({5,0,2,0,88,89});
+    wanted.insert(wanted.end(), slot.begin(), slot.end());
+    check(compact == wanted, "independent SCH-CAPACITY-COMPACT");
+    const auto local = std::get<SchemaValueRef>(resolve_schema_value(compact, 0, 1));
+    check(!local.overflow && local.offset == 30 && local.length == 2 &&
+          std::get<Bytes>(replace_schema_value(compact, local, large, overflow_ref)) == input,
+          "exact spill at capacity plus one");
+    const auto denied = [&](SchemaValueRef stale, Code code) {
+        check(std::get<DocumentError>(replace_schema_value(input, stale, small, relocate)).code == code,
+              "reject forged reference");
+    };
+    auto stale = ref;
+    stale.schema.revision++;
+    denied(stale, Code::conflict);
+    stale = ref;
+    stale.offset = UINT64_MAX;
+    denied(stale, Code::conflict);
+    stale = ref;
+    stale.length = UINT64_MAX;
+    denied(stale, Code::conflict);
+    stale = ref;
+    stale.overflow = false;
+    denied(stale, Code::conflict);
+    check(std::get<DocumentError>(replace_schema_value(input, ref, small, overflow_ref)).code ==
+          Code::constraint_violation &&
+          std::get<DocumentError>(replace_schema_value(compact, local, large, relocate)).code ==
+          Code::constraint_violation, "explicit policy preconditions");
+    check(std::holds_alternative<DocumentError>(replace_schema_value(input, ref, small,
+          static_cast<SchemaOverflowPolicy>(99))) &&
+          std::holds_alternative<DocumentError>(replace_schema_value(input, ref, {Type::bytes, xy}, relocate)),
+          "policy and type");
+    auto forbidden = compact;
+    forbidden[25] = std::byte{0};
+    check(std::holds_alternative<DocumentError>(replace_schema_value(forbidden, local, large, overflow_ref)),
+          "descriptor disallows overflow");
+    for (auto index : {25u,27u,28u,29u,30u}) {
+        auto bad = input;
+        bad[index] ^= std::byte{1};
+        check(std::holds_alternative<DocumentError>(resolve_schema_value(bad, 0, 1)) &&
+              std::holds_alternative<DocumentError>(replace_schema_value(bad, ref, small, relocate)),
+              "malformed source");
+    }
+    check(std::holds_alternative<DocumentError>(resolve_schema_value(original, 0, 4)) &&
+          std::holds_alternative<DocumentError>(resolve_schema_value(input, 1, 1)) &&
+          std::holds_alternative<DocumentError>(resolve_schema_value(input, 0, 8)), "bad target");
+    const auto first = std::get<SchemaValueRef>(resolve_schema_value(multiple, 0, 1));
+    const auto second = std::get<SchemaValueRef>(resolve_schema_value(multiple, 0, 2));
+    auto moved = std::get<Bytes>(replace_schema_value(multiple, first, small, relocate));
+    check(std::get<DocumentError>(replace_schema_value(moved, second, {Type::bytes, xy}, relocate)).code ==
+          Code::conflict, "stale sibling offset");
+    const auto fresh = std::get<SchemaValueRef>(resolve_schema_value(moved, second.row, second.field_id));
+    check(fresh.offset + 3 == second.offset && fresh.length == second.length &&
+          moved[fresh.offset] == std::byte{0} && moved[fresh.offset+1] == std::byte{255}, "moved bytes");
+    auto resized = std::get<Bytes>(replace_schema_value(moved, fresh, {Type::bytes, abc}, relocate));
+    check(std::get<SchemaValueRef>(resolve_schema_value(resized, 0, 2)).length == 3, "resize tail");
+
+    const std::array fields{SchemaFieldInput{1, Type::string, 2, true, true, small, true}};
+    using Cell = std::optional<RecordValueInput>;
+    const std::array<Cell, 1> absent{}, nulls{RecordValueInput{Type::null, {}}},
+        present{RecordValueInput{Type::string, {}}};
+    const std::array rows{RecordInput{absent}, RecordInput{nulls}, RecordInput{present}};
+    auto hybrid = std::get<Bytes>(encode_schema_records({1,1}, fields, rows,
+        SchemaLayout::hybrid_capacity, {1,1,1,1,1}));
+    check(std::holds_alternative<DocumentError>(resolve_schema_value(hybrid, 0, 1)) &&
+          std::holds_alternative<DocumentError>(resolve_schema_value(hybrid, 1, 1)), "missing and null");
+    auto empty = std::get<SchemaValueRef>(resolve_schema_value(hybrid, 2, 1));
+    auto spilled = std::get<Bytes>(replace_schema_value(hybrid, empty, large, overflow_ref));
+    check(!empty.length && !empty.overflow && std::get<SchemaValueRef>(resolve_schema_value(spilled, 2, 1)).overflow &&
+          std::equal(hybrid.begin(), hybrid.end()-8, spilled.begin()), "mode 12 empty and prior rows");
+
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    limits.context->cancel();
+    check(std::get<DocumentError>(replace_schema_value(input, ref, small, relocate, 1024, limits)).code ==
+          Code::cancelled, "cancel relocation");
+    for (auto mode : {0,1,2,3,4}) {
+        limits = {};
+        if (mode == 0) limits.max_file_bytes = 34;
+        if (mode == 1) limits.max_value_bytes = 2;
+        if (mode == 2) limits.context = OperationContext::create({.max_work = 0});
+        if (mode == 3) limits.context = OperationContext::create({.max_live_allocated_bytes = 1});
+        check(std::get<DocumentError>(replace_schema_value(compact, local, large, overflow_ref,
+              mode == 4 ? 34 : 1024, limits)).code == Code::resource_limit, "bounded spill");
+    }
+}
+
 // 5.2.4.2. Independent mode 9 input from fixtures/schema-capacity.md.
 void capacity_growth(const fs::path& dir) {
     const auto input = literal({0x44,0x44,0x4d,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
@@ -62,6 +159,7 @@ void capacity_growth(const fs::path& dir) {
     multiple[21] = std::byte{2};
     const auto suffix = literal({2,6,1,1, 14, 1,3,0,0,0, 1,2,3,0, 65,66,67,0,255});
     multiple.insert(multiple.end(), suffix.begin(), suffix.end());
+    relocation(input, multiple);
     auto multi_reader = std::get<DocumentReader>(DocumentReader::open_memory(multiple));
     auto rebased = std::get<Bytes>(grow_schema_block(multi_reader, 1, 3));
     auto wanted = multiple;
