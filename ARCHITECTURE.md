@@ -1676,7 +1676,7 @@ Keep public behavior and benchmark fast paths before/after migration.
 
 Preflight logical constraints, metadata widths and budget; stage replacement, validate, commit atomically, or leave source intact.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-56 field transaction evidence](docs/FIELD-TRANSACTION.md).
 
 #### 5.2.4. Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW
 

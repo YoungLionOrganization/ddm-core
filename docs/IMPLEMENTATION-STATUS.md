@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-56 Standard field transaction (5.2.3)
+
+At `190e9eae9e10da0fd606420ec08ca7ea63a0711c3fdbcffc23640b98bc3c773e`,
+[commit_standard_fields](FIELD-TRANSACTION.md) plans a bounded batch
+once, validates the staged file and atomically replaces the original.
+Both configurations passed the rollback and installed consumer tests.
+Callers control the directory and serialize writers.
+
 ### DDM-55 Storage integration (5.2.2.4 and 5.2.2)
 
 At `db0f0562674c7b2f16977bc860954170ba7f639b4ef9cbec567a81f0d6ddaafb`,

@@ -381,7 +381,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.2.2.2 Implement file and mapped random-access sources — [Architecture L1657–L1660](ARCHITECTURE.md#L1657-L1660)
     - [x] 5.2.2.3 Implement seekable and nonseekable stream source and sink — [Architecture L1662–L1666](ARCHITECTURE.md#L1662-L1666)
     - [x] 5.2.2.4 Integrate reader/writer, lazy, blob, delta and transforms incrementally — [Architecture L1668–L1672](ARCHITECTURE.md#L1668-L1672)
-  - [ ] 5.2.3 Implement plan-stage-validate-publish mutation transaction — [Architecture L1675–L1679](ARCHITECTURE.md#L1675-L1679)
+  - [x] 5.2.3 Implement plan-stage-validate-publish mutation transaction — [Architecture L1675–L1679](ARCHITECTURE.md#L1675-L1679)
   - [ ] 5.2.4 Implement explicit growth policies REJECT/WIDEN/RELOCATE/OVERFLOW — [Architecture L1681–L1685](ARCHITECTURE.md#L1681-L1685)
     - [ ] 5.2.4.1 Define STRICT/REJECT and VALUE_GROW policy — [Architecture L1687–L1691](ARCHITECTURE.md#L1687-L1691)
     - [ ] 5.2.4.2 Define BLOCK_GROW and SCHEMA_GROW policy — [Architecture L1693–L1697](ARCHITECTURE.md#L1693-L1697)
