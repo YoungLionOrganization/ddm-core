@@ -17,13 +17,29 @@ public:
 
 private:
     friend class OverflowStore;
-    OverflowHandle(const std::shared_ptr<const std::byte>& owner, std::size_t id,
-                   std::uint64_t generation) noexcept
-        : owner_(owner), id_(id), generation_(generation) {}
+    OverflowHandle(const std::shared_ptr<const std::byte>& owner, std::size_t index,
+                   std::size_t id, std::uint64_t generation) noexcept
+        : owner_(owner), index_(index), id_(id), generation_(generation) {}
 
     std::weak_ptr<const std::byte> owner_;
+    std::size_t index_;
     std::size_t id_;
     std::uint64_t generation_;
+};
+
+// Copies share protection until the last pin disappears. A pin does
+// not extend the lifetime of its store or expose a physical address.
+class OverflowPin {
+public:
+    [[nodiscard]] OverflowHandle handle() const noexcept { return handle_; }
+
+private:
+    friend class OverflowStore;
+    OverflowPin(OverflowHandle handle, std::shared_ptr<OperationContext::AllocationLease> token) noexcept
+        : handle_(std::move(handle)), token_(std::move(token)) {}
+
+    OverflowHandle handle_;
+    std::shared_ptr<OperationContext::AllocationLease> token_;
 };
 
 // Caller-serialized staging for arbitrary bytes. Each entry has an owned
@@ -41,6 +57,10 @@ public:
     // Exact copy. Errors leave the destination untouched.
     [[nodiscard]] std::optional<DocumentError> read(
         const OverflowHandle& handle, std::uint64_t offset, std::span<std::byte> destination) const;
+    // Pinned values can move but cannot be released or replaced.
+    [[nodiscard]] DocumentResult<OverflowPin> pin(const OverflowHandle& handle);
+    [[nodiscard]] std::optional<DocumentError> relocate(const OverflowHandle& handle);
+    [[nodiscard]] std::optional<DocumentError> release(const OverflowHandle& handle);
     // Success invalidates every copy of the old generation.
     [[nodiscard]] DocumentResult<OverflowHandle> replace(
         const OverflowHandle& handle, std::span<const std::byte> bytes);
@@ -56,7 +76,9 @@ private:
     OperationContext::AllocationLease metadata_;
     std::unique_ptr<Slot[]> slots_;
     std::size_t capacity_ = 0;
-    std::size_t count_ = 0;
+    std::size_t initialized_ = 0;
+    std::size_t free_head_ = 0; // One-based slot number or zero.
+    std::size_t last_id_ = 0;
     std::size_t remaining_ = 0;
 };
 

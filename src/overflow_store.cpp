@@ -19,7 +19,31 @@ struct OverflowStore::Slot {
     std::unique_ptr<std::byte[]> data;
     std::size_t length = 0;
     std::uint64_t generation = 0;
+    std::size_t id = 0;
+    std::size_t next_free = 0;
+    std::weak_ptr<Lease> pins;
+
+    void stage_copy(std::span<const std::byte> bytes, const std::shared_ptr<OperationContext>& context);
 };
+
+// The source can be this very slot. Keep it live through the final checkpoint.
+void OverflowStore::Slot::stage_copy(std::span<const std::byte> bytes,
+                                     const std::shared_ptr<OperationContext>& context) {
+    auto [status, allocation] = Lease::acquire(context, bytes.size());
+    detail::require_status(status);
+    auto [retained_status, retained] = Retained::acquire(context, bytes.size());
+    detail::require_status(retained_status);
+    std::unique_ptr<std::byte[]> data;
+    if (!bytes.empty()) {
+        data = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
+        std::memcpy(data.get(), bytes.data(), bytes.size());
+    }
+    detail::context_checkpoint(context);
+    this->data = std::move(data);
+    this->allocation = std::move(allocation);
+    this->retained = std::move(retained);
+    length = bytes.size();
+}
 
 OverflowStore::~OverflowStore() = default;
 
@@ -48,15 +72,16 @@ DocumentResult<std::unique_ptr<OverflowStore>> OverflowStore::create(
 }
 
 bool OverflowStore::current(const OverflowHandle& handle) const noexcept {
-    return handle.owner_.lock() == owner_ && handle.id_ && handle.id_ <= count_ &&
-           slots_[handle.id_ - 1].generation == handle.generation_;
+    return handle.owner_.lock() == owner_ && handle.index_ < initialized_ &&
+           slots_[handle.index_].id == handle.id_ &&
+           slots_[handle.index_].generation == handle.generation_;
 }
 
 DocumentResult<std::size_t> OverflowStore::size(const OverflowHandle& handle) const {
     return detail::translate_document_result([&]() -> DocumentResult<std::size_t> {
         detail::context_checkpoint(context_);
         if (!current(handle)) return DocumentError{Code::conflict, 0, {}};
-        return slots_[handle.id_ - 1].length;
+        return slots_[handle.index_].length;
     });
 }
 
@@ -65,7 +90,7 @@ std::optional<DocumentError> OverflowStore::read(
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         detail::context_checkpoint(context_);
         if (!current(handle)) return DocumentError{Code::conflict, 0, {}};
-        const auto& slot = slots_[handle.id_ - 1];
+        const auto& slot = slots_[handle.index_];
         if (offset > slot.length || destination.size() > slot.length - offset) {
             return DocumentError{Code::truncated_input, slot.length, {}};
         }
@@ -93,9 +118,10 @@ DocumentResult<OverflowHandle> OverflowStore::write(
         detail::context_checkpoint(context_);
         if (handle && !current(*handle)) return DocumentError{Code::conflict, 0, {}};
         const DocumentError limit{Code::resource_limit, 0, {}};
-        if (!handle && count_ == capacity_) return limit;
-        const auto index = handle ? handle->id_ - 1 : count_;
+        if (!handle && ((!free_head_ && initialized_ == capacity_) || last_id_ == SIZE_MAX)) return limit;
+        const auto index = handle ? handle->index_ : (free_head_ ? free_head_ - 1 : initialized_);
         auto& slot = slots_[index];
+        if (!slot.pins.expired()) return DocumentError{Code::conflict, 0, {}};
         // Remaining space excludes all current extents, including this slot.
         const auto available = remaining_ + slot.length;
         if (bytes.size() > available || slot.generation == UINT64_MAX) return limit;
@@ -103,24 +129,59 @@ DocumentResult<OverflowHandle> OverflowStore::write(
             detail::require_status(context_->charge_work(bytes.size()));
             detail::require_status(context_->charge_input(bytes.size()));
         }
-        auto [status, allocation] = Lease::acquire(context_, bytes.size());
-        detail::require_status(status);
-        auto [retained_status, retained] = Retained::acquire(context_, bytes.size());
-        detail::require_status(retained_status);
-        std::unique_ptr<std::byte[]> data;
-        if (!bytes.empty()) {
-            data = std::make_unique_for_overwrite<std::byte[]>(bytes.size());
-            std::memcpy(data.get(), bytes.data(), bytes.size());
+        slot.stage_copy(bytes, context_);
+        if (!handle) {
+            if (free_head_) free_head_ = slot.next_free;
+            else ++initialized_;
+            slot.id = ++last_id_;
+            slot.next_free = 0;
         }
-        detail::context_checkpoint(context_);
-        slot.data = std::move(data);
-        slot.allocation = std::move(allocation);
-        slot.retained = std::move(retained);
-        slot.length = bytes.size();
         ++slot.generation;
         remaining_ = available - slot.length;
-        if (!handle) ++count_;
-        return OverflowHandle(owner_, index + 1, slot.generation);
+        return OverflowHandle(owner_, index, slot.id, slot.generation);
+    });
+}
+
+DocumentResult<OverflowPin> OverflowStore::pin(const OverflowHandle& handle) {
+    return detail::translate_document_result([&]() -> DocumentResult<OverflowPin> {
+        detail::context_checkpoint(context_);
+        if (!current(handle)) return DocumentError{Code::conflict, 0, {}};
+        if (context_) detail::require_status(context_->charge_reference());
+        auto& pins = slots_[handle.index_].pins;
+        auto token = pins.lock();
+        if (!token) {
+            auto [status, lease] = Lease::acquire(context_, sizeof(Lease));
+            detail::require_status(status);
+            token = std::make_shared<Lease>(std::move(lease));
+            pins = token;
+        }
+        return OverflowPin(handle, std::move(token));
+    });
+}
+
+std::optional<DocumentError> OverflowStore::relocate(const OverflowHandle& handle) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(context_);
+        if (!current(handle)) return DocumentError{Code::conflict, 0, {}};
+        auto& slot = slots_[handle.index_];
+        if (context_) detail::require_status(context_->charge_work(slot.length));
+        if (slot.length) slot.stage_copy({slot.data.get(), slot.length}, context_);
+        return {};
+    });
+}
+
+std::optional<DocumentError> OverflowStore::release(const OverflowHandle& handle) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(context_);
+        if (!current(handle)) return DocumentError{Code::conflict, 0, {}};
+        auto& slot = slots_[handle.index_];
+        if (!slot.pins.expired()) return DocumentError{Code::conflict, 0, {}};
+        if (context_) detail::require_status(context_->charge_work(1));
+        remaining_ += slot.length;
+        slot = Slot{};
+        slot.next_free = free_head_;
+        free_head_ = handle.index_ + 1;
+        return {};
     });
 }
 } // namespace ddm

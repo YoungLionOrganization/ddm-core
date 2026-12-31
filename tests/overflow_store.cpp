@@ -129,6 +129,99 @@ void transfer_limits() {
     verify(*fresh, current, abc);
 }
 
+// 5.2.5.2. A pin protects logical contents across physical moves.
+void lifetime() {
+    auto ctx = OperationContext::create();
+    auto store = take(OverflowStore::create(2, 3, ctx));
+    const Bytes data{B{65}, B{66}, B{67}};
+    const auto stale = take(store->allocate({}));
+    const auto a = take(store->replace(stale, data));
+    const auto b = take(store->allocate({}));
+    CHECK(failure(store->pin(stale)) == Code::conflict);
+    CHECK(store->release(stale)->code == Code::conflict);
+    CHECK(store->relocate(stale)->code == Code::conflict);
+    {
+        auto first = take(store->pin(a));
+        {
+            auto second = take(store->pin(a));
+            auto copy = second;
+            CHECK(!store->relocate(a));
+            CHECK(ctx->usage().peak_retained_bytes == 6 && ctx->usage().retained_bytes == 3);
+            verify(*store, copy.handle(), data);
+            CHECK(store->release(a)->code == Code::conflict);
+        }
+        CHECK(store->release(a)->code == Code::conflict);
+        CHECK(failure(store->replace(first.handle(), {})) == Code::conflict);
+        CHECK(!store->relocate(b));
+    }
+    CHECK(!store->release(a) && !ctx->usage().retained_bytes);
+    CHECK(store->release(a)->code == Code::conflict);
+    CHECK(failure(store->allocate(Bytes(4))) == Code::resource_limit);
+    const auto c = take(store->allocate(data));
+    CHECK(c.id() == 3 && c.generation() == 1);
+    CHECK(failure(store->size(a)) == Code::conflict && failure(store->pin(stale)) == Code::conflict);
+    verify(*store, b, {});
+    verify(*store, c, data);
+    auto other = take(OverflowStore::create(2, 3));
+    auto foreign = take(other->allocate({}));
+    CHECK(other->release(stale)->code == Code::conflict && other->relocate(stale)->code == Code::conflict);
+    CHECK(failure(other->pin(stale)) == Code::conflict);
+    verify(*other, foreign, {});
+    {
+        auto survivor = take(store->pin(c));
+        store.reset();
+        CHECK(!ctx->usage().retained_bytes);
+        CHECK(failure(other->pin(survivor.handle())) == Code::conflict);
+    }
+    CHECK(!ctx->usage().live_allocated_bytes);
+}
+
+void rollback() {
+    auto ctx = OperationContext::create({.max_retained_bytes = 5, .max_reference_steps = 1});
+    auto store = take(OverflowStore::create(1, 3, ctx));
+    const Bytes bytes(3, B{8});
+    auto handle = take(store->allocate(bytes));
+    {
+        auto pin = take(store->pin(handle));
+        const auto live = ctx->usage().live_allocated_bytes;
+        CHECK(failure(store->pin(handle)) == Code::resource_limit);
+        CHECK(store->relocate(handle)->code == Code::resource_limit);
+        CHECK(ctx->usage().live_allocated_bytes == live && ctx->usage().retained_bytes == 3);
+        CHECK(store->release(handle)->code == Code::conflict);
+        verify(*store, pin.handle(), bytes);
+    }
+    CHECK(!store->release(handle));
+    auto next = take(store->allocate(bytes));
+    ctx->cancel();
+    CHECK(store->release(next)->code == Code::cancelled);
+    CHECK(store->relocate(next)->code == Code::cancelled);
+    CHECK(failure(store->pin(next)) == Code::cancelled);
+    CHECK(ctx->usage().retained_bytes == 3);
+}
+
+void reuse() {
+    auto store = take(OverflowStore::create(4, 32));
+    std::array<Bytes, 4> values;
+    std::vector<OverflowHandle> handles;
+    for (const auto& bytes : values) handles.push_back(take(store->allocate(bytes)));
+    std::vector<OverflowHandle> retired;
+    for (std::size_t round = 0; round < 256; ++round) {
+        const auto left = round % 4;
+        const auto right = (left + 1) % 4;
+        for (auto i : {left, right}) {
+            retired.push_back(handles[i]);
+            CHECK(!store->release(handles[i]));
+        }
+        for (auto i : {left, right}) {
+            values[i] = Bytes((round + i) % 9, static_cast<B>(round));
+            handles[i] = take(store->allocate(values[i]));
+            CHECK(!store->relocate(handles[i]));
+        }
+        for (const auto& old : retired) CHECK(failure(store->size(old)) == Code::conflict);
+        for (std::size_t i = 0; i < values.size(); ++i) verify(*store, handles[i], values[i]);
+    }
+}
+
 void model() {
     auto store = take(OverflowStore::create(8, 64));
     std::array<Bytes, 8> values;
@@ -161,4 +254,7 @@ int main() {
     budgets();
     transfer_limits();
     model();
+    lifetime();
+    rollback();
+    reuse();
 }
