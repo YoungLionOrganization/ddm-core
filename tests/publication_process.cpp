@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <csignal>
+#include <iterator>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -136,8 +138,9 @@ void race(const fs::path& path, const Bytes& a, const Bytes& b, int rounds) {
 // 5.2.7. Suspend a real conditional writer just before rename, while
 // its baseline still matches the file and only the lock prevents loss.
 int rename_barrier = -1;
+bool rename_denied = false;
 
-void field_race(const fs::path& path, const Bytes& a, const Bytes& b) {
+void field_race(const fs::path& path, const Bytes& a, const Bytes& b, bool deny) {
     require(!publish_document(path, a), "field baseline");
     auto stale = std::get<MappedEdit>(MappedEdit::open_conditional(path));
     int pair[2];
@@ -153,7 +156,12 @@ void field_race(const fs::path& path, const Bytes& a, const Bytes& b) {
         alarm(10);
         close(pair[0]);
         rename_barrier = pair[1];
-        _exit(std::holds_alternative<WidthPlanOutcome>(change(0xaa)) ? 0 : 1);
+        const auto result = change(0xaa);
+        if (deny) {
+            const auto* error = std::get_if<DocumentError>(&result);
+            _exit(rename_denied && error && error->code == DocumentErrorCode::io_error ? 0 : 1);
+        }
+        _exit(std::holds_alternative<WidthPlanOutcome>(result) ? 0 : 1);
     }
     close(pair[1]);
     require(receive(pair[0]) == 'S', "writer staged");
@@ -163,13 +171,24 @@ void field_race(const fs::path& path, const Bytes& a, const Bytes& b) {
     auto blocked = stale.commit(path, EditPolicy::replace_if_unchanged);
     require(blocked && blocked->code == DocumentErrorCode::conflict && stale.active(),
             "mapped writer shares directory lock");
-    signal_peer(pair[0], 'R');
+    auto retained = std::get<FileSource>(FileSource::open(path));
+    signal_peer(pair[0], deny ? 'D' : 'R');
     close(pair[0]);
     reap(child);
-    require(observe(path, a, b) == b, "winning field snapshot");
+    const auto clean = [&] {
+        return std::distance(fs::directory_iterator(path.parent_path()), fs::directory_iterator{}) == 1;
+    };
+    if (deny) {
+        require(observe(path, a, b) == a && clean(), "failed rename changed original or leaked stage");
+        require(std::holds_alternative<WidthPlanOutcome>(change(0x33)), "retry competing update");
+    }
+    const auto winner = deny ? candidate(0x33) : b;
+    require(observe(path, a, winner) == winner && clean(), "winning field snapshot");
+    Bytes old(a.size());
+    require(!retained.read_at(0, old) && old == a, "old reader across field race");
     auto outdated = stale.commit(path, EditPolicy::replace_if_unchanged);
     require(outdated && outdated->code == DocumentErrorCode::conflict && stale.active() &&
-            observe(path, a, b) == b, "mapped writer detects field replacement");
+            observe(path, a, winner) == winner, "mapped writer detects field replacement");
 }
 
 void conditional(const fs::path& path, const Bytes& a, const Bytes& b) {
@@ -259,7 +278,13 @@ int __real_rename(const char*, const char*);
 int __wrap_rename(const char* from, const char* to) {
     if (rename_barrier >= 0) {
         signal_peer(rename_barrier, 'S');
-        require(receive(rename_barrier) == 'R', "resume field writer");
+        const auto action = receive(rename_barrier);
+        if (action == 'D') {
+            rename_denied = true;
+            errno = EACCES;
+            return -1;
+        }
+        require(action == 'R', "resume field writer");
     }
     checkpoint(Phase::staged);
     const int result = __real_rename(from, to);
@@ -280,12 +305,13 @@ int main(int argc, char** argv) {
     const auto b = candidate(0xaa);
     race(path, a, b, rounds);
     conditional(path, a, b);
-    field_race(path, a, b);
+    field_race(path, a, b, false);
+    field_race(path, a, b, true);
     for (auto point : {Phase::created, Phase::partial, Phase::written, Phase::flushed,
                        Phase::staged, Phase::visible, Phase::synced}) {
         interrupt(path, a, b, point);
     }
     require(fs::remove(path) && fs::remove(directory), "clean scratch directory");
-    std::printf("rounds=%d replacements=%d reader_checks=%d crashes=7 conflicts=5 bytes=%zu\n",
+    std::printf("rounds=%d replacements=%d reader_checks=%d crashes=7 conflicts=8 bytes=%zu\n",
                 rounds, rounds*2, rounds*6, a.size());
 }
