@@ -1682,7 +1682,7 @@ Preflight logical constraints, metadata widths and budget; stage replacement, va
 
 Names are design labels until spec defines values; select per schema/layout and record why a policy was applied.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [growth policy evidence](docs/SEGMENT-PUBLICATION.md).
 
 ##### 5.2.4.1. Define STRICT/REJECT and VALUE_GROW policy
 
@@ -1706,7 +1706,7 @@ Validate marker, stable reference and extent; no native pointer.
 
 Versioned segment and registry context; preserve unaffected bytes and reference semantics.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-60 segment publication](docs/SEGMENT-PUBLICATION.md).
 
 
 #### 5.2.5. Add stable allocation/relocation and free-space management interfaces
