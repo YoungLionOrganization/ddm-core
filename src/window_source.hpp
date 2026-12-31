@@ -89,6 +89,7 @@ public:
         return static_cast<bool>(current_);
     }
 
+#ifndef DDM_DISABLE_MMAP
     // Caller checks the absolute extent before entry.
     std::optional<std::span<const std::byte>> view(std::uint64_t offset, std::size_t count,
             const ReadLimits& limits, std::shared_ptr<const void>& owner) {
@@ -123,12 +124,15 @@ public:
         return current_->bytes.subspan(static_cast<std::size_t>(offset - start), count);
     }
 
+#endif
     void read(std::uint64_t offset, std::span<std::byte> out, const ReadLimits& limits) {
+#ifndef DDM_DISABLE_MMAP
         std::shared_ptr<const void> owner;
         if (auto direct = view(offset, out.size(), limits, owner)) {
             std::ranges::copy(*direct, out.begin());
             return;
         }
+#endif
         if (limits.trace_read) limits.trace_read(offset, out.size());
         std::lock_guard lock(mutex_);
         while (!out.empty()) {
