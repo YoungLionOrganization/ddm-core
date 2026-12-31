@@ -49,8 +49,9 @@ checks cancellation before exchanging storage. Budget for both arrays
 in allocation and retention limits. Internal copies charge work by
 length and consume no external input or output. Empty relocation needs
 no array. A failed copy leaves the old generation and its pins usable.
-A successful release returns payload leases and costs one work unit
-with a context. It cannot be repeated on the same handle.
+A successful release restores logical capacity and costs one work unit
+with a context. It cannot be repeated on the same handle. A shared packed
+array stays allocated until its last range is removed or repacked.
 
 Each explicit pin charges one reference step and one work unit via
 OperationContext. The first live pin reserves the size of one allocation
@@ -63,7 +64,7 @@ on failure. Cancellation does not prevent automatic pin cleanup.
 No native address or pin is serialized. [WD-009](WIRE-DECISIONS-OPEN.md)
 remains open. The store does not discover application references or
 synchronize concurrent writers. Callers must pin targets they rely on.
-Compaction and fragmentation reporting remain under 5.2.5.3.
+See [compaction and accounting](OVERFLOW-COMPACTION.md) for 5.2.5.3.
 
 ## Evidence
 

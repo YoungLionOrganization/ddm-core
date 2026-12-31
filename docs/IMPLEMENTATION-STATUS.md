@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-63 Overflow compaction (5.2.5.3 and 5.2.5)
+
+At `0a7ce9fce0f53d39a75b22e6e2add1e9dde9fb74bed5aa1119da180ae56f8eff`,
+[OverflowStore compaction](OVERFLOW-COMPACTION.md) consolidates live payloads
+and reports holes and copy cost. Both installed builds verified allocation,
+identity, pin protection, reuse and rollback under memory limits.
+
 ### DDM-62 Overflow target lifetime (5.2.5.2)
 
 At `610cae282effa312da94a3966ca987f4e8c31eb3901a4a60e893a17521b95952`,

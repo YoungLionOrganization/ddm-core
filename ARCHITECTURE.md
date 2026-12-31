@@ -1713,7 +1713,7 @@ Versioned segment and registry context; preserve unaffected bytes and reference 
 
 Detect overlaps, stale handles, fragmentation and generation reuse; preserve logical identity.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [overflow storage evidence](docs/OVERFLOW-COMPACTION.md).
 
 ##### 5.2.5.1. Implement common overflow allocation/read/replace
 
@@ -1731,7 +1731,7 @@ Do not release live targets; enforce generation and owner context.
 
 Used, allocated, free, fragmented bytes and relocation cost; protect active readers.
 
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete. See [DDM-63 overflow compaction](docs/OVERFLOW-COMPACTION.md).
 
 
 #### 5.2.6. Implement bounded nonseekable reading and writing where layout permits

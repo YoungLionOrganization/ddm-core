@@ -37,8 +37,8 @@ spans valid through return.
 ## Bounds and failure behavior
 
 include/ddm/storage.hpp declares the public API. src/overflow_store.cpp
-preallocates a checked table of slots and gives each live nonempty value
-its own byte array. A positive entry limit is mandatory. A zero byte
+preallocates a checked table of slots and gives each new nonempty value
+its own array until compaction. A positive entry limit is mandatory. A zero byte
 limit permits empty entries. IDs start at one and are never reused.
 The generation starts at one and cannot advance past UINT64_MAX.
 A full table still permits replacement of unpinned values. Replacing with an empty value
@@ -76,7 +76,7 @@ This native API does not encode a handle or change the mode 9 and 12
 overflow grammar in FORMAT-1.1.md. The immutable snapshot block store
 in IMMUTABLE-STORAGE.md has separate identity and persistence rules.
 [WD-009](WIRE-DECISIONS-OPEN.md) remains open. See [target lifetime](OVERFLOW-LIFETIME.md)
-for pins, relocation and release. Compaction remains open.
+for pins, relocation and release. See [compaction](OVERFLOW-COMPACTION.md) for packed storage and holes.
 
 Tested core `9f1a2cfeb08f1bb327ef4032fffe04f6a888fd6ffb43896247f3e5c637fc33c0`.
 Reviewed ddm-spec `104b8e5a82408d93ae3fb1a284bf5ebbf1ba3f5559035a189fd2dae6f57f33b0`
