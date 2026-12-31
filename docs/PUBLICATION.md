@@ -5,6 +5,9 @@ The [assignment](https://github.com/YoungLionOrganization/ddm-core/blob/07676ed/
 uses the existing [immutable storage rules](https://github.com/YoungLionOrganization/ddm-spec/blob/104b8e5/IMMUTABLE-STORAGE.md).
 It adds no wire feature or recovery record. All changes are in Core.
 
+See [DDM-66 storage recovery](STORAGE-RECOVERY.md) for conditional field
+faults and the additional failed writer race after this baseline.
+
 ## Choose a publication policy
 
 | Entry point | Destination and validation |

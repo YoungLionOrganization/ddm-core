@@ -374,7 +374,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.1.9.7 Measure serialized Standard and Packed sequence layouts — [Architecture L1642–L1643](ARCHITECTURE.md#L1642-L1643)
     - [x] 5.1.9.8 Measure inline, sparse and tiled access — [Architecture L1644–L1645](ARCHITECTURE.md#L1644-L1645)
 
-- [ ] 5.2 Storage abstraction and mutation planning — [Architecture L1646–L1647](ARCHITECTURE.md#L1646-L1647)
+- [x] 5.2 Storage abstraction and mutation planning — [Architecture L1646–L1647](ARCHITECTURE.md#L1646-L1647)
   - [x] 5.2.1 Share checked stream transfers in parser, Blob and staged delta paths — baseline evidence: include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp — [Architecture L1648–L1650](ARCHITECTURE.md#L1648-L1650)
   - [x] 5.2.2 Unify memory, file, mmap, stream and bounded section Source/Sink interfaces — [Architecture L1651–L1653](ARCHITECTURE.md#L1651-L1653)
     - [x] 5.2.2.1 Implement common memory and bounded section source contracts — [Architecture L1654–L1656](ARCHITECTURE.md#L1654-L1656)
@@ -393,7 +393,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 5.2.5.3 Implement compaction and fragmentation reporting — [Architecture L1730–L1734](ARCHITECTURE.md#L1730-L1734)
   - [x] 5.2.6 Implement bounded nonseekable reading and writing where layout permits — [Architecture L1737–L1741](ARCHITECTURE.md#L1737-L1741)
   - [x] 5.2.7 Ensure atomicity under concurrent readers and writers — [Architecture L1743–L1747](ARCHITECTURE.md#L1743-L1747)
-  - [ ] 5.2.8 Test disk full, interrupted IO, permission failure and concurrent mutation — [Architecture L1749–L1753](ARCHITECTURE.md#L1749-L1753)
+  - [x] 5.2.8 Test disk full, interrupted IO, permission failure and concurrent mutation — [Architecture L1749–L1753](ARCHITECTURE.md#L1749-L1753)
 
 
 ## 6. StandardDDM

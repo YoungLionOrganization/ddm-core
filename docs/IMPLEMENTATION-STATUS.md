@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-66 Storage recovery (5.2.8 and 5.2)
+
+At `c627226a46d05f9ec014d9484926e54973cee76d4da434dd3f4046ba0ce63b72`,
+[storage recovery tests and audit](STORAGE-RECOVERY.md) cover conditional
+field rollback, interrupted writes and competing process recovery. Both
+Linux configurations passed 30 repetitions of each publication test.
+
 ### DDM-65 Conditional Standard field transactions (5.2.7)
 
 At `46a195e000f92c15eddd65824dbb4f8613a2e9fd0e9e2bfb411bd680a0f1f455`,

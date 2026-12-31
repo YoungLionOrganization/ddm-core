@@ -1644,7 +1644,7 @@ Verify whole files and count value, index and framing bytes. See [DDM-48 evidenc
 ##### 5.1.9.8. Measure inline, sparse and tiled access
 Check every range and retained metadata cost. See [physical and combined evidence](docs/PHYSICAL-BENCHMARK.md).
 ### 5.2. Storage abstraction and mutation planning
-**Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp.
+**Implementation/evidence surface:** include/ddm/storage.hpp; src/storage.cpp; src/stream_io.hpp; src/reencode.hpp. See [storage audit](docs/STORAGE-RECOVERY.md).
 #### 5.2.1. Share checked stream transfers in parser, Blob and staged delta paths
 Handle partial I/O and validate output before publish in observed paths.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -1750,7 +1750,7 @@ Use immutable published snapshots or documented lock/transaction boundaries; pre
 
 No partially published target; verify old readers and cleanup.
 
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [DDM-66 recovery tests](docs/STORAGE-RECOVERY.md).
 
 
 ## 6. StandardDDM
