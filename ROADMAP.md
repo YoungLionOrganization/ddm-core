@@ -398,7 +398,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
 
 ## 6. StandardDDM
 
-- [ ] 6.1 StandardDDM (0x01) — field roots — [Architecture L1758–L1760](ARCHITECTURE.md#L1758-L1760)
+- [x] 6.1 StandardDDM (0x01) — field roots — [Architecture L1758–L1760](ARCHITECTURE.md#L1758-L1760)
   - [x] 6.1.1 Read registered field root in wire 1.0/1.1 — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1762–L1766](ARCHITECTURE.md#L1762-L1766)
   - [x] 6.1.2 Write field roots and exact 61-byte golden example — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1768–L1772](ARCHITECTURE.md#L1768-L1772)
   - [x] 6.1.3 Read/write dynamic and opaque fields for supported 1.1 framing — baseline evidence: src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py — [Architecture L1774–L1778](ARCHITECTURE.md#L1774-L1778)
@@ -417,9 +417,9 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 6.1.7.2 Implement list replace, erase, move and clear — verified evidence: include/ddm/writer.hpp, src/writer.cpp, src/profile_writer.cpp, tests/document.cpp (`test_standard_nested_and_list_mutations`: order, mode 3 adaptive blocks, mode 4 offsets/nullability and mode 2 stride preservation) — [Architecture L1847–L1851](ARCHITECTURE.md#L1847-L1851)
     - [x] 6.1.7.3 Implement map insert/replace/erase and set membership mutation — verified evidence: include/ddm/writer.hpp, src/writer.cpp, tests/document.cpp (`test_standard_nested_and_list_mutations`: canonical key/element equality, expected guards and uniqueness) — [Architecture L1853–L1857](ARCHITECTURE.md#L1853-L1857)
     - [x] 6.1.7.4 Implement tuple replacement and nested path resolution — verified evidence: include/ddm/writer.hpp, src/writer.cpp, tests/document.cpp (`test_standard_nested_and_list_mutations`: unambiguous field names/IDs, mixed RECORD/MAP/LIST/TUPLE/UNION/DYNAMIC paths and width growth policy) — [Architecture L1859–L1863](ARCHITECTURE.md#L1859-L1863)
-  - [ ] 6.1.8 Add streaming field reader and writer with nested cursor — [Architecture L1866–L1868](ARCHITECTURE.md#L1866-L1868)
+  - [x] 6.1.8 Add streaming field reader and writer with nested cursor — [Architecture L1866–L1868](ARCHITECTURE.md#L1866-L1868)
     - [x] 6.1.8.1 Define begin document/registry/field and finish lifecycle — [Architecture L1869–L1870](ARCHITECTURE.md#L1869-L1870)
-    - [ ] 6.1.8.2 Implement chunked field payload write and bounded read — [Architecture L1871–L1872](ARCHITECTURE.md#L1871-L1872)
+    - [x] 6.1.8.2 Implement chunked field payload write and bounded read — [Architecture L1871–L1872](ARCHITECTURE.md#L1871-L1872)
       - [x] 6.1.8.2.1 Stream direct StandardDDM scalar fields with known lengths — [Architecture L1873–L1874](ARCHITECTURE.md#L1873-L1874)
       - [x] 6.1.8.2.2 Stream scalar leaves through nested StandardDDM field paths — [Architecture L1875–L1876](ARCHITECTURE.md#L1875-L1876)
       - [x] 6.1.8.2.3 Validate every supported nested field in bounded chunks — [Architecture L1877–L1878](ARCHITECTURE.md#L1877-L1878)
@@ -432,7 +432,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
       - [x] 6.1.8.2.10 Stream registered values using document-local identities and base framing — [Architecture L1891–L1892](ARCHITECTURE.md#L1891-L1892)
       - [x] 6.1.8.2.11 Stream newly constructed registered scalar and composite values — [Architecture L1893–L1894](ARCHITECTURE.md#L1893-L1894)
       - [x] 6.1.8.2.12 Stream field trees with ordered optional envelopes and local type declarations — [Architecture L1895–L1896](ARCHITECTURE.md#L1895-L1896)
-    - [ ] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1897–L1898](ARCHITECTURE.md#L1897-L1898)
+    - [x] 6.1.8.3 Support seekable backpatch, two-pass or bounded staging — [Architecture L1897–L1898](ARCHITECTURE.md#L1897-L1898)
       - [x] 6.1.8.3.1 Verify staged scalar roots before create-only publication — [Architecture L1899–L1900](ARCHITECTURE.md#L1899-L1900)
       - [x] 6.1.8.3.2 Stage EOF-delimited scalar sources for forward output and verified publication — [Architecture L1901–L1902](ARCHITECTURE.md#L1901-L1902)
       - [x] 6.1.8.3.3 Import one encoded nested field root after verified staging — [Architecture L1903–L1904](ARCHITECTURE.md#L1903-L1904)

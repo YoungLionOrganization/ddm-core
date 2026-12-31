@@ -46,7 +46,9 @@ local bounds, counts, RECORD declarations and duplicate IDs. It skips
 unselected payloads by extent. The forward call consumes skipped bytes
 in chunks, scans remaining root frames even on a miss and stops at the
 declared file boundary on success. Neither call recursively validates
-skipped siblings. Use validate_all for whole-document validation.
+skipped siblings. For a single forward pass that also checks siblings,
+use [read_verified_scalar_path](VERIFIED-FIELD-PATHS.md). Use validate_all
+for whole-document validation.
 
 Descending through a scalar gives invalid_structure. Ending at a
 composite, a repeated dynamic discriminator or selecting an unsupported

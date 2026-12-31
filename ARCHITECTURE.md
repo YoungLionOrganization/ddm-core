@@ -1757,7 +1757,7 @@ No partially published target; verify old readers and cleanup.
 
 ### 6.1. StandardDDM (0x01) — field roots
 
-**Implementation/evidence surface:** src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py.
+**Implementation/evidence surface:** src/document.cpp; src/writer.cpp; tests/document.cpp; tests/inspect.py. See [field-root review](docs/VERIFIED-FIELD-PATHS.md).
 
 #### 6.1.1. Read registered field root in wire 1.0/1.1
 
@@ -1865,11 +1865,11 @@ Resolve field IDs, stable path and names unambiguously; reject invalid index or 
 
 #### 6.1.8. Add streaming field reader and writer with nested cursor
 Skip untouched payload, support nonseekable sources where framing permits, no full-file materialization for large fields.
-**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+**Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists. See [verified paths](docs/VERIFIED-FIELD-PATHS.md).
 ##### 6.1.8.1. Define begin document/registry/field and finish lifecycle
 Declare count and byte length before emission or plan compatible staging; incomplete state is not publishable. **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 ##### 6.1.8.2. Implement chunked field payload write and bounded read
-Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Account for retained MAP keys and SET members.
+Avoid whole-file materialization; exact declared LEN, nested framing and skip behavior. Account for retained MAP keys and SET members. See [DDM-67 reader evidence](docs/VERIFIED-FIELD-PATHS.md).
 ###### 6.1.8.2.1. Stream direct StandardDDM scalar fields with known lengths
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.2.2. Stream scalar leaves through nested StandardDDM field paths
@@ -1895,7 +1895,7 @@ Avoid whole-file materialization; exact declared LEN, nested framing and skip be
 ###### 6.1.8.2.12. Stream field trees with ordered optional envelopes and local type declarations
 [DDM-22 evidence](docs/ORDERED-TREE-FEATURES.md) covers src/writer.cpp, src/storage.cpp and tests/nested_stream.cpp.
 ##### 6.1.8.3. Support seekable backpatch, two-pass or bounded staging
-Nonseekable writer must not invent a trailer; verify output and clean temporary data. Verify typed collection uniqueness before publication.
+Nonseekable writer must not invent a trailer; verify output and clean temporary data. Verify typed collection uniqueness before publication. See [DDM-67 staging evidence](docs/VERIFIED-FIELD-PATHS.md).
 ###### 6.1.8.3.1. Verify staged scalar roots before create-only publication
 [DDM-09 evidence](docs/SCALAR-STREAMS.md) covers src/document.cpp, src/writer.cpp, src/storage.cpp and tests/scalar_stream.cpp.
 ###### 6.1.8.3.2. Stage EOF-delimited scalar sources for forward output and verified publication

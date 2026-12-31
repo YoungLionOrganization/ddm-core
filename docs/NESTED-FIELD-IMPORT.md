@@ -10,7 +10,9 @@ It leaves the following byte unread. Both return an empty optional
 on success and a DocumentError on failure.
 
 [Path extraction](NESTED-SCALAR-STREAMS.md) skips unselected payloads.
-A successful projection says nothing about their contents. The older
+A successful projection says nothing about their contents.
+For extraction and bounded validation in one forward pass, use
+[verified projection](VERIFIED-FIELD-PATHS.md).
 `validate_scalar_fields()` checks direct scalars only. Use `validate_all()`
 for general profile and value support within its materialization limits.
 

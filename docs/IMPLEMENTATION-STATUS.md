@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-67 Verified field projection (6.1.8 and 6.1)
+
+At `985d4e113d71950d5a65b75b5abe702ea619a11b585af070629355757e46c5da`,
+[verified scalar projection and field-root review](VERIFIED-FIELD-PATHS.md)
+cover selection and full nested validation on one forward cursor. Both
+installed builds rejected an invalid sibling and a late duplicate SET
+member after the requested value had been written.
+
 ### DDM-66 Storage recovery (5.2.8 and 5.2)
 
 At `c627226a46d05f9ec014d9484926e54973cee76d4da434dd3f4046ba0ce63b72`,
