@@ -199,6 +199,34 @@ void rollback() {
     CHECK(ctx->usage().retained_bytes == 3);
 }
 
+void pin_copy_and_reuse_failure() {
+    auto ctx = OperationContext::create({.max_retained_bytes = 2});
+    auto store = take(OverflowStore::create(1, 4, ctx));
+    const auto old = take(store->allocate({}));
+    const auto baseline = ctx->usage().live_allocated_bytes;
+    std::optional<OverflowPin> last;
+    {
+        const auto original = take(store->pin(old));
+        last = original;
+    }
+    CHECK(store->release(old)->code == Code::conflict);
+    CHECK(failure(store->replace(old, Bytes(1))) == Code::conflict);
+    CHECK(!store->relocate(last->handle()));
+    last.reset();
+    CHECK(ctx->usage().live_allocated_bytes == baseline);
+    CHECK(!store->release(old));
+    // Fits the logical limit. Staging fails after allocation is charged.
+    CHECK(failure(store->allocate(Bytes(3))) == Code::resource_limit);
+    CHECK(ctx->usage().live_allocated_bytes == baseline && !ctx->usage().retained_bytes);
+    const auto fresh = take(store->allocate(Bytes(2)));
+    CHECK(fresh.id() == old.id() + 1 && fresh.generation() == old.generation());
+    CHECK(store->release(old)->code == Code::conflict);
+    CHECK(store->relocate(old)->code == Code::conflict);
+    CHECK(failure(store->pin(old)) == Code::conflict);
+    CHECK(failure(store->replace(old, {})) == Code::conflict);
+    verify(*store, fresh, Bytes(2));
+}
+
 void reuse() {
     auto store = take(OverflowStore::create(4, 32));
     std::array<Bytes, 4> values;
@@ -256,5 +284,6 @@ int main() {
     model();
     lifetime();
     rollback();
+    pin_copy_and_reuse_failure();
     reuse();
 }
