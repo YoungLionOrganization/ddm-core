@@ -690,6 +690,70 @@ void independent_catalog(const fs::path& dir) {
     fs::copy_file(entry, dir / "schema-23-4-8-2.ddm");
     const auto mismatch = preview_schema_file(src, dir, {{23,4},8,2});
     check(std::get<DocumentError>(mismatch).code == Code::integrity_failure, "catalog key mismatch");
+    const auto head = open_latest_schema_layout(dir,{23,4},8,1024);
+    check(std::get<DocumentError>(head).code==Code::integrity_failure,"never mask mismatched head");
+
+    const auto scan = dir/"lookup";
+    auto lookup = [&](std::size_t count, ReadLimits limits = {}) {
+        return open_latest_schema_layout(scan,{23,4},8,count,catalog.size(),limits);
+    };
+    check(std::get<DocumentError>(lookup(0)).code==Code::io_error,"missing directory");
+    check(fs::create_directory(scan) && !std::get<Match>(lookup(0)),"empty directory");
+    check(std::get<DocumentError>(open_latest_schema_layout(scan,{23,4},0,1)).code==
+          Code::invalid_structure,"zero layout");
+    std::size_t count = 0;
+    for (const auto* name : {"schema-23-4-8-0.ddm","schema-23-4-8-010.ddm","schema-23-4-8-+99.ddm",
+                             "schema-23-4-8-100.ddm.tmp","schema-23-4-8-1a.ddm","schema-23-4-8-.ddm",
+                             "schema-23-4-8-18446744073709551616.ddm","schema-23-4-8-999999999999999999999.ddm",
+                             "schema-23-4-80-55.ddm","schema-23-5-8-66.ddm","schema-24-4-8-77.ddm"}) {
+        write_file(scan/name,catalog);
+        ++count;
+    }
+    check(!std::get<Match>(lookup(count)),"ignore unrelated or noncanonical names");
+    // Derived catalog controls. The fourth UINT starts at 132 and the
+    // fixed UINT descriptor width is the final byte.
+    auto add = [&](std::uint64_t revision, unsigned width) {
+        auto data = catalog;
+        for (unsigned i=0; i<8; ++i)
+            data[132+i] = static_cast<std::byte>((revision >> (8*i)) & 255u);
+        data.back() = static_cast<std::byte>(width);
+        write_file(scan/("schema-23-4-8-"+std::to_string(revision)+".ddm"),data);
+        ++count;
+    };
+    add(10,2);
+    add(2,1);
+    write_file(scan/"schema-23-4-8-1.ddm",literal({0}));
+    ++count;
+    const auto ten = std::get<Match>(lookup(count));
+    check(ten && ten->key.logical.id==23 && ten->key.logical.revision==4 &&
+          ten->key.layout_id==8 && ten->key.layout_revision==10 &&
+          ten->descriptor.schema_layout()->fields[0].width==2,"numeric ordering and exact bound");
+    for (auto n : {std::size_t{0},count-1})
+        check(std::get<DocumentError>(lookup(n)).code==Code::resource_limit,"no partial result");
+    ReadLimits limits;
+    limits.context = OperationContext::create({.max_work=count});
+    check(std::get<DocumentError>(lookup(count,limits)).code==Code::resource_limit &&
+          !limits.context->usage().live_allocated_bytes,"share scan and open budget");
+    limits.context->cancel();
+    check(std::get<DocumentError>(lookup(count,limits)).code==Code::cancelled,"cancel lookup");
+    check(std::get<DocumentError>(open_latest_schema_layout(scan,{23,4},8,count,catalog.size()-1)).code==
+          Code::resource_limit,"short catalog read limit");
+    add(UINT64_MAX,4);
+    const auto last = std::get<Match>(lookup(count));
+    check(last && last->key.layout_revision==UINT64_MAX &&
+          last->descriptor.schema_layout()->fields[0].width==4 &&
+          ten->descriptor.schema_layout()->fields[0].width==2 && !ten->descriptor.validate_all(),
+          "maximum revision and retained earlier descriptor");
+    const auto nonregular = dir/"nonregular";
+    fs::create_directories(nonregular/"schema-23-4-8-2.ddm");
+    fs::copy_file(entry,nonregular/entry.filename());
+    check(std::get<DocumentError>(open_latest_schema_layout(nonregular,{23,4},8,2)).code==
+          Code::io_error,"reject nonregular head");
+#ifndef _WIN32
+    fs::create_symlink(entry.filename(),nonregular/"schema-23-4-8-3.ddm");
+    check(std::get<DocumentError>(open_latest_schema_layout(nonregular,{23,4},8,3)).code==
+          Code::io_error,"reject symlink head");
+#endif
 }
 
 void failures(const fs::path& dir) {
