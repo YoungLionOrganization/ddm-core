@@ -3,6 +3,8 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 DOCUMENT_SRCS = src/file_source.cpp src/stream_adapter.cpp src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp
 
+SCHEMA_SRCS = $(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/schema_catalog.cpp src/schema_migration.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp
+
 ifeq ($(DDM_WITH_ZSTD),1)
 CPPFLAGS += -DDDM_WITH_ZSTD
 LDLIBS += -lzstd
@@ -60,13 +62,13 @@ test-decimal: $(call test_sources,src/integer.cpp src/decimal.cpp) tests/decimal
 test-blob-stream: $(call test_sources,$(DOCUMENT_SRCS) src/profile_writer.cpp src/blob_stream.cpp) tests/blob_stream.cpp
 test-revisions: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
 test-compression: $(call test_sources,src/compression.cpp src/transform.cpp) tests/compression.cpp
-test-numeric: $(call test_sources,$(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/semantic_delta.cpp src/writer.cpp src/profile_writer.cpp) tests/numeric.cpp
+test-numeric: $(call test_sources,$(SCHEMA_SRCS) src/semantic_delta.cpp) tests/numeric.cpp
 test-nested-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/nested_stream.cpp
 test-scalar-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/scalar_stream.cpp
 test-relocation: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/extraction.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/relocation.cpp
 test-merge: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/merge.cpp
 test-extraction: $(call test_sources,$(DOCUMENT_SRCS) src/extraction.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/extraction.cpp
-test-schema-migration: $(call test_sources,$(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/schema_catalog.cpp src/schema_migration.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/schema_migration.cpp
+test-schema-migration: $(call test_sources,$(SCHEMA_SRCS)) tests/schema_migration.cpp
 
 test-document: test_argument = standard.ddm
 test-revisions: test_argument = revisions
