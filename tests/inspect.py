@@ -26,6 +26,40 @@ def independent_catalog():
     """)
 
 
+def check_sections(run, root):
+    # 13.3.4.3. Independent mixed container from fixtures/complete-layouts.md.
+    mixed = bytes.fromhex("""
+        44 44 4D 00 01 00 14 00 01 01 01 01 01 00 11 00 00
+        03 01 01 01 21 19 02 03 01 3A 19 03 FF 00 53 01
+        44 44 4D 00 01 00 01 00 01 01 01 01 01 00 15 00 01 01 03 01 61 01 01 01 14
+        44 44 4D 00 01 00 03 00 01 01 01 01 01 01 11 00 00 02 02 03 02 01 00 00 01
+        AA
+    """)
+    path = root / "sections.ddm"
+
+    def query(data, *args, exit_code=0, diagnostic=""):
+        path.write_bytes(data)
+        result = run("sections", path, *args)
+        assert result.returncode == exit_code, result
+        assert list(root.iterdir()) == [path] and path.read_bytes() == data
+        if exit_code:
+            assert not result.stdout, result
+            assert diagnostic in result.stderr if diagnostic else not result.stderr, result
+            return None
+        assert not result.stderr, result
+        return json.loads(result.stdout)
+
+    directory = [
+        dict(id=1, profile=1, required=True, encrypted=False, offset=33, length=25),
+        dict(id=2, profile=3, required=True, encrypted=False, offset=58, length=25),
+        dict(id=3, profile=255, required=False, encrypted=False, offset=83, length=1),
+    ]
+    assert query(mixed) == directory
+    assert query(mixed, "--id", 3) == directory[2]
+    query(mixed, "--id", 4, exit_code=3)
+    assert query(mixed, "--dependencies", "--max-references", 0) == []
+
+
 def check_catalog(run, root):
     catalog = independent_catalog()
     (root / "schema-23-4-8-1.ddm").write_bytes(catalog)
@@ -447,6 +481,8 @@ def main():
         schema = bytes.fromhex("44 44 4D 00 01 01 02 00 01 01 02 01 02 01 12 00 00 00"
                                " 07 02 00 01 02 00 01 00 07 03 01 00 07 01 00 2A"
                                " 02 00 00 00 02 00 01 00")
+        with tempfile.TemporaryDirectory() as sections:
+            check_sections(run, Path(sections))
         with tempfile.TemporaryDirectory() as catalog:
             check_catalog(run, Path(catalog))
         with tempfile.TemporaryDirectory() as migration:

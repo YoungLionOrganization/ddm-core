@@ -82,6 +82,7 @@ int report(const ddm::DocumentError& error) {
 
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
+              "       ddm-inspect sections FILE [--id ID | --dependencies [--max-references N]]\n"
               "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
               "       ddm-inspect schema-catalog DIR list SCHEMA REVISION [--max-entries N]\n"
               "       ddm-inspect schema-catalog DIR match FILE [--max-entries N]\n"
@@ -118,6 +119,83 @@ std::optional<std::uint64_t> identifier(std::string_view argument) {
     return id;
 }
 
+auto inspection_context() {
+    return ddm::OperationContext::create({
+        .max_input_bytes = 1ULL << 30,
+        .max_live_allocated_bytes = 256ULL << 20,
+        .max_work = 256ULL << 20,
+    });
+}
+
+void print_section(const ddm::SectionInfo& section) {
+    std::cout << std::boolalpha << R"({"id":)" << section.id
+              << R"(,"profile":)" << section.profile
+              << R"(,"required":)" << section.required
+              << R"(,"encrypted":)" << section.encrypted
+              << R"(,"offset":)" << section.offset
+              << R"(,"length":)" << section.length << '}';
+}
+
+int inspect_sections(int argc, char** argv) {
+    if (argc < 3 || !*argv[2] || std::string_view(argv[2]).starts_with("--")) return usage();
+    const bool dependencies = argc >= 4 && std::string_view(argv[3]) == "--dependencies";
+    std::optional<std::uint64_t> id;
+    std::size_t max_references = 1'000'000;
+    if (dependencies) {
+        if (argc != 4) {
+            if (argc != 6 || std::string_view(argv[4]) != "--max-references") return usage();
+            const auto limit = identifier(argv[5]);
+            if (!limit || *limit > max_references) return usage();
+            max_references = static_cast<std::size_t>(*limit);
+        }
+    } else if (argc != 3) {
+        if (argc != 5 || std::string_view(argv[3]) != "--id") return usage();
+        id = identifier(argv[4]);
+        if (!id) return usage();
+    }
+
+    ddm::ReadLimits limits;
+    limits.context = inspection_context();
+    const auto opened = ddm::DocumentReader::open_file(argv[2], limits);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
+    if (reader.profile() != ddm::Profile::container)
+        return report({ddm::DocumentErrorCode::unsupported_feature, 6, std::nullopt});
+
+    if (dependencies) {
+        const auto result = reader.section_dependencies(max_references);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+        const auto& edges = std::get<ddm::SectionGraph>(result).edges;
+        std::cout << '[';
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            if (i) std::cout << ',';
+            std::cout << R"({"source":)" << edges[i].source << R"(,"target":)" << edges[i].target << '}';
+        }
+        std::cout << "]\n";
+        return 0;
+    }
+
+    // Keep directory queries independent of child support and authentication.
+    const auto sections = reader.sections();
+    if (id) {
+        for (const auto& section : sections) {
+            if (section.id == *id) {
+                print_section(section);
+                std::cout << '\n';
+                return 0;
+            }
+        }
+        return 3;
+    }
+    std::cout << '[';
+    for (std::size_t i = 0; i < sections.size(); ++i) {
+        if (i) std::cout << ',';
+        print_section(sections[i]);
+    }
+    std::cout << "]\n";
+    return 0;
+}
+
 int migrate_schema(int argc, char** argv) {
     if (argc < 9) return usage();
     const auto schema = identifier(argv[4]);
@@ -147,11 +225,7 @@ int migrate_schema(int argc, char** argv) {
 
     // Bound cumulative reads, live storage and work across catalog lookup,
     // conversion, verification and (when requested) snapshot publication.
-    options.limits.context = ddm::OperationContext::create({
-        .max_input_bytes = 1ULL << 30,
-        .max_live_allocated_bytes = 256ULL << 20,
-        .max_work = 256ULL << 20,
-    });
+    options.limits.context = inspection_context();
     const auto result = publish
         ? ddm::migrate_schema_file(argv[2], argv[3], key, argv[9], options)
         : ddm::preview_schema_file(argv[2], argv[3], key, options);
@@ -245,11 +319,7 @@ int inspect_catalog(int argc, char** argv) {
     constexpr std::size_t max_candidates = 1024;
     constexpr std::size_t entry_bytes = 4 * 1024 * 1024;
     ddm::ReadLimits limits;
-    limits.context = ddm::OperationContext::create({
-        .max_input_bytes = 1ULL << 30,
-        .max_live_allocated_bytes = 256ULL << 20,
-        .max_work = 256ULL << 20,
-    });
+    limits.context = inspection_context();
     const auto* directory = argv[2];
     if (action == "match") {
         if (!*argv[4] || std::string_view(argv[4]).starts_with("--")) return usage();
@@ -537,6 +607,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "sections") return inspect_sections(argc, argv);
     if (command == "schema-catalog") return inspect_catalog(argc, argv);
     if (command == "schema-migrate") return migrate_schema(argc, argv);
     if (command == "schema") return inspect_schema(argc, argv);
