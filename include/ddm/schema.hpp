@@ -160,6 +160,23 @@ struct SchemaCatalogKey {
     std::uint64_t field_id, std::size_t max_capacity,
     std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {}, bool durable = false);
 
+struct SchemaCapacityLimit {
+    std::uint64_t field_id;
+    std::size_t max_capacity;
+};
+
+// Fit a nonempty selection of distinct fields in one mode 9 or 12 block.
+// Every field must grow within its own ceiling. Selection order is immaterial.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> fit_schema_fields(
+    const DocumentReader& source, std::span<const SchemaCapacityLimit> selection,
+    std::size_t max_bytes = 64 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
+
+// Publish the complete fitted block using the same fresh snapshot contract.
+[[nodiscard]] std::optional<DocumentError> fit_schema_fields_file(
+    const std::filesystem::path& source, const std::filesystem::path& destination,
+    std::span<const SchemaCapacityLimit> selection,
+    std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {}, bool durable = false);
+
 // Publish the next physical revision of an existing mode 9 catalog entry.
 // Same directory requirements as publish_schema_layout. Never rewrite rows.
 [[nodiscard]] DocumentResult<SchemaCatalogKey> grow_schema_layout(

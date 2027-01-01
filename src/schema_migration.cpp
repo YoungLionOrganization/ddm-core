@@ -313,11 +313,18 @@ DocumentResult<SchemaMigrationReport> migrate_schema_file(
 std::optional<DocumentError> fit_schema_block_file(
     const fs::path& source, const fs::path& destination, std::uint64_t field_id,
     std::size_t max_capacity, std::size_t max_bytes, ReadLimits limits, bool durable) {
+    const SchemaCapacityLimit limit{field_id, max_capacity};
+    return fit_schema_fields_file(source, destination, std::span{&limit, 1}, max_bytes, std::move(limits), durable);
+}
+
+std::optional<DocumentError> fit_schema_fields_file(
+    const fs::path& source, const fs::path& destination, std::span<const SchemaCapacityLimit> selection,
+    std::size_t max_bytes, ReadLimits limits, bool durable) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         detail::context_checkpoint(limits.context);
         if (!limits.list_checkpoint_interval) limits.list_checkpoint_interval = 1;
         const auto reader = checked(DocumentReader::open_file(source, limits));
-        auto bytes = checked(fit_schema_block(reader, field_id, max_capacity, max_bytes));
+        auto bytes = checked(fit_schema_fields(reader, selection, max_bytes));
         auto [status, lease] = Lease::acquire(limits.context, bytes.capacity());
         detail::require_status(status);
         detail::context_checkpoint(limits.context);

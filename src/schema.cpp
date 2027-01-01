@@ -369,7 +369,8 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context, SchemaMigrationReport& report,
-    const VerifyMigration& verify, SchemaFieldInput* fit = nullptr, std::size_t ceiling = 0) {
+    const VerifyMigration& verify, std::span<SchemaFieldInput> writable = {},
+    std::span<const SchemaCapacityLimit> selection = {}) {
     if (!context) {
         context = source.operation_context();
     }
@@ -464,6 +465,44 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
         if (duplicate != by_id.end()) {
             return DocumentError{Code::invalid_structure, 0, (*duplicate)->id};
         }
+        // Resolve once against the migration index, then walk the selected
+        // columns in descriptor order alongside each row.
+        struct Fit {
+            std::size_t column;
+            std::size_t ceiling;
+            std::size_t largest;
+        };
+        Fit single{};
+        std::vector<Fit> batch;
+        std::span<Fit> plan;
+        if (!selection.empty()) {
+            if (selection.size() == 1) {
+                plan = std::span{&single, 1};
+            } else {
+                if (selection.size() > remaining / sizeof(Fit))
+                    return DocumentError{Code::resource_limit, 0, std::nullopt};
+                const auto bytes = selection.size() * sizeof(Fit);
+                if (context) detail::require_status(buffer_lease.add(bytes));
+                remaining -= bytes;
+                batch.resize(selection.size());
+                plan = batch;
+            }
+            for (std::size_t i = 0; i < selection.size(); ++i) {
+                const auto [id, ceiling] = selection[i];
+                const auto found = std::ranges::lower_bound(by_id, id, {}, id_of);
+                if (found == by_id.end() || (*found)->id != id)
+                    return DocumentError{Code::invalid_structure, 0, id};
+                plan[i] = {static_cast<std::size_t>(*found - fields.data()), ceiling, 0};
+            }
+            const auto column = [&](const Fit& fit) {
+                if (context) detail::require_status(context->charge_work(1));
+                return fit.column;
+            };
+            std::ranges::sort(plan, {}, column);
+            const auto repeated = std::ranges::adjacent_find(plan, {}, column);
+            if (repeated != plan.end())
+                return DocumentError{Code::invalid_structure, 0, fields[repeated->column].id};
+        }
         for (const auto& field : current->fields) {
             detail::context_checkpoint(context);
             if (context) {
@@ -511,12 +550,12 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
         std::vector<std::optional<FieldValue>> owned;
         std::vector<std::optional<RecordValueInput>> encoded;
         std::vector<RecordInput> input;
-        std::size_t largest = 0;
         owned.reserve(cells);
         encoded.reserve(cells);
         input.reserve(rows);
         for (std::size_t row = 0; row < rows; ++row) {
             active_row = row;
+            auto next = plan.begin();
             std::vector<RecordFieldExtent> extents;
             OperationContext::AllocationLease extent_lease;
             for (std::size_t column = 0; column < fields.size(); ++column) {
@@ -524,6 +563,12 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
                 detail::context_checkpoint(context);
                 if (context) {
                     detail::require_status(context->charge_work(1));
+                }
+                // Missing cells still consume their position in the plan.
+                Fit* fit = nullptr;
+                if (next != plan.end() && next->column == column) {
+                    fit = &*next;
+                    ++next;
                 }
                 auto read = source.record_field(row, field.id);
                 if (const auto* problem = std::get_if<DocumentError>(&read)) {
@@ -577,7 +622,7 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
                     detail::require_status(buffer_lease.add(saved.bytes.capacity()));
                 }
                 // Measure encoded payloads during the existing checked conversion.
-                if (&field == fit) largest = std::max(largest, saved.bytes.size());
+                if (fit) fit->largest = std::max(fit->largest, saved.bytes.size());
                 remaining -= saved.bytes.capacity();
                 encoded.emplace_back(RecordValueInput{saved.type, saved.bytes});
             }
@@ -585,10 +630,12 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
             input.push_back(std::span{encoded}.last(fields.size()));
         }
         active_row.reset();
-        if (fit) {
-            if (largest <= fit->fixed_width || largest > ceiling)
-                return DocumentError{Code::constraint_violation, 0, fit->id};
-            fit->fixed_width = largest;
+        for (const auto& fit : plan) {
+            detail::context_checkpoint(context);
+            auto& field = writable[fit.column];
+            if (fit.largest <= field.fixed_width || fit.largest > fit.ceiling)
+                return DocumentError{Code::constraint_violation, 0, field.id};
+            field.fixed_width = fit.largest;
         }
         auto output = encode_schema_records(
             target, fields, input, layout, widths, max_bytes, source.features(), std::move(context));
@@ -617,11 +664,13 @@ DocumentResult<std::vector<std::byte>> detail::run_migration(
 }
 
 static DocumentResult<std::vector<std::byte>> resize_schema_block(
-    const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
+    const DocumentReader& source, std::span<const SchemaCapacityLimit> selection,
     std::size_t max_bytes, std::shared_ptr<OperationContext> context, bool automatic) {
     if (!context) context = source.operation_context();
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(context);
+        if (selection.empty()) return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        const auto [field_id, capacity] = selection.front();
         const auto view = source.schema_layout();
         if (!view || view->profile != Profile::schema || source.version() != FormatVersion{1, 1})
             return DocumentError{Code::unsupported_feature, 0, field_id};
@@ -630,10 +679,8 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
         SchemaMigrationReport report{};
         if (automatic && view->mode == static_cast<unsigned>(SchemaLayout::hybrid_capacity)) {
             auto inputs = detail::migration_fields(source, max_bytes, context);
-            const auto selected = std::ranges::find(inputs.fields, field_id, &SchemaFieldInput::id);
-            if (selected == inputs.fields.end()) return DocumentError{Code::invalid_structure, 0, field_id};
             return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, inputs.fields,
-                SchemaLayout::hybrid_capacity, widths, inputs.remaining, context, report, {}, &*selected, capacity);
+                SchemaLayout::hybrid_capacity, widths, inputs.remaining, context, report, {}, inputs.fields, selection);
         }
         if (view->mode != static_cast<unsigned>(SchemaLayout::capacity))
             return DocumentError{Code::unsupported_feature, 0, field_id};
@@ -646,7 +693,7 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
         detail::require_status(status);
         std::vector<SchemaFieldInput> fields;
         fields.reserve(view->fields.size());
-        SchemaFieldInput* selected = nullptr;
+        bool found = false;
         for (const auto& field : view->fields) {
             detail::context_checkpoint(context);
             if (context) detail::require_status(context->charge_work(1));
@@ -657,30 +704,38 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
             fields.push_back({field.id, static_cast<ValueType>(field.type_id), width,
                               false, false, {}, (field.flags & 1) != 0});
             if (field.id == field_id) {
-                selected = &fields.back(); // reserve above keeps this address stable
+                found = true;
                 if (!automatic) {
                     if (capacity <= width) return DocumentError{Code::constraint_violation, 0, field_id};
-                    selected->fixed_width = capacity;
+                    fields.back().fixed_width = capacity;
                 }
             }
         }
-        if (!selected) return DocumentError{Code::invalid_structure, 0, field_id};
+        if (!found) return DocumentError{Code::invalid_structure, 0, field_id};
         return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, fields,
                                        SchemaLayout::capacity, widths, max_bytes - scratch, context, report, {},
-                                       automatic ? selected : nullptr, capacity);
+                                       fields, automatic ? selection : std::span<const SchemaCapacityLimit>{});
     });
 }
 
 DocumentResult<std::vector<std::byte>> grow_schema_block(
     const DocumentReader& source, std::uint64_t field_id, std::size_t capacity,
     std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
-    return resize_schema_block(source, field_id, capacity, max_bytes, std::move(context), false);
+    const SchemaCapacityLimit limit{field_id, capacity};
+    return resize_schema_block(source, std::span{&limit, 1}, max_bytes, std::move(context), false);
 }
 
 DocumentResult<std::vector<std::byte>> fit_schema_block(
     const DocumentReader& source, std::uint64_t field_id, std::size_t max_capacity,
     std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
-    return resize_schema_block(source, field_id, max_capacity, max_bytes, std::move(context), true);
+    const SchemaCapacityLimit limit{field_id, max_capacity};
+    return fit_schema_fields(source, std::span{&limit, 1}, max_bytes, std::move(context));
+}
+
+DocumentResult<std::vector<std::byte>> fit_schema_fields(
+    const DocumentReader& source, std::span<const SchemaCapacityLimit> selection,
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+    return resize_schema_block(source, selection, max_bytes, std::move(context), true);
 }
 
 DocumentResult<std::vector<std::byte>> migrate_schema_records(
