@@ -543,7 +543,19 @@ void wide_fit() {
     fields[0].fixed_width = fields[1].fixed_width = 1;
     const auto mixed = encode();
     const auto block = std::get<DocumentReader>(DocumentReader::open_memory(mixed));
+    // 7.1.8.5. Tags count, resolved defaults do not. The wide sibling stays inline.
+    const auto estimate = std::get<SchemaGrowthPreview>(preview_schema_overflows(block,{5,30},4096));
+    const auto stats = estimate.fields();
+    check(estimate.rows==5 && estimate.added_slot_bytes==30 && estimate.removed_tail_bytes==24 &&
+          estimate.projected_bytes==expected_growth.size() && stats.size()==3 &&
+          stats[0].id==5 && stats[0].proposed_capacity==5 && stats[0].overflow_count==3 &&
+          stats[0].tail_bytes==9 && stats[1].id==7 && stats[1].overflow_count==5 &&
+          stats[1].proposed_capacity==3 && stats[1].tail_bytes==15 &&
+          stats[2].id==8 && stats[2].capacity==9 && stats[2].proposed_capacity==9 &&
+          !stats[2].overflow_count && !stats[2].tail_bytes,"hybrid preview including physical tags");
     const auto short_growth = std::get<DocumentError>(fit_schema_overflows(block,{5,29}));
+    check(std::get<DocumentError>(preview_schema_overflows(block,{5,29},4096)).field_id==7,
+          "hybrid preview gross limit");
     check(short_growth.code==Code::constraint_violation && short_growth.field_id==7,
           "all five rows reserve six additional bytes including absent and null slots");
     const auto grown = std::get<Bytes>(fit_schema_overflows(block,{5,30}));
@@ -631,6 +643,50 @@ void batch_fit(const fs::path& dir) {
     write_file(dir/"batch-bad",bad);
     check(fit_schema_fields_file(dir/"batch-bad",out,selection) && !fs::exists(out) &&
           !source.validate_all() && read_file(src)==input,"reject bad tail and retain input");
+
+    constexpr auto report_bytes = 2*sizeof(SchemaFieldGrowth);
+    ReadLimits inspect;
+    inspect.context = OperationContext::create({.max_output_bytes=0,.max_work=1<<20});
+    std::optional<SchemaGrowthPreview> retained;
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_file(src,inspect));
+        const auto live = inspect.context->usage().live_allocated_bytes;
+        auto fail_preview = [&](SchemaGrowthBudget policy, std::size_t cap, Code code,
+                                std::optional<std::uint64_t> id) {
+            const auto problem = std::get<DocumentError>(preview_schema_overflows(reader,policy,cap));
+            check(problem.code==code && problem.field_id==id &&
+                  inspect.context->usage().live_allocated_bytes==live &&
+                  !inspect.context->usage().output_bytes,"preview failure releases storage");
+        };
+        fail_preview({4,6},report_bytes-1,Code::resource_limit,{});
+        fail_preview({3,6},report_bytes,Code::constraint_violation,2);
+        fail_preview({4,5},report_bytes,Code::constraint_violation,2);
+        fail_preview({4,0},report_bytes,Code::constraint_violation,1);
+        retained = std::get<SchemaGrowthPreview>(preview_schema_overflows(reader,{4,6},report_bytes));
+        check(inspect.context->usage().live_allocated_bytes==live+report_bytes &&
+              !inspect.context->usage().output_bytes,"exact report lease with zero output budget");
+    }
+    check(retained->fields()[1].tail_bytes==8 && inspect.context->usage().live_allocated_bytes==report_bytes,
+          "report survives source");
+    retained.reset();
+    check(!inspect.context->usage().live_allocated_bytes,"report releases lease");
+    const auto damaged = std::get<DocumentReader>(DocumentReader::open_memory(bad,inspect));
+    const auto invalid = damaged.validate_all();
+    const auto before = inspect.context->usage().live_allocated_bytes;
+    check(invalid && std::get<DocumentError>(preview_schema_overflows(damaged,{4,6},report_bytes)).code==
+          invalid->code && inspect.context->usage().live_allocated_bytes==before,"invalid tail preview");
+    const auto no_growth = std::get<DocumentReader>(DocumentReader::open_memory(wanted));
+    const auto unchanged_preview = std::get<DocumentError>(preview_schema_overflows(no_growth,{4,6},report_bytes));
+    check(unchanged_preview.code==Code::constraint_violation && !unchanged_preview.field_id &&
+          std::get<DocumentError>(preview_schema_overflows(attached,{4,6},report_bytes)).code==Code::cancelled &&
+          std::get<DocumentError>(preview_schema_overflows(other,{4,6},report_bytes)).code==Code::unsupported_feature,
+          "preview scope and cancellation");
+    const auto bounded_reader = std::get<DocumentReader>(DocumentReader::open_memory(input,inspect));
+    const auto baseline = inspect.context->usage().live_allocated_bytes;
+    check(inspect.context->charge_work(inspect.context->remaining().work-2)==OperationStatus::ok &&
+          std::get<DocumentError>(preview_schema_overflows(bounded_reader,{4,6},report_bytes)).code==
+          Code::resource_limit && inspect.context->usage().live_allocated_bytes==baseline,
+          "work exhaustion during preview");
 
     const auto fresh = dir/"discovered";
     for (auto policy : {SchemaGrowthBudget{4,5},SchemaGrowthBudget{3,6},SchemaGrowthBudget{4,0}}) {
