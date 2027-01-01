@@ -39,6 +39,49 @@ def custom_registry():
     """)
 
 
+def check_stream_ranges(run, root):
+    # 10.2.8.2. Construct the mode 11 directory independently of Core.
+    # Eight-byte widths as in snapshot-delta.md, streaming vector.
+    base, revised = root / "base.ddm", root / "target.ddm"
+    delta, restored = root / "delta.ddm", root / "output.ddm"
+    header = bytes.fromhex("44 44 4D 00 01 00 01 00 01 01 01 01 01 00 15 00 01 01 06 01 61 01 01")
+    data = bytes(range(200))
+    old = header + b"\xc8" + data
+    base.write_bytes(old)
+
+    def word(n):
+        return n.to_bytes(8, "little")
+
+    def exercise(payload, edits):
+        new = header + bytes([len(payload)]) + payload
+        revised.write_bytes(new)
+        result = run("delta-create", base, revised, delta, "--stream")
+        if not json.loads(run("providers").stdout)["openssl"]:
+            assert result.returncode == 1 and "provider_unavailable" in result.stderr, result
+            assert not delta.exists()
+            return
+        assert result.returncode == 0, result
+        expected = (bytes.fromhex("44 44 4D 00 01 01 0D 00 01 01 08 01 08 01 18 00")
+                    + word(0) + b"\x0b" + word(len(edits)) + word(len(old)) + word(len(new))
+                    + hashlib.sha256(old).digest() + hashlib.sha256(new).digest())
+        for start, remove, insert in edits:
+            expected += word(start) + word(remove) + word(len(insert)) + insert
+        assert delta.read_bytes() == expected
+        assert "destination_exists" in run("delta-create", base, revised, delta, "--stream").stderr
+        assert delta.read_bytes() == expected
+        wrong = run("delta-apply", revised, delta, restored)
+        assert wrong.returncode == 1 and not restored.exists(), wrong
+        assert run("delta-apply", base, delta, restored).returncode == 0
+        assert restored.read_bytes() == new and base.read_bytes() == old and revised.read_bytes() == new
+        restored.unlink()
+        delta.unlink()
+
+    exercise(data[:40] + b"\xff\x00\xfe" + data[40:120] + data[123:],
+             [(64, 0, b"\xff\x00\xfe"), (144, 3, b"")])
+    exercise(data[:40] + b"XYZ" + data[40:150] + b"!" + data[151:],
+             [(23, 1, b"\xcb"), (64, 0, b"XYZ"), (174, 1, b"!")])
+
+
 def check_blob_splice(run, root):
     # 13.3.5.2. Independent 1.1 mode 10 pair and file edits from blob-chunks.md.
     header = bytes.fromhex("44 44 4D 00 01 01 10 00 01 01 01 01 01 01 11 00 00 0A")
@@ -799,6 +842,8 @@ def main():
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, encoding="utf-8")
 
+        with tempfile.TemporaryDirectory() as ranges:
+            check_stream_ranges(run, Path(ranges))
         with tempfile.TemporaryDirectory() as splices:
             check_blob_splice(run, Path(splices))
         with tempfile.TemporaryDirectory() as maps:

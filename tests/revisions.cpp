@@ -216,6 +216,76 @@ void exercise_streamed_ranges(const std::filesystem::path& directory) {
     }
     check(!apply_delta_file(base, delta, restored) && read_bytes(restored) == revised,
           "reconstruct both streamed ranges");
+    const auto original = read_bytes(base);
+    const auto patch = read_bytes(delta);
+    check_error(create_delta_file_streaming(base, target, delta), Code::destination_exists,
+                "streaming never overwrites a patch");
+    check(read_bytes(delta) == patch, "preserve the first patch");
+    std::filesystem::remove(delta);
+    std::filesystem::remove(restored);
+
+    // The simple interval would exceed the file cap. Select the smaller
+    // candidate before rejecting, and account for every staged byte.
+    const auto exact = OperationContext::create({.max_output_bytes = 163, .max_temp_storage_bytes = 163});
+    check(!create_delta_file_streaming(base, target, delta, revised.size(), {.context = exact}) &&
+              read_bytes(delta) == patch && exact->usage().output_bytes == 163,
+          "admit an exact multi-range budget");
+    std::filesystem::remove(delta);
+    const auto deny = [&](OperationLimits budget, CancellationToken token, Code code) {
+        const auto context = OperationContext::create(budget, token);
+        check_error(create_delta_file_streaming(base, target, delta, revised.size(), {.context = context}),
+                    code, "fail bounded streaming operation");
+        check(!std::filesystem::exists(delta) && !context->usage().temp_storage_bytes &&
+                  read_bytes(base) == original && read_bytes(target) == revised, "no published or retained data");
+    };
+    deny({.max_output_bytes = 162}, {}, Code::resource_limit);
+    deny({.max_temp_storage_bytes = 162}, {}, Code::resource_limit);
+    deny({.max_input_bytes = exact->usage().input_bytes - 1}, {}, Code::resource_limit);
+    deny({.max_work = exact->usage().work - 1}, {}, Code::resource_limit);
+    CancellationToken cancelled;
+    cancelled.cancel();
+    deny({}, cancelled, Code::cancelled);
+
+    const auto compare = [&](const std::string& old_text, const std::string& new_text,
+                             std::uint64_t entries, std::uint64_t bytes, ReadLimits limits = {}) {
+        const auto left = document(old_text);
+        const auto right = document(new_text);
+        write_bytes(base, left);
+        write_bytes(target, right);
+        check(!create_delta_file_streaming(base, target, delta, 1024 * 1024, limits),
+              "publish a bounded range plan");
+        {
+            const auto reader = std::get<DocumentReader>(DocumentReader::open_file(delta));
+            check(reader.info().entry_count == entries && reader.info().file_bytes == bytes,
+                  "check selected directory count and complete cost");
+        }
+        check(!apply_delta_file(base, delta, restored) && read_bytes(restored) == right,
+              "streamed plan reconstructs the exact revised bytes");
+        std::filesystem::remove(delta);
+        std::filesystem::remove(restored);
+    };
+    compare(body, body, 0, 113);
+    compare(std::string(26, 'a'), "X" + std::string(24, 'a') + "Y", 1, 163);
+    compare(std::string(27, 'a'), "X" + std::string(25, 'a') + "Y", 2, 163);
+    compare(std::string(27, 'a'), "X" + std::string(25, 'a') + "Y", 1, 164, {.max_fields = 1});
+
+    std::string shifted(80'000, 'a');
+    shifted.replace(75'000, 3, "PQR");
+    auto edited = shifted;
+    edited.erase(75'000, 3);
+    edited.insert(65'535, "XYZ");
+    edited.front() = 'X';
+    edited.back() = 'Y';
+    compare(shifted, edited, 4, 113 + 4 * 24 + 5);
+    compare(edited, shifted, 4, 113 + 4 * 24 + 5);
+
+    // Retain a long island even after exhausting the shift search count.
+    compare(std::string(80'000, 'a'), std::string(70'000, 'x') + std::string(9'999, 'a') + "Y",
+            3, 113 + 3 * 24 + 70'001);
+    // A 257th disjoint range discards the candidate, including its prefix.
+    std::string scattered(256 * 32 + 1, 'a');
+    for (std::size_t i = 0; i < scattered.size(); i += 32) scattered[i] = 'z';
+    compare(std::string(scattered.size(), 'a'), scattered, 1, 113 + 24 + scattered.size());
 }
 
 void exercise_streamed_delta(const std::filesystem::path& directory) {
