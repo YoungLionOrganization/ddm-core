@@ -32,11 +32,16 @@ def check_catalog(run, root):
     source = root / "sample.ddm"
     source.write_bytes(catalog[140:158] + b"\x01" + catalog[159:] + b"\x2a")
 
-    def query(*args):
+    def query(*args, exit_code=0, diagnostic="", directory=root):
         before = {p.name: p.read_bytes() for p in root.iterdir()}
-        result = run("schema-catalog", root, *args)
-        assert result.returncode == 0 and not result.stderr, result
+        result = run("schema-catalog", directory, *args)
+        assert result.returncode == exit_code, result
         assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+        if exit_code:
+            assert not result.stdout, result
+            assert diagnostic in result.stderr if diagnostic else not result.stderr, result
+            return None
+        assert not result.stderr, result
         return json.loads(result.stdout)
 
     key = dict(id=23, revision=4, layout_id=8, layout_revision=1, mode=5)
@@ -47,6 +52,65 @@ def check_catalog(run, root):
                       fields=[dict(id=1, type_id=3, width=1, flags=0, has_default=False)])
     assert query("show", 23, 4, 8, 1) == descriptor
     assert query("show", 23, 4, 8, "latest") == descriptor
+
+    # Derived aliases retain the independent descriptor. A wider UINT
+    # has the same mode and field count but must not match the source.
+    def add(layout, revision, width=1):
+        entry = bytearray(catalog)
+        entry[122:130] = layout.to_bytes(8, "little")
+        entry[132:140] = revision.to_bytes(8, "little")
+        entry[-1] = width
+        path = root / f"schema-23-4-{layout}-{revision}.ddm"
+        path.write_bytes(entry)
+        return path
+
+    head = add(8, 10)
+    older = add(8, 2, 2)
+    add(10, 1)
+    add(2, 1)
+    largest = 2**64 - 1
+    add(largest, largest)
+    (root / "schema-23-4-8-011.ddm").write_bytes(b"not canonical")
+    (root / "unrelated").write_bytes(b"")
+    ordered = [dict(summary, layout_id=i, layout_revision=r)
+               for i, r in ((2, 1), (8, 1), (8, 2), (8, 10), (10, 1), (largest, largest))]
+    inventory = ("list", 23, 4)
+    latest = ("show", 23, 4, 8, "latest")
+    match = ("match", source)
+    bound = len(list(root.iterdir()))
+    newest = dict(descriptor, layout_revision=10)
+    for args, expected in ((inventory, ordered), (match, ordered[:2] + ordered[3:]), (latest, newest)):
+        assert query(*args, "--max-entries", bound) == expected
+        query(*args, "--max-entries", bound - 1, exit_code=1, diagnostic="resource_limit")
+    assert query("show", 23, 4, largest, largest) == dict(descriptor, layout_id=largest, layout_revision=largest)
+    assert query("list", 23, 5) == []
+    query(*inventory, exit_code=1, diagnostic="io_error", directory=root / "absent")
+    for selection in (3, "latest"):
+        query("show", 23, 4, 9, selection, exit_code=3)
+
+    data = source.read_bytes()
+    source.write_bytes(data[:24] + bytes([3, 42, 0, 0]))
+    assert query(*match) == []
+    source.write_bytes(data[:23] + b"\x01" + data[24:])  # Invalid BOOL 42
+    query(*match, exit_code=1, diagnostic="invalid_structure")
+    source.write_bytes(data)
+
+    # Corrupt an older key. Full inventory validates every candidate,
+    # while an explicit latest lookup validates only the numeric head.
+    older.write_bytes(catalog)
+    for args in (inventory, match, ("show", 23, 4, 8, 2)):
+        query(*args, exit_code=1, diagnostic="integrity_failure")
+    assert query(*latest) == newest
+    head.write_bytes(catalog)
+    query(*latest, exit_code=1, diagnostic="integrity_failure")
+    assert query("show", 23, 4, 8, 1) == descriptor
+
+    for args in ((), ("unknown", 23), ("match",), ("list", 23), ("list", -1, 4),
+                 ("list", 23, "4x"), ("show", 23, 4, 0, 1), ("show", 23, 4, 8, 0),
+                 ("show", 23, 4, 8, largest + 1), ("show", 23, 4, 8, 1, "--max-entries", 5),
+                 (*latest, "--max-entries", 10001), (*inventory, "--max-entries", -1),
+                 (*match, "--unknown", 1), (*inventory, "--max-entries", 2, "--max-entries", 3)):
+        query(*args, exit_code=2, diagnostic="Usage:", directory=root / "absent")
 
 
 def check_migration(run, root, defaults):
@@ -130,6 +194,11 @@ def check_migration(run, root, defaults):
     header[27] = len(descriptor)
     header[102], header[112] = 1, 3
     (root / "schema-1-3-8-1.ddm").write_bytes(header + descriptor)
+    inspected = run("schema-catalog", root, "show", 1, 3, 8, 1)
+    assert inspected.returncode == 0 and not inspected.stderr, inspected
+    assert json.loads(inspected.stdout)["fields"] == [
+        dict(id=7, type_id=3, width=1, flags=7, has_default=True),
+        dict(id=9, type_id=1, width=1, flags=1, has_default=False)]
     upgrade = ("schema-migrate", source, root, 1, 3, 8, 1)
     converted = descriptor[:18] + b"\x02" + descriptor[19:] + bytes.fromhex("02 00 00 02 01 00")
     before = snapshot()
