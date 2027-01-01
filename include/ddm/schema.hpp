@@ -152,6 +152,20 @@ struct SchemaCatalogMatch {
     const std::filesystem::path& directory, SchemaInfo logical, std::uint64_t layout_id,
     std::size_t max_entries, std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
 
+struct SchemaLayoutSummary {
+    SchemaCatalogKey key;
+    std::uint8_t mode;
+    std::size_t field_count;
+};
+
+// Validate all canonical entries for one logical revision in a stable,
+// caller-controlled directory. Order by layout ID then physical revision.
+// Count all names against max_entries. max_bytes applies to each file.
+[[nodiscard]] DocumentResult<std::vector<SchemaLayoutSummary>> list_schema_layouts(
+    const std::filesystem::path& directory, SchemaInfo logical,
+    std::size_t max_entries, std::size_t max_matches,
+    std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
+
 // Rewrite one independent mode 9 SchemaDDM block with a strictly larger
 // inline capacity. Preserve logical identity and existing metadata widths.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> grow_schema_block(

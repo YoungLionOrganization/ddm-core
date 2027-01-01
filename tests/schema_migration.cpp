@@ -676,6 +676,12 @@ void independent_catalog(const fs::path& dir) {
     const auto first = std::get<Match>(open_latest_schema_layout(dir,{23,4},8,1024));
     check(first && first->key.layout_revision==1 && first->descriptor.schema_layout()->mode==5,
           "discover independent catalog entry");
+    // 7.1.9.2. Read the independent entry before adding any other revision.
+    using Inventory = std::vector<SchemaLayoutSummary>;
+    const auto inventory = std::get<Inventory>(list_schema_layouts(dir,{23,4},1024,1));
+    check(inventory.size()==1 && inventory.front().key.layout_id==8 &&
+          inventory.front().key.layout_revision==1 && inventory.front().mode==5 &&
+          inventory.front().field_count==1,"independent catalog inventory");
     Bytes output(catalog.begin()+140, catalog.end());
     output[18] = std::byte{1};
     output.push_back(std::byte{42});

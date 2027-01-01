@@ -29,24 +29,20 @@ bool valid_key(SchemaCatalogKey key) {
     return key.layout_id != 0 && key.layout_revision != 0;
 }
 
-std::string layout_prefix(SchemaCatalogKey key) {
-    return "schema-" + std::to_string(key.logical.id) + "-" + std::to_string(key.logical.revision) +
-           "-" + std::to_string(key.layout_id) + "-";
+std::string logical_prefix(SchemaInfo logical) {
+    return "schema-" + std::to_string(logical.id) + "-" + std::to_string(logical.revision) + "-";
 }
 
 std::filesystem::path entry_path(const std::filesystem::path& directory, SchemaCatalogKey key) {
-    return directory / (layout_prefix(key) + std::to_string(key.layout_revision) + ".ddm");
+    return directory / (logical_prefix(key.logical) + std::to_string(key.layout_id) + "-" +
+                        std::to_string(key.layout_revision) + ".ddm");
 }
 
 // Match native path units directly, including on wide-character platforms.
 // Zero is never a valid physical revision.
 using Name = std::basic_string_view<std::filesystem::path::value_type>;
 
-std::uint64_t physical_revision(Name name, Name prefix, Name suffix) {
-    if (!name.starts_with(prefix)) return 0;
-    name.remove_prefix(prefix.size());
-    if (!name.ends_with(suffix)) return 0;
-    name.remove_suffix(suffix.size());
+std::uint64_t physical_component(Name name) {
     if (name.empty() || name.size() > 20 || name.front() == '0') return 0;
     std::uint64_t revision = 0;
     for (const auto ch : name) {
@@ -56,6 +52,31 @@ std::uint64_t physical_revision(Name name, Name prefix, Name suffix) {
         revision = revision * 10 + digit;
     }
     return revision;
+}
+
+template<class Visit>
+void scan_layouts(const std::filesystem::path& directory, SchemaInfo logical, std::size_t max_entries,
+                  const std::shared_ptr<OperationContext>& context, Visit visit) {
+    detail::context_checkpoint(context);
+    const std::filesystem::path prefix(logical_prefix(logical));
+    const std::filesystem::path suffix(".ddm");
+    for (const auto& item : std::filesystem::directory_iterator(directory)) {
+        if (!max_entries) throw error(Code::resource_limit);
+        --max_entries;
+        if (context) detail::require_status(context->charge_work(1));
+        const auto filename = item.path().filename();
+        Name name = filename.native();
+        if (!name.starts_with(prefix.native())) continue;
+        name.remove_prefix(prefix.native().size());
+        if (!name.ends_with(suffix.native())) continue;
+        name.remove_suffix(suffix.native().size());
+        const auto split = name.find('-');
+        if (split == Name::npos) continue;
+        const auto id = physical_component(name.substr(0, split));
+        const auto revision = physical_component(name.substr(split + 1));
+        if (id && revision) visit(SchemaCatalogKey{logical, id, revision});
+    }
+    detail::context_checkpoint(context);
 }
 
 bool matches_descriptor(const DocumentReader& reader, SchemaCatalogKey key) {
@@ -198,28 +219,60 @@ DocumentResult<std::optional<SchemaCatalogMatch>> open_latest_schema_layout(
         detail::context_checkpoint(limits.context);
         if (!layout_id) return error(Code::invalid_structure);
         SchemaCatalogKey key{logical, layout_id, 0};
-        const std::filesystem::path prefix(layout_prefix(key));
-        const std::filesystem::path suffix(".ddm");
-        std::error_code status;
-        std::filesystem::directory_iterator item(directory, status);
-        if (status) return error(Code::io_error);
-        while (item != std::filesystem::directory_iterator{}) {
-            if (!max_entries) return error(Code::resource_limit);
-            --max_entries;
-            if (limits.context) detail::require_status(limits.context->charge_work(1));
-            const auto name = item->path().filename();
-            key.layout_revision = std::max(key.layout_revision,
-                physical_revision(name.native(), prefix.native(), suffix.native()));
-            item.increment(status);
-            if (status) return error(Code::io_error);
-        }
-        detail::context_checkpoint(limits.context);
+        scan_layouts(directory, logical, max_entries, limits.context, [&](SchemaCatalogKey candidate) {
+            if (candidate.layout_id == layout_id && candidate.layout_revision > key.layout_revision)
+                key = candidate;
+        });
         if (!key.layout_revision) return Match{};
         auto opened = open_schema_layout(directory, key, max_bytes, std::move(limits));
         if (const auto* problem = std::get_if<DocumentError>(&opened)) return *problem;
         auto& descriptor = std::get<std::optional<DocumentReader>>(opened);
         if (!descriptor) return error(Code::io_error);
         return Match{SchemaCatalogMatch{key, std::move(*descriptor)}};
+    });
+}
+
+DocumentResult<std::vector<SchemaLayoutSummary>> list_schema_layouts(
+    const std::filesystem::path& directory, SchemaInfo logical,
+    std::size_t max_entries, std::size_t max_matches, std::size_t max_bytes, ReadLimits limits) {
+    using Inventory = std::vector<SchemaLayoutSummary>;
+    return detail::translate_document_result([&]() -> DocumentResult<Inventory> {
+        const auto& context = limits.context;
+        OperationContext::AllocationLease storage;
+        Inventory result;
+        scan_layouts(directory, logical, max_entries, context, [&](SchemaCatalogKey key) {
+            if (result.size() == max_matches) throw error(Code::resource_limit);
+            if (result.size() == result.capacity()) {
+                // During relocation both buffers count toward the peak.
+                const auto size = result.size();
+                const auto extra = std::min(max_matches - size, std::max(size, std::size_t{1}));
+                const auto count = size + extra;
+                if (count > result.max_size() || count > UINT64_MAX / sizeof(SchemaLayoutSummary))
+                    throw error(Code::resource_limit);
+                auto [status, next] = OperationContext::AllocationLease::acquire(
+                    context, count * sizeof(SchemaLayoutSummary));
+                detail::require_status(status);
+                result.reserve(count);
+                storage = std::move(next);
+            }
+            result.push_back({key, 0, 0});
+        });
+        std::ranges::sort(result, {}, [&](const SchemaLayoutSummary& summary) {
+            if (context) detail::require_status(context->charge_work(1));
+            return std::pair{summary.key.layout_id, summary.key.layout_revision};
+        });
+        for (auto& summary : result) {
+            auto opened = open_schema_layout(directory, summary.key, max_bytes, limits);
+            if (const auto* problem = std::get_if<DocumentError>(&opened)) return *problem;
+            const auto& reader = std::get<std::optional<DocumentReader>>(opened);
+            if (!reader) return error(Code::io_error);
+            const auto layout = reader->schema_layout();
+            if (!layout) return error(Code::invalid_structure);
+            summary.mode = layout->mode;
+            summary.field_count = layout->fields.size();
+        }
+        detail::context_checkpoint(context);
+        return result;
     });
 }
 
