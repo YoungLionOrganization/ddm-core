@@ -365,12 +365,18 @@ ddm-inspect schema records.ddm --row 0
 ddm-inspect schema records.ddm --growth 1024 65536
 ddm-inspect record records.ddm 0 7 --resolved
 ddm-inspect blob-range data.ddm 7 5
+ddm-inspect blob-splice data.ddm --bytes 7 5 --insert patch.bin --output revised-blob.ddm
 ddm-inspect optimize values.ddm --dry-run
 ddm-inspect snapshot input.ddm snapshot.ddm
 ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm --stream
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
+
+Use [blob-splice](BLOB-SPLICE-CLI.md) to replace a byte range or whole
+chunks in a mode 10 blob. Supply a nonempty binary file or use
+`--delete` to remove a range. The command validates the original and
+the staged result and requires a fresh output name.
 
 Use [MAP inspection](MAP-INSPECTION.md) to list keys in stored order
 or select a pair by position or typed key. A UINT query for 0100 also

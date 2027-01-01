@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-89 BlobDDM snapshot edits from the CLI (13.3.5.2)
+
+At `1102d124b8f4a7c28e98754e75159bdc0484cdebffae75c9b7ae77834f8e02f6`,
+[ddm-inspect blob-splice](BLOB-SPLICE-CLI.md) edits logical bytes or
+whole chunks in a mode 10 blob and validates the new snapshot before
+publication. The installed tests verify exact frames, provider checks
+and preservation of both inputs. Authenticated edits remain open under WD-029.
+
 ### DDM-88 SchemaDDM batch inspection CLI (13.3.4.6)
 
 At `280126598a40314f95b2149417a1e2f562b701d6b70aceec7f79279537b19abf`,

@@ -3653,6 +3653,8 @@ Require explicit output/overwrite and keys; validate before publishing; no impli
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 ##### 13.3.5.1. Preview and publish verified SchemaDDM catalog migrations from the CLI
 [DDM-83 evidence](docs/SCHEMA-MIGRATION-CLI.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
+##### 13.3.5.2. Publish verified BlobDDM byte and chunk edits from the CLI
+[DDM-89 evidence](docs/BLOB-SPLICE-CLI.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
 #### 13.3.6. Define ABI/API evolution and language-binding boundary
 Avoid host-specific wire assumptions; consider stable C ABI or binding adapters as separate reviewed work.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -3665,9 +3667,7 @@ Do not remove or weaken tests to make CI pass.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 14.1.2. Maintain parser fuzz target, sanitizers and installed consumer test
-
 Existing infrastructure does not establish exhaustive safety.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 14.1.3. Build positive/negative tests per requirement and layout

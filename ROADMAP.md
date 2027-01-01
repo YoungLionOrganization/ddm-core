@@ -822,14 +822,15 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 13.3.4.6 Inspect verified SchemaDDM record ranges across files from the CLI — [Architecture L3649–L3650](ARCHITECTURE.md#L3649-L3650)
   - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3651–L3653](ARCHITECTURE.md#L3651-L3653)
     - [x] 13.3.5.1 Preview and publish verified SchemaDDM catalog migrations from the CLI — [Architecture L3654–L3655](ARCHITECTURE.md#L3654-L3655)
-  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3656–L3658](ARCHITECTURE.md#L3656-L3658)
+    - [x] 13.3.5.2 Publish verified BlobDDM byte and chunk edits from the CLI — [Architecture L3656–L3657](ARCHITECTURE.md#L3656-L3657)
+  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3658–L3660](ARCHITECTURE.md#L3658-L3660)
 
 
 ## 14. Testing, performance and release
 
-- [ ] 14.1 Verification: local tests, properties, fuzzing and fault injection — [Architecture L3661–L3662](ARCHITECTURE.md#L3661-L3662)
-  - [x] 14.1.1 Maintain existing binary, document, transform, integer, decimal, view, lazy, blob, revisions and CLI test infrastructure — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3663–L3665](ARCHITECTURE.md#L3663-L3665)
-  - [x] 14.1.2 Maintain parser fuzz target, sanitizers and installed consumer test — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3667–L3671](ARCHITECTURE.md#L3667-L3671)
+- [ ] 14.1 Verification: local tests, properties, fuzzing and fault injection — [Architecture L3663–L3664](ARCHITECTURE.md#L3663-L3664)
+  - [x] 14.1.1 Maintain existing binary, document, transform, integer, decimal, view, lazy, blob, revisions and CLI test infrastructure — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3665–L3667](ARCHITECTURE.md#L3665-L3667)
+  - [x] 14.1.2 Maintain parser fuzz target, sanitizers and installed consumer test — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3669–L3671](ARCHITECTURE.md#L3669-L3671)
   - [ ] 14.1.3 Build positive/negative tests per requirement and layout — [Architecture L3673–L3677](ARCHITECTURE.md#L3673-L3677)
   - [ ] 14.1.4 Add property tests for checked arithmetic, canonicalization, re-encoding and conversion — [Architecture L3679–L3683](ARCHITECTURE.md#L3679-L3683)
   - [ ] 14.1.5 Add dedicated fuzz targets for registry, schema, each profile, transform and mutation — [Architecture L3685–L3689](ARCHITECTURE.md#L3685-L3689)
