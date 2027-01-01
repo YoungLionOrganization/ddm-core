@@ -2009,11 +2009,11 @@ Resolve stable reference, preserve unrelated records and verify after publish.
 
 
 #### 7.1.8. Implement automatic transactional width growth and block-local migration
-
 Do not widen unrelated fields/records without policy; publish only after full validation.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 7.1.8.1. Fit a selected mode 9 capacity and publish one independent block
+[DDM-70 evidence](docs/SCHEMA-BLOCK-FIT.md) covers automatic sizing, sibling offsets, bounded rejection and fresh snapshot publication.
 #### 7.1.9. Implement mixed layout IDs/revisions and queryable layout catalog
 
 Reuse 4.2; test records of same logical schema under different physical layouts.

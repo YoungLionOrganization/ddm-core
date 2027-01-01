@@ -475,7 +475,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 7.1.7.1 Implement record append/insert and delete — [verified row editing](docs/IMPLEMENTATION-STATUS.md#schema-record-edits) — [Architecture L1992–L1996](ARCHITECTURE.md#L1992-L1996)
     - [x] 7.1.7.2 Implement fixed/variable field replacement — [verified row editing](docs/IMPLEMENTATION-STATUS.md#schema-record-edits) — [Architecture L1998–L2002](ARCHITECTURE.md#L1998-L2002)
     - [x] 7.1.7.3 Implement overflow target relocation and compaction — [local evidence](docs/IMPLEMENTATION-STATUS.md#indexed-schema-records) — [Architecture L2004–L2008](ARCHITECTURE.md#L2004-L2008)
-  - [ ] 7.1.8 Implement automatic transactional width growth and block-local migration — [Architecture L2011–L2015](ARCHITECTURE.md#L2011-L2015)
+  - [ ] 7.1.8 Implement automatic transactional width growth and block-local migration — [Architecture L2011–L2013](ARCHITECTURE.md#L2011-L2013)
+    - [x] 7.1.8.1 Fit a selected mode 9 capacity and publish one independent block — [Architecture L2015–L2016](ARCHITECTURE.md#L2015-L2016)
   - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog — [Architecture L2017–L2021](ARCHITECTURE.md#L2017-L2021)
 
 

@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-70 Automatic block capacity (7.1.8.1)
+
+At `7f3f29245c5769636723d9fb4313e0281e17447e8f49d0447ce1340a2c2239de`,
+[mode 9 capacity fitting](SCHEMA-BLOCK-FIT.md) measures one column
+during migration and publishes a validated snapshot. Both rows of
+the two-tail fixture retained their second overflow payload.
+Broader growth policies remain under 7.1.8.
+
 ### DDM-69 List layout conversion (6.2.7 and 6.2)
 
 At `c1f4db44582a0567b6b357b12a7d63440157237490d1feb065ca29adf85aa1b2`,
