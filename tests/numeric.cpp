@@ -547,6 +547,18 @@ int main() {
         FieldDelta{1, FieldDeltaKind::add, increment, FieldExpectation::equal, padded_age},
         FieldDelta{2, FieldDeltaKind::set, {}, FieldExpectation::equal, label},
     };
+    constexpr std::array twenty_two{B{22}};
+    const std::array ordered{
+        changes[0], changes[1],
+        FieldDelta{1, FieldDeltaKind::subtract, increment, FieldExpectation::equal, twenty_two},
+        FieldDelta{2, FieldDeltaKind::set, label, FieldExpectation::equal, {}},
+    };
+    if (std::get<DocumentError>(apply_field_delta(base, ordered)).code != DocumentErrorCode::invalid_structure)
+        return EXIT_FAILURE;
+    const auto transaction = apply_ordered_field_delta(base, ordered);
+    if (!std::holds_alternative<std::vector<B>>(transaction) || std::get<std::vector<B>>(transaction) != base) {
+        return EXIT_FAILURE;
+    }
     const auto changed = std::get<std::vector<B>>(apply_field_delta(base, changes));
     const auto updated = std::get<DocumentReader>(DocumentReader::open_memory(changed));
     const auto age_after = std::get<std::optional<FieldValue>>(updated.field(1));

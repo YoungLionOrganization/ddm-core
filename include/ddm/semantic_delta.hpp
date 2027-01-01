@@ -26,4 +26,20 @@ struct FieldDelta {
     std::optional<Sha256Digest> expected_base = std::nullopt,
     std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+struct OrderedFieldDeltaOptions {
+    std::size_t max_operations = 1024;
+    std::size_t max_staged_bytes = 64 * 1024 * 1024;
+    std::optional<Sha256Digest> expected_base{};
+    std::optional<Sha256Digest> expected_target{};
+};
+
+// Apply in span order, including repeated IDs. Each guard reads the last
+// validated private result. Return only the final document or an error.
+// Step failures carry a zero-based path.logical_index. max_staged_bytes
+// bounds the sum of encoded results (one validated copy for no changes).
+// The operation context counts intermediate outputs as well as the final one.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
+    std::span<const std::byte> source, std::span<const FieldDelta> changes,
+    OrderedFieldDeltaOptions options = {}, ReadLimits limits = {});
+
 }  // namespace ddm

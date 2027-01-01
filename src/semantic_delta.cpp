@@ -4,6 +4,7 @@
 #include "ddm/numeric.hpp"
 #include "error_boundary.hpp"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace ddm {
@@ -67,30 +68,33 @@ DocumentResult<FieldValue> arithmetic(
     return encode_integer(operand, int_limits);
 }
 
-}  // namespace
+std::optional<DocumentError> check_digest(std::span<const std::byte> bytes,
+                                          const std::optional<Sha256Digest>& expected,
+                                          const std::shared_ptr<OperationContext>& context) {
+    if (!expected) return std::nullopt;
+    if (context) detail::require_status(context->charge_work(bytes.size()));
+    const auto actual = sha256(bytes);
+    if (const auto* problem = std::get_if<TransformError>(&actual)) {
+        return error(*problem == TransformError::provider_unavailable
+                         ? Code::provider_unavailable : Code::io_error);
+    }
+    if (std::get<Sha256Digest>(actual) != *expected) return error(Code::integrity_failure);
+    return std::nullopt;
+}
 
-DocumentResult<std::vector<std::byte>> apply_field_delta(
+DocumentResult<std::vector<std::byte>> apply_batch(
     std::span<const std::byte> source, std::span<const FieldDelta> changes,
-    std::optional<Sha256Digest> expected_base, std::size_t max_bytes, ReadLimits limits) {
+    std::optional<Sha256Digest> expected_base, std::size_t max_bytes, const ReadLimits& limits,
+    bool ordered_step) {
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(limits.context);
+        // The snapshot API also bounds its variable-size scratch arrays
+        // by max_bytes. An ordered step has at most one scratch entry.
         if (source.size() > limits.max_file_bytes || changes.size() > limits.max_fields ||
-            changes.size() > max_bytes / (sizeof(FieldMutation) + sizeof(FieldValue))) {
+            (!ordered_step && changes.size() > max_bytes / (sizeof(FieldMutation) + sizeof(FieldValue)))) {
             return error(Code::resource_limit);
         }
-        if (expected_base) {
-            if (limits.context) {
-                detail::require_status(limits.context->charge_work(source.size()));
-            }
-            const auto actual = sha256(source);
-            if (const auto* problem = std::get_if<TransformError>(&actual)) {
-                return error(*problem == TransformError::provider_unavailable
-                                 ? Code::provider_unavailable : Code::io_error);
-            }
-            if (std::get<Sha256Digest>(actual) != *expected_base) {
-                return error(Code::integrity_failure);
-            }
-        }
+        if (const auto problem = check_digest(source, expected_base, limits.context)) return *problem;
         const auto opened = DocumentReader::open_memory(source, limits);
         if (const auto* problem = std::get_if<DocumentError>(&opened)) {
             return *problem;
@@ -99,7 +103,7 @@ DocumentResult<std::vector<std::byte>> apply_field_delta(
         if (reader.profile() != Profile::standard || reader.root_kind() != RootKind::fields) {
             return error(Code::unsupported_feature);
         }
-        if (reader.info().entry_count != 0 && changes.size() > max_bytes / reader.info().entry_count) {
+        if (!ordered_step && reader.info().entry_count != 0 && changes.size() > max_bytes / reader.info().entry_count) {
             return error(Code::resource_limit);
         }
 
@@ -192,7 +196,74 @@ DocumentResult<std::vector<std::byte>> apply_field_delta(
                 return error(Code::unsupported_feature, edit.id);
             }
         }
-        return mutate_standard_fields(source, mutations, max_bytes, limits);
+        auto encoded = mutate_standard_fields(source, mutations, max_bytes, limits);
+        // The writer checks wire validity with its own validation limits.
+        // Enforce the caller's tighter limits before accepting a new state.
+        if (ordered_step) {
+            if (const auto* bytes = std::get_if<std::vector<std::byte>>(&encoded)) {
+                const auto verified = DocumentReader::open_memory(*bytes, limits);
+                if (const auto* problem = std::get_if<DocumentError>(&verified)) return *problem;
+                if (const auto problem = std::get<DocumentReader>(verified).validate_all()) return *problem;
+            }
+        }
+        return encoded;
+    });
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> apply_field_delta(
+    std::span<const std::byte> source, std::span<const FieldDelta> changes,
+    std::optional<Sha256Digest> expected_base, std::size_t max_bytes, ReadLimits limits) {
+    return apply_batch(source, changes, expected_base, max_bytes, limits, false);
+}
+
+DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
+    std::span<const std::byte> source, std::span<const FieldDelta> changes,
+    OrderedFieldDeltaOptions options, ReadLimits limits) {
+    using Bytes = std::vector<std::byte>;
+    return detail::translate_document_result([&]() -> DocumentResult<Bytes> {
+        const auto& context = limits.context;
+        detail::context_checkpoint(context);
+        if (changes.size() > options.max_operations || source.size() > limits.max_file_bytes)
+            return error(Code::resource_limit);
+        if (const auto problem = check_digest(source, options.expected_base, context)) return *problem;
+
+        // Treat the empty batch as a validated copy. Each nonempty step
+        // sees only the previous private snapshot, never a partially edited one.
+        auto remaining = options.max_staged_bytes;
+        OperationContext::RetainedLease retained;
+        Bytes staged;
+        const auto steps = std::max<std::size_t>(1, changes.size());
+        for (std::size_t i = 0; i < steps; ++i) {
+            const auto edits = changes.empty() ? changes : changes.subspan(i, 1);
+            const auto cap = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, limits.max_file_bytes));
+            auto next = apply_batch(source, edits, std::nullopt, cap, limits, true);
+            if (auto* problem = std::get_if<DocumentError>(&next)) {
+                if (!edits.empty()) problem->path.logical_index = i;
+                return std::move(*problem);
+            }
+            staged = std::get<Bytes>(std::move(next));
+            remaining -= staged.size();
+            source = staged;
+
+            // The writer's output lease ends at return. Charge the retained
+            // snapshot while the next step reads it and encodes its successor.
+            retained = {};
+            if (i + 1 < changes.size()) {
+                auto [status, lease] = OperationContext::RetainedLease::acquire(context, staged.capacity());
+                if (status != OperationStatus::ok) {
+                    auto problem = error(detail::from_operation_status(status), changes[i].id);
+                    problem.path.logical_index = i;
+                    return problem;
+                }
+                retained = std::move(lease);
+            }
+        }
+        detail::context_checkpoint(context);
+        if (const auto problem = check_digest(staged, options.expected_target, context)) return *problem;
+        detail::context_checkpoint(context);
+        return staged;
     });
 }
 
