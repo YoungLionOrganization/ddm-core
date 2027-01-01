@@ -26,6 +26,19 @@ def independent_catalog():
     """)
 
 
+def custom_registry():
+    # First ddm-conformance type-registry.md vector.
+    return bytes.fromhex("""
+        44 44 4D 00 01 01 01 00 01 02 01 01 01 00 62 00
+        01 01 2C 01 01 63 02 00 01 45 00 00 00 01 10 11
+        12 13 14 15 16 17 18 19 1A 1B 1C 1D 1E 1F 07 00
+        00 00 00 00 00 00 01 00 2C 01 00 01 02 03 04 05
+        06 07 08 09 0A 0B 0C 0D 0E 0F 03 00 00 00 00 00
+        00 00 03 08 05 6F 72 67 2E 74 65 73 74 43 6F 75
+        6E 74 01 01 02 2A 00
+    """)
+
+
 def check_map(run, root):
     # 13.3.4.5. Independent StandardDDM 1.1 pair and SET in fixtures/map-set.md.
     sample = bytes.fromhex("""
@@ -61,6 +74,82 @@ def check_map(run, root):
     query(sample, source=("--field", 3), exit_code=3)
     query(sample, source=("--field", 2), exit_code=1, diagnostic="invalid_structure")
 
+    # STD-VISIT-MAP-PAIR adds a second key. Corrupt the later SET or MAP
+    # key to check that neither an early match nor a miss hides duplicates.
+    two = sample[:27] + bytes.fromhex("0D 02") + sample[29:35] + bytes.fromhex("03 01 02 05 01 42") + sample[35:]
+    second = dict(index=1, key=item(3, "UINT", b"\x02"))
+    assert query(two) == [first, second]
+    assert query(two, "--key", "UINT", "02") == dict(second, value=item(5, "STRING", b"B"))
+    duplicate = two[:27] + bytes.fromhex("0E 02") + two[29:36] + bytes.fromhex("02 01 00") + two[38:]
+    for invalid in (duplicate, two[:-2] + b"\x01\x00"):
+        for args in ((), ("--at", 0), ("--key", "UINT", "01"), ("--key", "UINT", "ff")):
+            query(invalid, *args, exit_code=1, diagnostic="invalid_structure")
+    query(sample[:-1], "--at", 0, exit_code=1, diagnostic="truncated_input")
+
+    # Shared-type list roots with two-byte lengths. The keys are deliberately
+    # unsorted. Each maps to an empty STRING except NULL, which maps to NULL.
+    def size(n):
+        return n.to_bytes(2, "little")
+
+    def list_map(entries, profile=1):
+        body = bytearray(size(len(entries)))
+        for number, _, payload in entries:
+            body += bytes([number]) + size(len(payload)) + payload
+            body += bytes([5 if number else 0, 0, 0])
+        header = bytearray.fromhex("44 44 4D 00 01 01 01 00 01 01 02 01 01 01 12 00 00 00")
+        header[6] = profile
+        return header + bytes([1, 1, 0, 0x12]) + size(len(body)) + body
+
+    entries = [(6, "BYTES", b"\0\xff"), (1, "BOOL", b"\x01"), (0, "NULL", b""),
+               (2, "INT", b"\xff\xff"), (3, "UINT", b"\xff\0"), (8, "TIMESTAMP", b"\xff\xff"),
+               (9, "DURATION", b"\xff\xff"), (5, "STRING", b""), (6, "BYTES", b""),
+               (5, "STRING", "a\0ç".encode()), (3, "UINT", b"\x01" * 17 + b"\0")]
+    expected = [dict(index=i, key=item(*entry)) for i, entry in enumerate(entries)]
+    element = ("--element", 0)
+    for profile in (1, 3):
+        data = list_map(entries, profile)
+        assert query(data, source=element) == expected
+        for i, (number, label, payload) in enumerate(entries):
+            key = payload[:-1] if number in (2, 3, 8, 9) else payload
+            value = item(5, "STRING", b"") if number else item(0, "NULL", b"")
+            selected = dict(expected[i], value=value)
+            assert query(data, "--key", label, key.hex().upper(), source=element) == selected
+            assert query(data, "--at", i, source=element) == selected
+        query(data, "--key", "STRING", "61", source=element, exit_code=3)
+        query(data, source=("--element", 1), exit_code=3)
+        query(data, exit_code=1, diagnostic="unsupported_feature")
+        assert query(list_map([], profile), source=element) == []
+        query(list_map([], profile), "--at", 0, source=element, exit_code=3)
+
+    # Compare past a canonical stream chunk and exercise the exact argument cap.
+    large = b"a" * 4095 + b"b"
+    data = list_map([(6, "BYTES", b"a" * 4096), (6, "BYTES", large)])
+    assert query(data, "--key", "BYTES", large.hex(), source=element)["index"] == 1
+
+    # Keep the independent custom registry and change the root to a MAP
+    # with a UINT key and a registered value (local ID 300).
+    custom = custom_registry()
+    registered = custom[:18] + bytes.fromhex("12 00") + custom[20:98] + bytes.fromhex(
+        "01 01 0A 01 03 00 01 01 2C 01 02 2A 00")
+    assert query(registered, "--at", 0) == dict(first, value=item(300, "CUSTOM", b"\x2a\x00"))
+
+    for label, payload in (("INT", ""), ("NULL", "00"), ("BOOL", "02")):
+        query(sample, "--key", label, payload, exit_code=1, diagnostic="invalid_structure")
+    query(sample, "--key", "STRING", "ff", exit_code=1, diagnostic="invalid_utf8")
+    query(sample, source=element, exit_code=1, diagnostic="unsupported_feature")
+    query(independent_catalog(), exit_code=1, diagnostic="unsupported_feature")
+
+    assert "map FILE (--field ID | --element INDEX) [--at INDEX | --key TYPE HEX]" in run("--help").stdout
+    missing = root / "absent.ddm"
+    invalid = [(), ("--field",), ("--unknown", 1), ("--element", "-1"), ("--field", 2**64)]
+    suffixes = [("--at",), ("--at", "1x"), ("--at", "+1"), ("--at", 2**64), ("--key", "NULL"),
+                ("--key", "FLOAT", "00"), ("--key", "UINT", "1"), ("--key", "BYTES", "zz"),
+                ("--key", "INT", "-1"), ("--key", "BYTES", "00" * 4097), ("--element", 0)]
+    invalid.extend(("--field", 1, *args) for args in suffixes)
+    for args in invalid:
+        result = run("map", missing, *args)
+        assert result.returncode == 2 and not result.stdout and "Usage:" in result.stderr, result
+
 
 def check_registry(run, root, standard):
     # 13.3.4.4. STD-FIELD-001 and the first ddm-conformance type-registry.md vector.
@@ -88,15 +177,7 @@ def check_registry(run, root, standard):
     query(standard, "--name", "Scope", exit_code=3)
     query(standard, "--type", 3, exit_code=3)
 
-    custom = bytes.fromhex("""
-        44 44 4D 00 01 01 01 00 01 02 01 01 01 00 62 00
-        01 01 2C 01 01 63 02 00 01 45 00 00 00 01 10 11
-        12 13 14 15 16 17 18 19 1A 1B 1C 1D 1E 1F 07 00
-        00 00 00 00 00 00 01 00 2C 01 00 01 02 03 04 05
-        06 07 08 09 0A 0B 0C 0D 0E 0F 03 00 00 00 00 00
-        00 00 03 08 05 6F 72 67 2E 74 65 73 74 43 6F 75
-        6E 74 01 01 02 2A 00
-    """)
+    custom = custom_registry()
     field = dict(id=1, name="c", type_id=300, type="CUSTOM")
     definition = dict(local_id=300, stable_id="000102030405060708090a0b0c0d0e0f", revision=3,
                       namespace="org.test", name="Count", base_id=3, base="UINT")
