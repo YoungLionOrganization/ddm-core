@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def check_migration(run, root):
+def check_migration(run, root, defaults):
     # 13.3.5.1. Literal container from ddm-conformance fixtures/schema-catalog.md.
     catalog = bytes.fromhex("""
         44 44 4D 00 01 01 14 00 01 01 01 01 01 00 11 00
@@ -54,6 +54,78 @@ def check_migration(run, root):
     assert snapshot() == {**before, target.name: expected}
     assert run("record", target, 0, 1).stdout == "UINT 1 bytes 2a\n"
 
+    # Both input files and the full directory must survive every failed call.
+    def reject(args, code, diagnostic):
+        prior = snapshot()
+        failed = run(*args)
+        assert failed.returncode == code and not failed.stdout and diagnostic in failed.stderr, failed
+        assert snapshot() == prior
+
+    for collision in (target, source, entry):
+        reject((*command, "--output", collision), 1, "destination_exists")
+    fresh = root / "fresh.ddm"
+    publish = (*command, "--output", fresh)
+    reject((*publish, "--max-bytes", 1), 1, "resource_limit")
+    reject((*command, "--dry-run", "--max-bytes", 1), 1, "resource_limit")
+    reject((*command[:-1], 2, "--output", fresh), 1, "constraint_violation")
+    wrong = root / "schema-23-4-8-2.ddm"
+    wrong.write_bytes(catalog)
+    reject((*command[:-1], 2, "--output", fresh), 1, "integrity_failure")
+    reject(("schema-migrate", target, *publish[2:]), 1, "unsupported_feature")
+
+    # A successful preview cannot authorize a stale source or a replaced entry.
+    source.write_bytes(original[:23] + b"\x01" + original[24:])  # invalid BOOL 42
+    reject(publish, 1, "invalid_structure at byte 25 in field 1")
+    source.write_bytes(original)
+    entry.write_bytes(catalog[:112] + b"\x03" + catalog[113:])
+    reject(publish, 1, "integrity_failure")
+    entry.write_bytes(catalog)
+    assert json.loads(run(*command, "--dry-run", "--max-bytes", 2**26).stdout) == report
+
+    # Reject syntax before opening the nonexistent input.
+    invalid = ("schema-migrate", root / "absent", *command[2:])
+    for suffix in ((), ("--commit",), ("--output",), ("--output", ""), ("--output", "--dry-run"),
+                   ("--dry-run", "--output", fresh), ("--dry-run", "--dry-run"),
+                   ("--output", fresh, "--output", target), ("--dry-run", "--max-bytes"),
+                   ("--dry-run", "--max-bytes", 0), ("--dry-run", "--max-bytes", 2**26+1),
+                   ("--output", fresh, "--max-bytes", "4x")):
+        reject((*invalid, *suffix), 2, "Usage:")
+    for position, value in ((4, -1), (5, "4x"), (6, 0), (7, 0), (7, 2**64)):
+        reject((*invalid[:position], value, *invalid[position+1:], "--dry-run"), 2, "Usage:")
+
+    # Independent schema-defaults.md source. Derive a revision 3 catalog
+    # with one-byte widths and a second optional field, BOOL 9.
+    source.write_bytes(defaults)
+    descriptor = bytes.fromhex(
+        "44 44 4d 00 01 01 02 00 01 01 01 01 01 01 11 00 00"
+        " 07 00 01 03 02 07 03 01 07 01 2a 09 01 01 01")
+    header = bytearray(catalog[:140])
+    header[27] = len(descriptor)
+    header[102], header[112] = 1, 3
+    (root / "schema-1-3-8-1.ddm").write_bytes(header + descriptor)
+    upgrade = ("schema-migrate", source, root, 1, 3, 8, 1)
+    converted = descriptor[:18] + b"\x02" + descriptor[19:] + bytes.fromhex("02 00 00 02 01 00")
+    before = snapshot()
+    preview = run(*upgrade, "--dry-run")
+    assert preview.returncode == 0 and not preview.stderr and snapshot() == before, preview
+    changes = json.loads(preview.stdout)
+    assert changes == {
+        "published": False, "source": {"id": 1, "revision": 2, "mode": 7},
+        "target": {"id": 1, "revision": 3, "mode": 7, "layout_id": 8, "layout_revision": 1},
+        "metadata_widths_changed": True, "rows": 2,
+        "source_bytes": len(defaults), "target_bytes": len(converted),
+        "retained_fields": 1, "added_fields": 1, "missing_cells": 3,
+        "missing_with_default": 1, "explicit_nulls": 1,
+    }, changes
+    written = run(*upgrade, "--output", fresh)
+    assert written.returncode == 0 and json.loads(written.stdout) == dict(changes, published=True), written
+    assert snapshot() == {**before, fresh.name: converted}
+    assert run("record", fresh, 0, 7).returncode == 3
+    assert run("record", fresh, 0, 7, "--resolved").stdout == "UINT 1 bytes 2a\n"
+    assert run("record", fresh, 1, 7, "--resolved").stdout == "NULL 0 bytes\n"
+    for row in (0, 1):
+        assert run("record", fresh, row, 9).returncode == 3
+
 
 def main():
     fixture = Path(__file__).parent / "fixtures" / "standard-field.hex"
@@ -67,9 +139,6 @@ def main():
 
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, text=True)
-
-        with tempfile.TemporaryDirectory() as migration:
-            check_migration(run, Path(migration))
 
         capabilities = run("providers")
         assert capabilities.returncode == 0 and not capabilities.stderr, capabilities
@@ -282,6 +351,8 @@ def main():
         schema = bytes.fromhex("44 44 4D 00 01 01 02 00 01 01 02 01 02 01 12 00 00 00"
                                " 07 02 00 01 02 00 01 00 07 03 01 00 07 01 00 2A"
                                " 02 00 00 00 02 00 01 00")
+        with tempfile.TemporaryDirectory() as migration:
+            check_migration(run, Path(migration), schema)
         path.write_bytes(schema)
         info = json.loads(run("analyze", path, "--json").stdout)
         assert info["schema"] == {"id": 1, "revision": 2}
