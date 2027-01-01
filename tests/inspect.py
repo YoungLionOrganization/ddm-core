@@ -26,6 +26,42 @@ def independent_catalog():
     """)
 
 
+def check_map(run, root):
+    # 13.3.4.5. Independent StandardDDM 1.1 pair and SET in fixtures/map-set.md.
+    sample = bytes.fromhex("""
+        44 44 4D 00 01 01 01 00 01 01 01 01 01 00 19 00
+        02 01 12 01 6D 02 13 01 73
+        02 01 07 01 03 01 01 05 01 41
+        02 08 02 03 01 01 03 02 00 01
+    """)
+    path = root / "pairs.ddm"
+
+    def query(data, *args, source=("--field", 1), exit_code=0, diagnostic=""):
+        path.write_bytes(data)
+        result = run("map", path, *source, *args)
+        assert result.returncode == exit_code, result
+        assert list(root.iterdir()) == [path] and path.read_bytes() == data
+        if exit_code:
+            assert not result.stdout, result
+            assert diagnostic in result.stderr if diagnostic else not result.stderr, result
+            return None
+        assert not result.stderr, result
+        return json.loads(result.stdout)
+
+    def item(number, label, payload):
+        return dict(type_id=number, type=label, length=len(payload), hex=payload.hex())
+
+    first = dict(index=0, key=item(3, "UINT", b"\x01"))
+    pair = dict(first, value=item(5, "STRING", b"A"))
+    assert query(sample) == [first]
+    assert query(sample, "--at", 0) == pair
+    assert query(sample, "--key", "UINT", "0100") == pair
+    query(sample, "--key", "INT", "01", exit_code=3)
+    query(sample, "--at", 1, exit_code=3)
+    query(sample, source=("--field", 3), exit_code=3)
+    query(sample, source=("--field", 2), exit_code=1, diagnostic="invalid_structure")
+
+
 def check_registry(run, root, standard):
     # 13.3.4.4. STD-FIELD-001 and the first ddm-conformance type-registry.md vector.
     path = root / "registry.ddm"
@@ -458,6 +494,8 @@ def main():
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, encoding="utf-8")
 
+        with tempfile.TemporaryDirectory() as maps:
+            check_map(run, Path(maps))
         with tempfile.TemporaryDirectory() as registry:
             check_registry(run, Path(registry), data)
 

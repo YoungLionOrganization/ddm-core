@@ -8,6 +8,7 @@
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdio>
@@ -82,6 +83,7 @@ int report(const ddm::DocumentError& error) {
 
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
+              "       ddm-inspect map FILE (--field ID | --element INDEX) [--at INDEX | --key TYPE HEX]\n"
               "       ddm-inspect registry FILE [--field ID | --name NAME | --type LOCAL_ID]\n"
               "       ddm-inspect sections FILE [--id ID | --dependencies [--max-references N]]\n"
               "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
@@ -145,9 +147,9 @@ void print_json_string(std::string_view value) {
     std::cout << '"';
 }
 
-void print_identity(const ddm::StableTypeIdentity& id) {
+void print_json_hex(std::span<const std::byte> bytes) {
     std::cout << '"';
-    for (const auto byte : id) {
+    for (const auto byte : bytes) {
         const auto value = std::to_integer<unsigned>(byte);
         std::cout << hex_digits[value >> 4] << hex_digits[value & 15];
     }
@@ -164,13 +166,13 @@ void print_declaration(const ddm::DocumentReader& reader, const ddm::FieldRegist
 
 void print_type_registry(const ddm::TypeRegistryIdentity& registry, std::span<const ddm::TypeDefinition> types) {
     std::cout << R"({"id":)";
-    print_identity(registry.id);
+    print_json_hex(registry.id);
     std::cout << R"(,"revision":)" << registry.revision << R"(,"definitions":[)";
     for (std::size_t i = 0; i < types.size(); ++i) {
         if (i) std::cout << ',';
         const auto& type = types[i];
         std::cout << R"({"local_id":)" << type.local_id << R"(,"stable_id":)";
-        print_identity(type.stable_id);
+        print_json_hex(type.stable_id);
         std::cout << R"(,"revision":)" << type.revision << R"(,"namespace":)";
         print_json_string(type.name_space);
         std::cout << R"(,"name":)";
@@ -236,6 +238,138 @@ int inspect_registry(int argc, char** argv) {
         }
     }
     std::cout << '\n';
+    return 0;
+}
+
+std::optional<ddm::FieldValue> parse_map_key(std::string_view label, std::string_view hex) {
+    using enum ddm::ValueType;
+    constexpr std::array types{null, boolean, integer, unsigned_integer, string, bytes, timestamp, duration};
+    if (hex.size() % 2 || hex.size() > 2 * 4096) return std::nullopt;
+    for (const auto type : types) {
+        if (label != type_name(type)) continue;
+        ddm::FieldValue key{type, {}};
+        key.bytes.reserve(hex.size() / 2);
+        while (!hex.empty()) {
+            unsigned byte{};
+            const auto end = hex.data() + 2;
+            const auto [ptr, error] = std::from_chars(hex.data(), end, byte, 16);
+            if (error != std::errc{} || ptr != end) return std::nullopt;
+            key.bytes.push_back(static_cast<std::byte>(byte));
+            hex.remove_prefix(2);
+        }
+        return key;
+    }
+    return std::nullopt;
+}
+
+void print_map_item(const ddm::DocumentReader& reader, ddm::BorrowedFieldValue item) {
+    const auto id = static_cast<unsigned>(item.type);
+    const auto label = reader.type_definition(id) ? "CUSTOM" : type_name(item.type);
+    std::cout << R"({"type_id":)" << id << R"(,"type":")" << label
+              << R"(","length":)" << item.bytes.size() << R"(,"hex":)";
+    print_json_hex(item.bytes);
+    std::cout << '}';
+}
+
+// Compare canonical chunks without copying a potentially large stored key.
+ddm::DocumentResult<bool> matches_map_key(const ddm::DocumentReader& reader, ddm::BorrowedFieldValue key,
+                                          std::span<const std::byte> remaining) {
+    bool equal = true;
+    const auto error = reader.stream_canonical_bytes(key, [&](std::span<const std::byte> chunk) {
+        if (chunk.size() > remaining.size() || !std::ranges::equal(chunk, remaining.first(chunk.size()))) {
+            equal = false;
+            return false;
+        }
+        remaining = remaining.subspan(chunk.size());
+        return true;
+    });
+    if (error) return *error;
+    return equal && remaining.empty();
+}
+
+int inspect_map(int argc, char** argv) {
+    if (argc < 5 || !*argv[2] || std::string_view(argv[2]).starts_with("--")) return usage();
+    const bool list = std::string_view(argv[3]) == "--element";
+    if (!list && std::string_view(argv[3]) != "--field") return usage();
+    const auto parent = identifier(argv[4]);
+    if (!parent) return usage();
+    std::optional<std::uint64_t> index;
+    std::optional<ddm::FieldValue> key;
+    if (argc == 7 && std::string_view(argv[5]) == "--at") {
+        index = identifier(argv[6]);
+        if (!index) return usage();
+    } else if (argc == 8 && std::string_view(argv[5]) == "--key") {
+        key = parse_map_key(argv[6], argv[7]);
+        if (!key) return usage();
+    } else if (argc != 5) {
+        return usage();
+    }
+
+    ddm::ReadLimits limits;
+    limits.context = inspection_context();
+    const auto opened = ddm::DocumentReader::open_file(argv[2], limits);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
+    if (reader.version() != ddm::FormatVersion{1, 1} ||
+        (reader.profile() != ddm::Profile::standard && reader.profile() != ddm::Profile::packed) ||
+        reader.root_kind() != (list ? ddm::RootKind::list : ddm::RootKind::fields))
+        return report({ddm::DocumentErrorCode::unsupported_feature, 6, std::nullopt});
+    if (const auto error = reader.validate_all()) return report(*error);
+
+    std::vector<std::byte> target;
+    if (key) {
+        auto encoded = reader.canonical_bytes(*key);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&encoded)) return report(*error);
+        target = std::get<std::vector<std::byte>>(std::move(encoded));
+    }
+    const auto source = list ? reader.at(*parent) : reader.field(*parent);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&source)) return report(*error);
+    const auto& value = std::get<std::optional<ddm::FieldValue>>(source);
+    if (!value) return 3;
+    const ddm::BorrowedFieldValue map{value->type, value->bytes};
+
+    // Keep the owning field alive. Delay output until every reader operation succeeds.
+    std::optional<ddm::BorrowedMapEntry> match;
+    std::vector<ddm::BorrowedFieldValue> keys;
+    std::optional<ddm::DocumentError> failure;
+    const auto error = reader.visit_map(map, [&](std::uint64_t i, const ddm::BorrowedMapEntry& pair) {
+        if (key) {
+            if (pair.key.type != key->type) return true;
+            const auto result = matches_map_key(reader, pair.key, target);
+            if (const auto* issue = std::get_if<ddm::DocumentError>(&result)) {
+                failure = *issue;
+                return false;
+            }
+            if (!std::get<bool>(result)) return true;
+        } else if (index) {
+            if (i != *index) return true;
+        } else {
+            keys.push_back(pair.key);
+            return true;
+        }
+        match = pair;
+        index = i;
+        return false;
+    });
+    if (error) return report(*error);
+    if (failure) return report(*failure);
+    if (key || index) {
+        if (!match) return 3;
+        std::cout << R"({"index":)" << *index << R"(,"key":)";
+        print_map_item(reader, match->key);
+        std::cout << R"(,"value":)";
+        print_map_item(reader, match->value);
+        std::cout << "}\n";
+    } else {
+        std::cout << '[';
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            if (i) std::cout << ',';
+            std::cout << R"({"index":)" << i << R"(,"key":)";
+            print_map_item(reader, keys[i]);
+            std::cout << '}';
+        }
+        std::cout << "]\n";
+    }
     return 0;
 }
 
@@ -719,6 +853,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "map") return inspect_map(argc, argv);
     if (command == "registry") return inspect_registry(argc, argv);
     if (command == "sections") return inspect_sections(argc, argv);
     if (command == "schema-catalog") return inspect_catalog(argc, argv);
