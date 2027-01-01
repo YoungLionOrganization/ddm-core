@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-83 Catalog migration CLI (13.3.5.1)
+
+At `0315af7740e9c800b0632703da5ff1afb17dabb38e2cd011e8fcd859d28a881c`,
+[ddm-inspect schema-migrate](SCHEMA-MIGRATION-CLI.md) verifies a selected
+catalog migration in memory or publishes a fresh file. Both actions
+report target sizes and stored cell counts.
+
 ### DDM-82 Schema inspection CLI (13.3.4.1)
 
 At `b5896c83c0cef942204a37560e31f0cd88fa8eb86087bbd1b497e5e87196c283`,

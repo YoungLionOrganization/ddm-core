@@ -3640,11 +3640,11 @@ Use same public reader logic; distinguish missing from error and expose exact lo
 ##### 13.3.4.1. Inspect SchemaDDM descriptors, stored row extents and growth as JSON
 [DDM-82 evidence](docs/SCHEMA-INSPECTION.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
 #### 13.3.5. Provide safe snapshot/delta/blob and migration operations
-
 Require explicit output/overwrite and keys; validate before publishing; no implicit network or execution.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 13.3.5.1. Preview and publish verified SchemaDDM catalog migrations from the CLI
+[DDM-83 evidence](docs/SCHEMA-MIGRATION-CLI.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
 #### 13.3.6. Define ABI/API evolution and language-binding boundary
 
 Avoid host-specific wire assumptions; consider stable C ABI or binding adapters as separate reviewed work.

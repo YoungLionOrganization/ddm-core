@@ -815,7 +815,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 13.3.3 Provide stable commands for inspect/analyze/validate/convert/optimize — [Architecture L3630–L3634](ARCHITECTURE.md#L3630-L3634)
   - [ ] 13.3.4 Provide commands for registry/schema, section, key, record and range inspection — [Architecture L3636–L3638](ARCHITECTURE.md#L3636-L3638)
     - [x] 13.3.4.1 Inspect SchemaDDM descriptors, stored row extents and growth as JSON — [Architecture L3640–L3641](ARCHITECTURE.md#L3640-L3641)
-  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3642–L3646](ARCHITECTURE.md#L3642-L3646)
+  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3642–L3644](ARCHITECTURE.md#L3642-L3644)
+    - [x] 13.3.5.1 Preview and publish verified SchemaDDM catalog migrations from the CLI — [Architecture L3646–L3647](ARCHITECTURE.md#L3646-L3647)
   - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3648–L3652](ARCHITECTURE.md#L3648-L3652)
 
 

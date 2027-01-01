@@ -367,6 +367,15 @@ physical row offsets or a growth estimate. The last example with
 65536 added slot bytes across all rows. These queries validate the
 records without printing their contents.
 
+To [migrate through a catalog](SCHEMA-MIGRATION-CLI.md), specify the
+target schema ID, revision, layout ID and layout revision. Preview the
+conversion, then choose a fresh destination. Both calls check the inputs.
+
+```sh
+ddm-inspect schema-migrate v3.ddm catalog 23 4 8 1 --dry-run
+ddm-inspect schema-migrate v3.ddm catalog 23 4 8 1 --output v4.ddm
+```
+
 Use `ddm-inspect optimize values.ddm optimized.ddm` with a fresh path.
 Starting with DDM-29, an existing destination (including the input path)
 returns `destination_exists` and keeps its original bytes. Both previews
