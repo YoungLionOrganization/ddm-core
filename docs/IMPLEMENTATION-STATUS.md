@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-85 ContainerDDM section inspection CLI (13.3.4.3)
+
+At `853e10c0825491cb2c55ebca0a6b14365b5998e506d175d382340ff498ecd62f`,
+[ddm-inspect sections](SECTION-INSPECTION.md) lists stored directory
+entries or selects one ID without opening children. The dependency
+query validates known children and returns sorted unique immediate
+edges under a configurable reference limit.
+
 ### DDM-84 Catalog inspection CLI (13.3.4.2)
 
 At `34fc33f27c9aa21b073d99032b646fb463ad84a31d11015f6aadb9ed12838e96`,

@@ -816,9 +816,10 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 13.3.4 Provide commands for registry/schema, section, key, record and range inspection — [Architecture L3636–L3638](ARCHITECTURE.md#L3636-L3638)
     - [x] 13.3.4.1 Inspect SchemaDDM descriptors, stored row extents and growth as JSON — [Architecture L3639–L3640](ARCHITECTURE.md#L3639-L3640)
     - [x] 13.3.4.2 List, match and inspect verified schema catalog entries from the CLI — [Architecture L3641–L3642](ARCHITECTURE.md#L3641-L3642)
-  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3643–L3645](ARCHITECTURE.md#L3643-L3645)
-    - [x] 13.3.5.1 Preview and publish verified SchemaDDM catalog migrations from the CLI — [Architecture L3646–L3647](ARCHITECTURE.md#L3646-L3647)
-  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3648–L3652](ARCHITECTURE.md#L3648-L3652)
+    - [x] 13.3.4.3 Inspect ContainerDDM section directories and dependencies from the CLI — [Architecture L3643–L3644](ARCHITECTURE.md#L3643-L3644)
+  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3645–L3647](ARCHITECTURE.md#L3645-L3647)
+    - [x] 13.3.5.1 Preview and publish verified SchemaDDM catalog migrations from the CLI — [Architecture L3648–L3649](ARCHITECTURE.md#L3648-L3649)
+  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3650–L3652](ARCHITECTURE.md#L3650-L3652)
 
 
 ## 14. Testing, performance and release

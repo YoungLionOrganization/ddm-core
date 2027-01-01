@@ -349,6 +349,9 @@ the target. Serialize writes and control the target directory.
 
 ```sh
 ddm-inspect analyze input.ddm --json
+ddm-inspect sections archive.ddm
+ddm-inspect sections archive.ddm --id 7
+ddm-inspect sections archive.ddm --dependencies --max-references 500
 ddm-inspect schema records.ddm
 ddm-inspect schema records.ddm --row 0
 ddm-inspect schema records.ddm --growth 1024 65536
@@ -360,6 +363,11 @@ ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm --stream
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
+
+Use [section inspection](SECTION-INSPECTION.md) to list ContainerDDM
+directory entries or find an ID without opening children. The
+`--dependencies` query validates known children before reporting
+immediate references. It has no key provider.
 
 Use [schema inspection](SCHEMA-INSPECTION.md) for JSON descriptors,
 physical row offsets or a growth estimate. The last example with
