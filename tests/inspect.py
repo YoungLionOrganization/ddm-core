@@ -402,6 +402,69 @@ def check_batch(run, root):
     assert query(6, 0) == dict(total_rows=6, first=6, count=0, segments=[])
     query(6, 1, exit_code=3)
 
+    # Derive a separate Mode 5 layout with an inline variable-width UINT.
+    # Both the record and field lengths belong to the stored frame.
+    entry = bytearray(catalog)
+    entry[122:130] = (12).to_bytes(8, "little")
+    entry[132:140] = (2).to_bytes(8, "little")
+    entry[-1] = 0
+    binding = root / "schema-23-4-12-2.ddm"
+    binding.write_bytes(entry)
+    variable = root / "variable.ddm"
+    frames = [bytes.fromhex("02 01 2a"), bytes.fromhex("03 02 00 01"), bytes.fromhex("02 01 7f")]
+    variable.write_bytes(entry[140:158] + b"\x03" + entry[159:] + b"".join(frames))
+    mixed = block(fixed) + block(variable, 12, 2) + block(empty) + block(fixed)
+    first = dict(left, global_row=2, local_row=2, row_count=1, offset=27, length=1)
+    middle = dict(left, layout_id=12, layout_revision=2, block_index=1, global_row=3,
+                  local_row=0, row_count=3, offset=25, length=10)
+    last = dict(right, block_index=3, global_row=6)
+    plan = dict(total_rows=9, first=2, count=5, segments=[first, middle, last])
+    assert query(2, 5, "--max-bytes", 12, inputs=mixed) == plan
+    slices = [fixed.read_bytes()[27:], b"".join(frames), fixed.read_bytes()[25:26]]
+    assert query(2, 5, "--hex", "--max-bytes", 12, inputs=mixed) == dict(
+        plan, segments=[dict(r, hex=b.hex()) for r, b in zip(plan["segments"], slices)])
+    assert query(4, 1, "--hex", inputs=mixed)["segments"] == [
+        dict(middle, global_row=4, local_row=1, row_count=1, offset=28, length=4, hex="03020001")]
+
+    maximum = 2**64 - 1
+    for options in ((), ("--hex",)):
+        query(2, 5, *options, "--max-bytes", 11, inputs=mixed, exit_code=1, diagnostic="resource_limit")
+        query(0, 1, *options, "--max-bytes", 0, exit_code=1, diagnostic="resource_limit")
+        assert query(0, 0, *options, "--max-bytes", 0, inputs=block(empty)) == dict(
+            total_rows=0, first=0, count=0, segments=[])
+        query(0, 1, *options, inputs=block(empty), exit_code=3)
+        query(maximum, 1, *options, exit_code=3)
+        for start, count in ((5, 2), (1, maximum), (7, 0)):
+            query(start, count, *options, exit_code=1, diagnostic="constraint_violation")
+
+    # The unselected final file still needs an exact, valid binding.
+    query(0, 1, inputs=block(fixed) + block(fixed, 12, 2), exit_code=1, diagnostic="integrity_failure")
+    query(0, 1, inputs=block(fixed) + block(empty, 99), exit_code=1, diagnostic="constraint_violation")
+    query(0, 1, inputs=block(fixed) + block(root / "missing.ddm"), exit_code=1, diagnostic="io_error")
+    variable.write_bytes(variable.read_bytes()[:-1])
+    for options in ((), ("--hex",)):
+        for start, count in ((0, 0), (0, 1), (maximum, 1)):
+            query(start, count, *options, inputs=mixed, exit_code=1, diagnostic="truncated_input")
+    binding.write_bytes(catalog)
+    query(0, 1, inputs=mixed, exit_code=1, diagnostic="integrity_failure")
+
+    assert query(191, 1, inputs=block(fixed) * 64)["segments"] == [
+        dict(first, global_row=191, block_index=63)]
+    assert "schema-batch DIR SCHEMA REVISION FIRST COUNT" in run("--help").stdout
+    args = (root / "absent", 23, 4, 0, 1)
+    invalid = [(), ("--hex",), ("--max-bytes",), ("--block", fixed, 8),
+               block(fixed, 0), block(fixed, 8, 0), block(""), block("--hex"),
+               block(fixed) * 65, block(fixed) + ("--hex",), block(fixed) + block(empty, 8, "-1")]
+    invalid.extend(opts + block(fixed) for opts in (
+        ("--hex", "--hex"), ("--max-bytes", 1, "--hex"), ("--max-bytes", 16777217),
+        ("--max-bytes", -1), ("--unknown",)))
+    for suffix in invalid:
+        result = run("schema-batch", *args, *suffix)
+        assert result.returncode == 2 and not result.stdout and "Usage:" in result.stderr, result
+    for pos, value in enumerate(("", "1x", "+2", "-3", maximum + 1)):
+        result = run("schema-batch", *args[:pos], value, *args[pos+1:], *block(fixed))
+        assert result.returncode == 2 and not result.stdout, result
+
 
 def check_catalog(run, root):
     catalog = independent_catalog()
@@ -1031,11 +1094,14 @@ def main():
         blob = bytes.fromhex("44 44 4D 00 01 01 10 00 01 01 01 01 01 01 11 00 00 0A 01"
                              " 00 09 09 83 92 06 E3 31 32 33 34 35 36 37 38 39")
         path.write_bytes(blob)
+        assert run("blob-range", path, 1, 3).stdout == "BYTES 3 bytes 32 33 34\n"
         extract = subprocess.run([sys.argv[1], "blob-extract", str(path), "1", "8"], capture_output=True)
         assert extract.returncode == 0 and extract.stdout == b"23456789", extract
         corrupt = bytearray(blob)
         corrupt[-1] ^= 1
         path.write_bytes(corrupt)
+        damaged_range = run("blob-range", path, 1, 3)
+        assert damaged_range.returncode == 1 and not damaged_range.stdout and "integrity_failure" in damaged_range.stderr
         failure = run("blob-extract", path, 1, 8)
         assert failure.returncode == 1 and failure.stdout == "" and "integrity_failure" in failure.stderr
 
