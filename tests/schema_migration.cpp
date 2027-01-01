@@ -750,6 +750,11 @@ void independent_catalog(const fs::path& dir) {
     Bytes output(catalog.begin()+140, catalog.end());
     output[18] = std::byte{1};
     output.push_back(std::byte{42});
+    // 7.1.9.3. The populated block has the independent descriptor.
+    const auto block = std::get<DocumentReader>(DocumentReader::open_memory(output));
+    const auto found = std::get<Inventory>(match_schema_layouts(dir,block,1024,1));
+    check(found.size()==1 && found[0].key.layout_id==8 && found[0].key.layout_revision==1,
+          "reverse lookup ignores validated rows");
     auto input = output;
     input[20] = std::byte{3};
     const auto src = dir / "v3";

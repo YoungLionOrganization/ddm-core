@@ -4,6 +4,7 @@
 #include "ddm/binary.hpp"
 #include "ddm/storage.hpp"
 #include "error_boundary.hpp"
+#include "header.hpp"
 
 #include <algorithm>
 #include <array>
@@ -232,11 +233,50 @@ DocumentResult<std::optional<SchemaCatalogMatch>> open_latest_schema_layout(
     });
 }
 
-DocumentResult<std::vector<SchemaLayoutSummary>> list_schema_layouts(
+namespace {
+bool same_physical_layout(const DocumentReader& source, const DocumentReader& candidate,
+                          const std::shared_ptr<OperationContext>& context) {
+    const auto a = *source.schema_layout();
+    const auto b = *candidate.schema_layout();
+    const auto info = candidate.info();
+    if (a.mode != b.mode || a.fields.size() != b.fields.size() ||
+        !detail::same_widths(source.info(), {info.id_width, info.type_width, info.length_width,
+                                             info.ref_width, info.offset_width})) return false;
+
+    const auto equal_bytes = [&](const auto& x, const auto& y) {
+        if (x.size() != y.size()) return false;
+        if (context) detail::require_status(context->charge_work(x.size()));
+        return x == y;
+    };
+    if (!std::ranges::equal(source.features(), candidate.features(), [&](const auto& x, const auto& y) {
+            if (context) detail::require_status(context->charge_work(1));
+            return x.id == y.id && x.required == y.required && equal_bytes(x.payload, y.payload);
+        })) return false;
+    return std::ranges::equal(a.fields, b.fields, [&](const auto& x, const auto& y) {
+        if (context) detail::require_status(context->charge_work(1));
+        if (x.id != y.id || x.type_id != y.type_id || x.width != y.width || x.flags != y.flags)
+            return false;
+        const auto& left = x.default_value;
+        const auto& right = y.default_value;
+        if (!left || !right) return !left && !right;
+        return left->type == right->type && equal_bytes(left->bytes, right->bytes);
+    });
+}
+
+DocumentResult<std::vector<SchemaLayoutSummary>> collect_layouts(
     const std::filesystem::path& directory, SchemaInfo logical,
-    std::size_t max_entries, std::size_t max_matches, std::size_t max_bytes, ReadLimits limits) {
+    std::size_t max_entries, std::size_t max_matches, std::size_t max_bytes, ReadLimits limits,
+    const DocumentReader* source) {
     using Inventory = std::vector<SchemaLayoutSummary>;
     return detail::translate_document_result([&]() -> DocumentResult<Inventory> {
+        if (source) {
+            if (!limits.context) limits.context = source->operation_context();
+            detail::context_checkpoint(limits.context);
+            if (source->profile() != Profile::schema || source->version() != FormatVersion{1, 1} ||
+                !source->schema_layout()) return error(Code::unsupported_feature);
+            if (auto problem = source->validate_all()) return *problem;
+            logical = source->schema_layout()->logical;
+        }
         const auto& context = limits.context;
         OperationContext::AllocationLease storage;
         Inventory result;
@@ -261,19 +301,36 @@ DocumentResult<std::vector<SchemaLayoutSummary>> list_schema_layouts(
             if (context) detail::require_status(context->charge_work(1));
             return std::pair{summary.key.layout_id, summary.key.layout_revision};
         });
-        for (auto& summary : result) {
+        // Compact in order while each validated reader is still open.
+        std::size_t kept = 0;
+        for (const auto& summary : result) {
             auto opened = open_schema_layout(directory, summary.key, max_bytes, limits);
             if (const auto* problem = std::get_if<DocumentError>(&opened)) return *problem;
             const auto& reader = std::get<std::optional<DocumentReader>>(opened);
             if (!reader) return error(Code::io_error);
             const auto layout = reader->schema_layout();
             if (!layout) return error(Code::invalid_structure);
-            summary.mode = layout->mode;
-            summary.field_count = layout->fields.size();
+            if (!source || same_physical_layout(*source, *reader, context))
+                result[kept++] = {summary.key, layout->mode, layout->fields.size()};
         }
+        result.resize(kept);
         detail::context_checkpoint(context);
         return result;
     });
+}
+
+}  // namespace
+
+DocumentResult<std::vector<SchemaLayoutSummary>> list_schema_layouts(
+    const std::filesystem::path& directory, SchemaInfo logical,
+    std::size_t max_entries, std::size_t max_matches, std::size_t max_bytes, ReadLimits limits) {
+    return collect_layouts(directory, logical, max_entries, max_matches, max_bytes, std::move(limits), nullptr);
+}
+
+DocumentResult<std::vector<SchemaLayoutSummary>> match_schema_layouts(
+    const std::filesystem::path& directory, const DocumentReader& source,
+    std::size_t max_entries, std::size_t max_candidates, std::size_t max_bytes, ReadLimits limits) {
+    return collect_layouts(directory, {}, max_entries, max_candidates, max_bytes, std::move(limits), &source);
 }
 
 }  // namespace ddm

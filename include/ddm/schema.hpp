@@ -166,6 +166,14 @@ struct SchemaLayoutSummary {
     std::size_t max_entries, std::size_t max_matches,
     std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
 
+// Return every verified catalog alias with the same physical descriptor
+// and ordered features. Validate rows but ignore their values and count.
+// max_candidates includes nonmatching layouts in this logical revision.
+[[nodiscard]] DocumentResult<std::vector<SchemaLayoutSummary>> match_schema_layouts(
+    const std::filesystem::path& directory, const DocumentReader& source,
+    std::size_t max_entries, std::size_t max_candidates,
+    std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
+
 // Rewrite one independent mode 9 SchemaDDM block with a strictly larger
 // inline capacity. Preserve logical identity and existing metadata widths.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> grow_schema_block(
