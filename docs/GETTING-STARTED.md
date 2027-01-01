@@ -438,9 +438,11 @@ a nullable destination to preserve their type and validity bits. For an
 empty input, `optimize` requires an explicit UINT descriptor.
 
 Snapshot and delta commands require a fresh output path. Delta creation
-and application require OpenSSL for SHA-256. The delta writer uses
+and application require OpenSSL for SHA-256. The buffered writer uses
 multiple ranges for distant equal-size changes and a prefix/suffix
-replacement for size changes.
+replacement for size changes. With [--stream](STREAMING-DELTA.md),
+the writer can also skip long equal runs after local insertions or
+deletions. It compares full patch costs before choosing the output.
 Compaction verifies each intermediate revision in order and publishes only the final snapshot.
 
 

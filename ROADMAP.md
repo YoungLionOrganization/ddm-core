@@ -570,7 +570,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.2.7.3 Implement compact and recommend snapshot operations — [Architecture L2392–L2396](ARCHITECTURE.md#L2392-L2396)
   - [ ] 10.2.8 Add transactional conflict detection and independent semantic vectors — [Architecture L2399–L2403](ARCHITECTURE.md#L2399-L2403)
     - [ ] 10.2.8.1 Implement atomic multi-operation batch and explicit ordering — [Architecture L2405–L2409](ARCHITECTURE.md#L2405-L2409)
-    - [ ] 10.2.8.2 Implement advanced streaming multi-range diff — [Architecture L2411–L2415](ARCHITECTURE.md#L2411-L2415)
+    - [x] 10.2.8.2 Implement advanced streaming multi-range diff — [DDM-90 evidence](docs/STREAMING-DELTA.md) — [Architecture L2411–L2415](ARCHITECTURE.md#L2411-L2415)
     - [ ] 10.2.8.3 Verify conflict and rollback against independent vectors — [Architecture L2417–L2421](ARCHITECTURE.md#L2417-L2421)
 
 - [ ] 10.3 LazyDDM (0x0E) — bounded access policy — [Architecture L2424–L2426](ARCHITECTURE.md#L2424-L2426)

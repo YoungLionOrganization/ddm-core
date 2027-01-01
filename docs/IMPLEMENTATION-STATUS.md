@@ -16,7 +16,7 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | PackedDDM | PARTIALLY_IMPLEMENTED | A pinned vector now asserts exact writer bytes for fixed sequences. General arbitrary-width packing, frame-of-reference encoding and workload-aware layout selection remain open. |
 | ContainerDDM | PARTIALLY_IMPLEMENTED | Insert, replace, remove and reorder stored sections by ID, preserving opaque payloads. Generated field children validate references in the finished parent. Independent vectors check directory writing and authentication. [DDM-06](CONTAINER-EXTRACTION.md) exports verified subsets with transitive section dependencies. [DDM-07](CONTAINER-MERGE.md) handles incoming section ID collisions for StandardDDM field roots. [DDM-08](AUTHENTICATED-RELOCATION.md) moves authenticated envelopes with stable IDs. Cross-container object identities and authenticated ID rewrites remain open. |
 | ImmutableDDM | PARTIALLY_IMPLEMENTED | Store fixed-size SHA-256-addressed blocks, reuse existing identities, persist the manifest and verify Merkle roots before restoring a fresh snapshot. File capture and restore transfer one block at a time. Restoration validates the complete staged DDM file before publication. Snapshot naming, retention, catalog operations and safe garbage collection remain open. |
-| DeltaDDM | PARTIALLY_IMPLEMENTED | Generate smaller patches for distant equal-width replacements and compact verified chains. Independent vectors cover application and rejection of invalid digests. Streaming file creation and application hash the inputs and validate output before publication. Streaming creation encodes the interval between the common prefix and suffix. Registered StandardDDM root fields support guarded SET, REMOVE, ADD and SUBTRACT. A persistent semantic patch format and nested collection paths remain open. |
+| DeltaDDM | PARTIALLY_IMPLEMENTED | Generate smaller patches for distant equal-width replacements and compact verified chains. Independent vectors cover application and rejection of invalid digests. Streaming file creation and application hash the inputs and validate output before publication. Streaming creation compares bounded multi-range edits with a single changed interval. Registered StandardDDM root fields support guarded SET, REMOVE, ADD and SUBTRACT. A persistent semantic patch format and nested collection paths remain open. |
 | LazyDDM | PARTIALLY_IMPLEMENTED | The independent adapter exercises sequential prefetch, cache hits and the retained-byte cap. See DDM-01 below for section caching, bounded views and explicit resolution. |
 | MappedDDM | PARTIALLY_IMPLEMENTED | Fixed-record field views retain shared or mapped backing. The adapter checks mapped payload lifetime after the reader is destroyed. See DDM-02 for window limits, retained snapshots, numeric decoding and platform-specific publication policies. |
 | BlobDDM | PARTIALLY_IMPLEMENTED | Stream selected logical ranges with per-chunk integrity checks. Raw, Zstd, LZ4 and zlib-wrapped DEFLATE codecs support stored, decoded and expansion caps. Mode 13 authenticates chunk identity, placement and framing with AES-256-GCM before decoding. Authenticated writing uses the same framing with seekable or nonseekable streams. Mode 10 edits stage a fresh validated snapshot and retain untouched frames. Authenticated mutation and key rotation remain open under WD-029. |
@@ -26,6 +26,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 | Public release | BLOCKED | The release manifest still requires a reviewed passing report for nine profiles. The pipeline can package a source candidate. |
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
+
+### DDM-90 Streaming multi-range deltas (10.2.8.2)
+
+At `712b6fce94578b5d0d6857ae1b999a621afce110b091dbe819e660f77f675570`,
+[streaming delta generation](STREAMING-DELTA.md) retains distant equal
+runs and resynchronizes after short shifts. A two-byte change spanning
+80000 payload bytes produced a 163-byte patch. The writer retains the
+single-interval fallback. Semantic transactions remain open under WD-012.
 
 ### DDM-89 BlobDDM snapshot edits from the CLI (13.3.5.2)
 
