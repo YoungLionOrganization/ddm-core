@@ -177,6 +177,22 @@ struct SchemaCapacityLimit {
     std::span<const SchemaCapacityLimit> selection,
     std::size_t max_bytes = 64 * 1024 * 1024, ReadLimits limits = {}, bool durable = false);
 
+struct SchemaGrowthBudget {
+    std::size_t max_capacity; // Applies only to columns that grow.
+    std::size_t max_added_slot_bytes; // Across all rows, before tail savings.
+};
+
+// Fit every overflowing column in one mode 9 or 12 block. No growth or
+// exceeding either policy limit is a constraint violation.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> fit_schema_overflows(
+    const DocumentReader& source, SchemaGrowthBudget budget,
+    std::size_t max_bytes = 64 * 1024 * 1024, std::shared_ptr<OperationContext> context = {});
+
+[[nodiscard]] std::optional<DocumentError> fit_schema_overflows_file(
+    const std::filesystem::path& source, const std::filesystem::path& destination,
+    SchemaGrowthBudget budget, std::size_t max_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {}, bool durable = false);
+
 // Publish the next physical revision of an existing mode 9 catalog entry.
 // Same directory requirements as publish_schema_layout. Never rewrite rows.
 [[nodiscard]] DocumentResult<SchemaCatalogKey> grow_schema_layout(

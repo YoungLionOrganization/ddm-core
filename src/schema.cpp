@@ -370,7 +370,8 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
     SchemaLayout layout, MetadataWidths widths, std::size_t max_bytes,
     std::shared_ptr<OperationContext> context, SchemaMigrationReport& report,
     const VerifyMigration& verify, std::span<SchemaFieldInput> writable = {},
-    std::span<const SchemaCapacityLimit> selection = {}) {
+    std::span<const SchemaCapacityLimit> selection = {},
+    const SchemaGrowthBudget* growth = nullptr) {
     if (!context) {
         context = source.operation_context();
     }
@@ -475,18 +476,24 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
         Fit single{};
         std::vector<Fit> batch;
         std::span<Fit> plan;
-        if (!selection.empty()) {
-            if (selection.size() == 1) {
-                plan = std::span{&single, 1};
-            } else {
-                if (selection.size() > remaining / sizeof(Fit))
-                    return DocumentError{Code::resource_limit, 0, std::nullopt};
-                const auto bytes = selection.size() * sizeof(Fit);
-                if (context) detail::require_status(buffer_lease.add(bytes));
-                remaining -= bytes;
-                batch.resize(selection.size());
-                plan = batch;
+        const auto count = growth ? fields.size() : selection.size();
+        if (count == 1) {
+            plan = std::span{&single, 1};
+        } else if (count) {
+            if (count > remaining / sizeof(Fit))
+                return DocumentError{Code::resource_limit, 0, std::nullopt};
+            const auto bytes = count * sizeof(Fit);
+            if (context) detail::require_status(buffer_lease.add(bytes));
+            remaining -= bytes;
+            batch.resize(count);
+            plan = batch;
+        }
+        if (growth) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (context) detail::require_status(context->charge_work(1));
+                plan[i] = {i, growth->max_capacity, 0};
             }
+        } else if (!selection.empty()) {
             for (std::size_t i = 0; i < selection.size(); ++i) {
                 const auto [id, ceiling] = selection[i];
                 const auto found = std::ranges::lower_bound(by_id, id, {}, id_of);
@@ -630,13 +637,25 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
             input.push_back(std::span{encoded}.last(fields.size()));
         }
         active_row.reset();
+        auto available = growth ? growth->max_added_slot_bytes : 0;
+        bool grew = false;
         for (const auto& fit : plan) {
             detail::context_checkpoint(context);
             auto& field = writable[fit.column];
+            if (growth && fit.largest <= field.fixed_width) continue;
             if (fit.largest <= field.fixed_width || fit.largest > fit.ceiling)
                 return DocumentError{Code::constraint_violation, 0, field.id};
+            if (growth) {
+                // Every row reserves the larger slot, including absent cells.
+                const auto delta = fit.largest - field.fixed_width;
+                if (rows > available / delta)
+                    return DocumentError{Code::constraint_violation, 0, field.id};
+                available -= rows * delta;
+                grew = true;
+            }
             field.fixed_width = fit.largest;
         }
+        if (growth && !grew) return DocumentError{Code::constraint_violation, 0, std::nullopt};
         auto output = encode_schema_records(
             target, fields, input, layout, widths, max_bytes, source.features(), std::move(context));
         if (const auto* bytes = std::get_if<std::vector<std::byte>>(&output)) {
@@ -665,12 +684,14 @@ DocumentResult<std::vector<std::byte>> detail::run_migration(
 
 static DocumentResult<std::vector<std::byte>> resize_schema_block(
     const DocumentReader& source, std::span<const SchemaCapacityLimit> selection,
-    std::size_t max_bytes, std::shared_ptr<OperationContext> context, bool automatic) {
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context, bool automatic,
+    const SchemaGrowthBudget* growth = nullptr) {
     if (!context) context = source.operation_context();
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(context);
-        if (selection.empty()) return DocumentError{Code::invalid_structure, 0, std::nullopt};
-        const auto [field_id, capacity] = selection.front();
+        if (!growth && selection.empty()) return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        const auto field_id = growth ? std::nullopt : std::optional{selection.front().field_id};
+        const auto capacity = growth ? 0 : selection.front().max_capacity;
         const auto view = source.schema_layout();
         if (!view || view->profile != Profile::schema || source.version() != FormatVersion{1, 1})
             return DocumentError{Code::unsupported_feature, 0, field_id};
@@ -680,7 +701,7 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
         if (automatic && view->mode == static_cast<unsigned>(SchemaLayout::hybrid_capacity)) {
             auto inputs = detail::migration_fields(source, max_bytes, context);
             return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, inputs.fields,
-                SchemaLayout::hybrid_capacity, widths, inputs.remaining, context, report, {}, inputs.fields, selection);
+                SchemaLayout::hybrid_capacity, widths, inputs.remaining, context, report, {}, inputs.fields, selection, growth);
         }
         if (view->mode != static_cast<unsigned>(SchemaLayout::capacity))
             return DocumentError{Code::unsupported_feature, 0, field_id};
@@ -711,10 +732,10 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
                 }
             }
         }
-        if (!found) return DocumentError{Code::invalid_structure, 0, field_id};
+        if (!growth && !found) return DocumentError{Code::invalid_structure, 0, field_id};
         return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, fields,
                                        SchemaLayout::capacity, widths, max_bytes - scratch, context, report, {},
-                                       fields, automatic ? selection : std::span<const SchemaCapacityLimit>{});
+                                       fields, automatic ? selection : std::span<const SchemaCapacityLimit>{}, growth);
     });
 }
 
@@ -730,6 +751,12 @@ DocumentResult<std::vector<std::byte>> fit_schema_block(
     std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
     const SchemaCapacityLimit limit{field_id, max_capacity};
     return fit_schema_fields(source, std::span{&limit, 1}, max_bytes, std::move(context));
+}
+
+DocumentResult<std::vector<std::byte>> fit_schema_overflows(
+    const DocumentReader& source, SchemaGrowthBudget budget,
+    std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
+    return resize_schema_block(source, {}, max_bytes, std::move(context), true, &budget);
 }
 
 DocumentResult<std::vector<std::byte>> fit_schema_fields(

@@ -556,6 +556,11 @@ void batch_fit(const fs::path& dir) {
           "fit two independent tails with one output charge");
     const std::array reversed{selection[1],selection[0]};
     check(std::get<Bytes>(fit_schema_fields(source,reversed))==wanted,"order independent");
+    // 7.1.8.4. Two rows gain one and two slot bytes each.
+    auto budget = OperationContext::create({.max_output_bytes=wanted.size()});
+    check(std::get<Bytes>(fit_schema_overflows(source,{4,6},4096,budget))==wanted &&
+          budget->usage().output_bytes==58 && !budget->usage().live_allocated_bytes,
+          "discover both overflow fields and charge one output");
     const auto src = dir/"batch-in", dst = dir/"batch-out";
     write_file(src,input);
     check(!fit_schema_fields_file(src,dst,selection) && read_file(src)==input && read_file(dst)==wanted,
