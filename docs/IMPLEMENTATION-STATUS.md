@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-88 SchemaDDM batch inspection CLI (13.3.4.6)
+
+At `280126598a40314f95b2149417a1e2f562b701d6b70aceec7f79279537b19abf`,
+[ddm-inspect schema-batch](SCHEMA-BATCH-CLI.md) verifies catalog bindings
+and returns record ranges across separate files with optional frame bytes.
+The installed tests cover all six inspection categories in 13.3.4.
+Mixed layouts within one document remain open under WD-027.
+
 ### DDM-87 MAP inspection CLI (13.3.4.5)
 
 At `7b555d990ebec96c1385c4c0cccb3a0d8ae362506c4acee15675de989dc6aa5e`,

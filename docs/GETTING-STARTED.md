@@ -359,6 +359,7 @@ ddm-inspect registry custom.ddm --type 300
 ddm-inspect sections archive.ddm
 ddm-inspect sections archive.ddm --id 7
 ddm-inspect sections archive.ddm --dependencies --max-references 500
+ddm-inspect schema-batch catalog 23 4 2 3 --block first.ddm 8 1 --block second.ddm 12 2
 ddm-inspect schema records.ddm
 ddm-inspect schema records.ddm --row 0
 ddm-inspect schema records.ddm --growth 1024 65536
@@ -386,6 +387,12 @@ Use [section inspection](SECTION-INSPECTION.md) to list ContainerDDM
 directory entries or find an ID without opening children. The
 `--dependencies` query validates known children before reporting
 immediate references. It has no key provider.
+
+Use [schema-batch](SCHEMA-BATCH-CLI.md) to locate a global row
+interval across separate files with exact catalog bindings. The example
+requests three records starting at row 2. Insert `--hex` before the
+first `--block` to include the complete encoded frames. Keep all inputs
+stable during the query.
 
 Use [schema inspection](SCHEMA-INSPECTION.md) for JSON descriptors,
 physical row offsets or a growth estimate. The last example with
