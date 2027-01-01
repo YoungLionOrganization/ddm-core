@@ -2023,14 +2023,14 @@ Do not widen unrelated fields/records without policy; publish only after full va
 #### 7.1.9. Implement mixed layout IDs/revisions and queryable layout catalog
 Reuse 4.2; test records of same logical schema under different physical layouts.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
+##### 7.1.9.1. Resolve the highest physical catalog revision with a bounded directory scan
+[DDM-74 evidence](docs/LATEST-SCHEMA-LAYOUT.md) covers numeric ordering, identity validation and rejection of invalid candidates.
 ## 8. PackedDDM
 ### 8.1. PackedDDM (0x03) — sequences and optimizer
 **Implementation/evidence surface:** src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp.
 
 #### 8.1.1. Read/write fixed, variable, adaptive and fixed record arrays
-
 Shared type and stride/length; checked count times width; block counts sum exactly.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 8.1.2. Read/write RLE, dictionary and UINT bit packing for supported widths

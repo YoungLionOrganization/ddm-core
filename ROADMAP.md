@@ -481,12 +481,13 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 7.1.8.3 Fit multiple selected capacities in one verified block rewrite — [Architecture L2019–L2020](ARCHITECTURE.md#L2019-L2020)
     - [x] 7.1.8.4 Discover and fit overflow under a gross block slot budget — [Architecture L2021–L2022](ARCHITECTURE.md#L2021-L2022)
   - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog — [Architecture L2023–L2025](ARCHITECTURE.md#L2023-L2025)
+    - [x] 7.1.9.1 Resolve the highest physical catalog revision with a bounded directory scan — [Architecture L2026–L2027](ARCHITECTURE.md#L2026-L2027)
 
 
 ## 8. PackedDDM
 
-- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2027–L2028](ARCHITECTURE.md#L2027-L2028)
-  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2030–L2034](ARCHITECTURE.md#L2030-L2034)
+- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2029–L2030](ARCHITECTURE.md#L2029-L2030)
+  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2032–L2034](ARCHITECTURE.md#L2032-L2034)
   - [x] 8.1.2 Read/write RLE, dictionary and UINT bit packing for supported widths — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2036–L2040](ARCHITECTURE.md#L2036-L2040)
   - [x] 8.1.3 Produce exact independent fixed-sequence writer fixture — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2042–L2046](ARCHITECTURE.md#L2042-L2046)
   - [x] 8.1.4 Repack bounded sequences in one pass and expose UINT layout choice — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2048–L2050](ARCHITECTURE.md#L2048-L2050)
