@@ -2007,11 +2007,9 @@ Resolve stable reference, preserve unrelated records and verify after publish.
 
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
-
 #### 7.1.8. Implement automatic transactional width growth and block-local migration
 Do not widen unrelated fields/records without policy; publish only after full validation.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 ##### 7.1.8.1. Fit a selected mode 9 capacity and publish one independent block
 [DDM-70 evidence](docs/SCHEMA-BLOCK-FIT.md) covers automatic sizing, sibling offsets, bounded rejection and fresh snapshot publication.
 ##### 7.1.8.2. Fit a selected hybrid field while preserving physical presence, validity and defaults
@@ -2029,6 +2027,8 @@ Reuse 4.2; test records of same logical schema under different physical layouts.
 [DDM-75 evidence](docs/SCHEMA-INVENTORY.md) covers bounded enumeration, numeric ordering and verification of historical entries.
 ##### 7.1.9.3. Resolve all verified physical catalog matches for a SchemaDDM block
 [DDM-76 evidence](docs/SCHEMA-REVERSE-LOOKUP.md) covers full descriptor comparison, ambiguous matches and invalid rows.
+##### 7.1.9.4. Read an ordered batch of separately stored blocks with exact physical keys
+[DDM-77 evidence](docs/SCHEMA-BATCH.md) covers mixed modes, cumulative row lookup, validated bindings and retained readers.
 ## 8. PackedDDM
 ### 8.1. PackedDDM (0x03) — sequences and optimizer
 **Implementation/evidence surface:** src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp.

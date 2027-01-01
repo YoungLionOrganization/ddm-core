@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-77 Mixed-layout file batches (7.1.9.4)
+
+At `14b330d7a52e51fa249ccff55e18a7336d925df393439a9789431f74fdc162a9`,
+[batch access](SCHEMA-BATCH.md) validates separately stored blocks
+against exact keys and locates global rows across physical revisions.
+Mixed layouts within one document remain open.
+
 ### DDM-76 Reverse physical layout lookup (7.1.9.3)
 
 At `e9f9a8ac7c84a2be64af16f363ba9894e0de230e130dec402da194b583a8e851`,
