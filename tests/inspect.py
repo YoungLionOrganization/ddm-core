@@ -39,6 +39,26 @@ def custom_registry():
     """)
 
 
+def check_blob_splice(run, root):
+    # 13.3.5.2. Independent 1.1 mode 10 pair and file edits from blob-chunks.md.
+    header = bytes.fromhex("44 44 4D 00 01 01 10 00 01 01 01 01 01 01 11 00 00 0A")
+    raw = bytes.fromhex("00 09 09 83 92 06 E3") + b"123456789"
+    pair = header + bytes([2]) + raw * 2
+    source, payload, output = root / "in.ddm", root / "data.bin", root / "new.ddm"
+    source.write_bytes(pair)
+    payload.write_bytes(b"XYZ")
+    result = run("blob-splice", source, "--bytes", 7, 5, "--insert", payload,
+                 "--output", output, "--chunk-bytes", 9)
+    assert result.returncode == 0 and not result.stderr, result
+    assert json.loads(result.stdout) == {
+        "operation": "blob-splice", "published": True, "unit": "bytes",
+        "first": 7, "removed": 5, "inserted_bytes": 3,
+    }
+    assert run("blob-range", output, 0, 16).stdout == (
+        "BYTES 16 bytes 31 32 33 34 35 36 37 58 59 5a 34 35 36 37 38 39\n")
+    assert source.read_bytes() == pair and payload.read_bytes() == b"XYZ"
+
+
 def check_map(run, root):
     # 13.3.4.5. Independent StandardDDM 1.1 pair and SET in fixtures/map-set.md.
     sample = bytes.fromhex("""
@@ -676,6 +696,8 @@ def main():
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, encoding="utf-8")
 
+        with tempfile.TemporaryDirectory() as splices:
+            check_blob_splice(run, Path(splices))
         with tempfile.TemporaryDirectory() as maps:
             check_map(run, Path(maps))
         with tempfile.TemporaryDirectory() as registry:

@@ -98,6 +98,8 @@ void help(std::ostream& stream) {
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
               "       ddm-inspect nested-field FILE PARENT_ID ID | element-field FILE INDEX ID\n"
               "       ddm-inspect blob-range FILE OFFSET LENGTH | blob-extract FILE OFFSET LENGTH\n"
+              "       ddm-inspect blob-splice INPUT (--bytes | --chunks) FIRST REMOVE (--insert FILE | --delete)\n"
+              "                   --output NEW_FILE [--chunk-bytes N] [--max-bytes N]\n"
               "       ddm-inspect convert FILE OUTPUT | repack FILE OUTPUT PROFILE LAYOUT\n"
               "       ddm-inspect reencode-widths FILE OUTPUT ID TYPE LENGTH REF OFFSET\n"
               "       ddm-inspect optimize FILE OUTPUT | optimize FILE --dry-run | optimize FILE --explain\n"
@@ -442,6 +444,75 @@ int inspect_sections(int argc, char** argv) {
     }
     std::cout << "]\n";
     return 0;
+}
+
+int splice_blob(int argc, char** argv) try {
+    using Code = ddm::DocumentErrorCode;
+    constexpr std::uint64_t max_insert = 16ULL << 20;
+    constexpr std::uint64_t max_file = 64ULL << 20;
+    const auto path = [](std::string_view name) {
+        return !name.empty() && name != "-" && !name.starts_with("--");
+    };
+    if (argc < 9 || !path(argv[2])) return usage();
+    const std::string_view unit = argv[3];
+    const auto first = identifier(argv[4]);
+    const auto remove = identifier(argv[5]);
+    if ((unit != "--bytes" && unit != "--chunks") || !first || !remove) return usage();
+
+    const std::string_view action = argv[6];
+    const bool insert = action == "--insert";
+    if (insert ? !path(argv[7]) : (action != "--delete" || !*remove)) return usage();
+    const int output = insert ? 9 : 8;
+    if (argc <= output || std::string_view(argv[output - 1]) != "--output" || !path(argv[output]))
+        return usage();
+
+    std::optional<std::uint64_t> chunk_bytes, max_bytes;
+    for (int i = output + 1; i < argc; i += 2) {
+        if (i + 1 == argc) return usage();
+        const std::string_view option = argv[i];
+        const auto n = identifier(argv[i + 1]);
+        if (!n || !*n) return usage();
+        if (option == "--chunk-bytes" && !chunk_bytes && *n <= max_insert) chunk_bytes = *n;
+        else if (option == "--max-bytes" && !max_bytes && *n <= max_file) max_bytes = *n;
+        else return usage();
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(argv[2], ec) ||
+        (insert && !std::filesystem::is_regular_file(argv[7], ec)))
+        return report({Code::io_error, 0, {}});
+
+    ddm::ReadLimits limits;
+    limits.context = inspection_context();
+    ddm::OperationContext::AllocationLease lease;
+    std::vector<std::byte> data;
+    if (insert) {
+        auto input_limits = limits;
+        input_limits.max_file_bytes = max_insert;
+        const auto opened = ddm::FileSource::open(argv[7], input_limits);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+        const auto& file = std::get<ddm::FileSource>(opened);
+        if (!file.size()) return report({Code::invalid_structure, 0, {}});
+        auto [status, allocation] = ddm::OperationContext::AllocationLease::acquire(limits.context, file.size());
+        if (status != ddm::OperationStatus::ok) return report({Code::resource_limit, 0, {}});
+        lease = std::move(allocation);
+        data.resize(static_cast<std::size_t>(file.size()));
+        if (const auto error = file.read_at(0, data)) return report(*error);
+    }
+
+    const auto splice = unit == "--bytes" ? ddm::splice_blob_file : ddm::splice_blob_chunks_file;
+    if (const auto error = splice(argv[2], argv[output], *first, *remove, data,
+                                  static_cast<std::size_t>(chunk_bytes.value_or(64 * 1024)),
+                                  max_bytes.value_or(max_file), limits))
+        return report(*error);
+    std::cout << "{\"operation\":\"blob-splice\",\"published\":true,\"unit\":\"" << unit.substr(2)
+              << "\",\"first\":" << *first << ",\"removed\":" << *remove
+              << ",\"inserted_bytes\":" << data.size() << "}\n";
+    return 0;
+} catch (const std::bad_alloc&) {
+    return report({ddm::DocumentErrorCode::resource_limit, 0, {}});
+} catch (const std::filesystem::filesystem_error&) {
+    return report({ddm::DocumentErrorCode::io_error, 0, {}});
 }
 
 int migrate_schema(int argc, char** argv) {
@@ -939,6 +1010,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "blob-splice") return splice_blob(argc, argv);
     if (command == "map") return inspect_map(argc, argv);
     if (command == "registry") return inspect_registry(argc, argv);
     if (command == "sections") return inspect_sections(argc, argv);
