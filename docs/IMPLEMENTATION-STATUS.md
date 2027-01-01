@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-80 Streaming batch field extents (7.1.9.7)
+
+At `88d084ff364682c18d0bfe277c9af742c084c8ee4dce09bf8d3069966c4d3cce`,
+[visit_records](SCHEMA-BATCH-VISITS.md) scans mixed files in order
+with per-layout field positions and batch-wide early termination.
+Single-document mixing remains open under WD-027.
+
 ### DDM-79 Retained batch pages (7.1.9.6)
 
 At `00ee574aecfa891fd1fe1b0cb2ae228d4be2c7969d8a7422dc275c675e4a09da`,

@@ -2033,6 +2033,8 @@ Reuse 4.2; test records of same logical schema under different physical layouts.
 [DDM-78 evidence](docs/SCHEMA-BATCH-RANGES.md) covers absolute frame boundaries, empty blocks and aggregate limits.
 ##### 7.1.9.6. Read bounded retained record pages across verified batch files
 [DDM-79 evidence](docs/SCHEMA-BATCH-PAGES.md) covers exact transfers, independent view lifetimes and late failure cleanup.
+##### 7.1.9.7. Stream stored field extents across verified batch files
+[DDM-80 evidence](docs/SCHEMA-BATCH-VISITS.md) covers descriptor order, sequential reads and early termination.
 ## 8. PackedDDM
 ### 8.1. PackedDDM (0x03) — sequences and optimizer
 **Implementation/evidence surface:** src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp.
@@ -2052,9 +2054,7 @@ Avoid repeated ordinal scans; current optimization limited to supported machine-
 [DDM-26 evidence](docs/PACKED-VISITS.md) covers src/document.cpp, tools/ddm-inspect.cpp, tests/document.cpp and tests/inspect.py.
 
 #### 8.1.5. Implement arbitrary-precision signed and unsigned encoding and width planning
-
 Reuse 5.1; a single outlier may widen its block, not entire collection.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 8.1.6. Implement per-block width tables, frame-of-reference, delta and composable encodings
