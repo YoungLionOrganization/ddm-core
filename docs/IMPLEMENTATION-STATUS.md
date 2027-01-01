@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-81 Block growth preview (7.1.8.5)
+
+At `b2b02075a6ecca060defd88bd270bc8f9dde7c7c31abf5c715f780302e30200d`,
+[preview_schema_overflows](SCHEMA-GROWTH-PREVIEW.md) reports per-field
+capacities, gross slot growth, tail savings and projected size without
+rewriting modes 9 and 12. Encoding and publication remain separate.
+
 ### DDM-80 Streaming batch field extents (7.1.9.7)
 
 At `88d084ff364682c18d0bfe277c9af742c084c8ee4dce09bf8d3069966c4d3cce`,

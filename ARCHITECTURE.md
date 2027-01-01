@@ -2002,9 +2002,7 @@ Check capacity, widths, offsets and nullable/presence bits before modification.
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 ##### 7.1.7.3. Implement overflow target relocation and compaction
-
 Resolve stable reference, preserve unrelated records and verify after publish.
-
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
 
 #### 7.1.8. Implement automatic transactional width growth and block-local migration
@@ -2018,6 +2016,8 @@ Do not widen unrelated fields/records without policy; publish only after full va
 [DDM-72 evidence](docs/BATCH-BLOCK-FIT.md) covers per-field ceilings, shared conversion and atomic rejection in modes 9 and 12.
 ##### 7.1.8.4. Discover and fit overflow under a gross block slot budget
 [DDM-73 evidence](docs/OVERFLOW-DISCOVERY.md) covers automatic selection, aggregate growth and atomic failure in modes 9 and 12.
+##### 7.1.8.5. Preview per-field overflow growth and projected block size
+[DDM-81 evidence](docs/SCHEMA-GROWTH-PREVIEW.md) covers validated extents, shared growth limits and output size comparisons.
 #### 7.1.9. Implement mixed layout IDs/revisions and queryable layout catalog
 Reuse 4.2; test records of same logical schema under different physical layouts.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
