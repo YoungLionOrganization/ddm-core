@@ -837,6 +837,11 @@ void mixed_batch(const fs::path& dir) {
     const std::array<std::uint64_t,4> offsets{28,32,45,28};
     for (auto interval : {0u,1u}) {
         ReadLimits scan;
+        std::size_t transfers = 0;
+        scan.trace_read = [&](std::uint64_t, std::size_t length) noexcept {
+            // This fixture uses single-byte framing reads. Payloads are at least two bytes.
+            if (length > 1) ++transfers;
+        };
         scan.list_checkpoint_interval = interval;
         scan.context = OperationContext::create({.max_live_allocated_bytes=1<<20,.max_work=1<<20});
         const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,scan));
@@ -878,12 +883,40 @@ void mixed_batch(const fs::path& dir) {
                           std::get<DocumentError>(batch.plan_range(begin,end-begin,segments,bytes-1)).code==
                           Code::resource_limit,"short range budgets");
                 }
+                // 7.1.9.6. Verify actual transfers against the literal-checked plan.
+                transfers = 0;
+                if (segments) {
+                    check(std::get<DocumentError>(batch.read_page(begin,end-begin,segments-1,bytes)).code==
+                          Code::resource_limit &&
+                          std::get<DocumentError>(batch.read_page(begin,end-begin,segments,bytes-1)).code==
+                          Code::resource_limit && !transfers,"reject before payload copies");
+                }
+                {
+                    const auto page = std::get<SchemaBatchPage>(batch.read_page(begin,end-begin,segments,bytes));
+                    check(page.segments().size()==segments && transfers==segments,
+                          "one payload transfer per intersection");
+                    for (std::size_t j=0; j<segments; ++j) {
+                        const auto& part = page.segments()[j];
+                        const auto& r = part.range;
+                        const auto& ref = plan[j];
+                        check(r.block_index==ref.block_index && r.global_row==ref.global_row &&
+                              r.local_row==ref.local_row && r.row_count==ref.row_count &&
+                              r.offset==ref.offset && r.length==ref.length &&
+                              r.key.logical.id==ref.key.logical.id && r.key.logical.revision==ref.key.logical.revision &&
+                              r.key.layout_id==ref.key.layout_id && r.key.layout_revision==ref.key.layout_revision,
+                              "page keeps range metadata");
+                        const auto file = read_file(files[r.block_index].path);
+                        check(std::ranges::equal(part.data.bytes(),std::span{file}.subspan(r.offset,r.length)),
+                              "page contains complete frames");
+                    }
+                }
                 check(scan.context->usage().live_allocated_bytes==live,"range lease cleanup");
             }
         }
         for (auto [start,n] : std::array<std::array<std::uint64_t,2>,4>{{
                  {4,1},{5,0},{UINT64_MAX,0},{1,UINT64_MAX}}})
-            check(std::get<DocumentError>(batch.plan_range(start,n,3,34)).code==
+            check(std::get<DocumentError>(batch.read_page(start,n,3,34)).code==Code::constraint_violation &&
+                  std::get<DocumentError>(batch.plan_range(start,n,3,34)).code==
                   Code::constraint_violation,"reject invalid row interval");
         {
             auto [status,held] = OperationContext::AllocationLease::acquire(
@@ -899,6 +932,40 @@ void mixed_batch(const fs::path& dir) {
     const std::array duplicates{first,first};
     const auto repeated = std::get<SchemaBatch>(SchemaBatch::open(path,duplicates,{2,2*narrow.size(),2}));
     check(std::get<Plan>(repeated.plan_range(0,2,2,4)).size()==2,"never merge repeated files");
+    const auto twice = std::get<SchemaBatchPage>(repeated.read_page(0,2,2,4));
+    check(twice.segments().size()==2 && twice.segments()[1].range.block_index==1,"preserve repeated inputs");
+    std::optional<SchemaBatchPage> saved;
+    std::optional<ByteView> copy;
+    {
+        ReadLimits bounded;
+        bounded.context = OperationContext::create({.max_retained_bytes=1<<20});
+        const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,bounded));
+        const auto ctx = bounded.context;
+        {
+            auto [status,held] = OperationContext::RetainedLease::acquire(ctx,ctx->remaining().retained_bytes-2);
+            const auto before = ctx->usage();
+            check(status==OperationStatus::ok &&
+                  std::get<DocumentError>(batch.read_page(0,4,3,34)).code==Code::resource_limit,
+                  "second payload exceeds remaining retention");
+            const auto after = ctx->usage();
+            check(after.materialized_bytes==before.materialized_bytes+2 &&
+                  after.retained_bytes==before.retained_bytes &&
+                  after.live_allocated_bytes==before.live_allocated_bytes,"rollback only live charges");
+        }
+    }
+    {
+        const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
+        saved = std::get<SchemaBatchPage>(batch.read_page(2,1,1,17));
+    }
+    check(limits.context->usage().live_allocated_bytes==17+sizeof(SchemaBatchSegment) &&
+          std::ranges::equal(saved->segments()[0].data.bytes(),expected_rows[2]),"page survives batch");
+    copy = saved->segments()[0].data;
+    saved.reset();
+    check(limits.context->usage().live_allocated_bytes==17 && limits.context->usage().retained_bytes==17 &&
+          std::ranges::equal(copy->bytes(),expected_rows[2]),"copied view survives page");
+    copy.reset();
+    check(!limits.context->usage().retained_bytes && !limits.context->usage().live_allocated_bytes,
+          "last copy releases storage");
     Row retained;
     {
         const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
@@ -945,7 +1012,8 @@ void mixed_batch(const fs::path& dir) {
     limits.context = OperationContext::create();
     const auto active = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
     limits.context->cancel();
-    check(std::get<DocumentError>(active.plan_range(1,1,1,13)).code==Code::cancelled &&
+    check(std::get<DocumentError>(active.read_page(1,1,1,13)).code==Code::cancelled &&
+          std::get<DocumentError>(active.plan_range(1,1,1,13)).code==Code::cancelled &&
           std::get<DocumentError>(active.locate(0)).code==Code::cancelled &&
           std::get<DocumentError>(SchemaBatch::open(path,files,exact,limits)).code==Code::cancelled,
           "cancel batch open and lookup");
