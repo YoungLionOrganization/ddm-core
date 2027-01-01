@@ -70,6 +70,80 @@ def check_registry(run, root, standard):
     assert query(custom, "--type", 300) == registry
     query(custom, "--type", 400, exit_code=3)
 
+    escaped = dict(definition, namespace='org"test', name="C\\u\nt")
+    renamed = custom[:85] + (escaped["namespace"] + escaped["name"]).encode() + custom[98:]
+    assert query(renamed, "--type", 300) == dict(registry, definitions=[escaped])
+
+    # A second definition has its own stable identity and no root value.
+    second = bytes.fromhex("90 01") + bytes(range(32, 48)) + custom[74:93] + b"Total"
+    multiple = bytearray(custom[:98] + second + custom[98:])
+    multiple[14] += len(second)
+    multiple[25] += len(second)
+    multiple[54] = 2
+    other = dict(definition, local_id=400, stable_id=bytes(range(32, 48)).hex(), name="Total")
+    assert query(multiple)["type_registry"] == dict(registry, definitions=[definition, other])
+    assert query(multiple, "--type", 400) == dict(registry, definitions=[other])
+    query(multiple, "--type", 65536 + 300, exit_code=3)
+    multiple[98:100] = multiple[56:58]
+    query(multiple, "--type", 300, exit_code=1, diagnostic="invalid_structure")
+
+    # Required list-registry.md vector. The RECORD stores 9 before 5.
+    listed = bytes.fromhex("""
+        44 44 4D 00 01 01 01 00 01 01 01 01 01 01 22 00 00
+        01 00 01 0A 00 00 00 01 02 05 05 01 73 09 03 01 6E
+        00 01 10 08 02 09 02 00 01 05 01 41
+    """)
+    nested = [dict(fields[0], id=5, name="s"), dict(fields[1], id=9, name="n")]
+    assert query(listed) == dict(fields=nested, type_registry=None)
+    packed = listed[:6] + b"\x03" + listed[7:34] + b"\x01" + listed[35:]
+    assert query(packed) == dict(fields=nested, type_registry=None)
+    assert query(packed, "--field", 9) == nested[1]
+    query(listed[:30] + b"\x05" + listed[31:], exit_code=1, diagnostic="invalid_structure")
+
+    # No body fields. The declarations include repeated names, control
+    # bytes, UTF-8, an empty name and the largest unsigned field ID.
+    largest = 2**64 - 1
+    names = [(largest, "same"), (0, ""), (5, '"\\\0\n\t\x1fç'), (2, "same")]
+
+    def declarations(entries):
+        header = bytearray.fromhex("44 44 4D 00 01 00 01 00 08 01 01 01 01 00 00 00")
+        header.append(len(entries))
+        for field_id, name in entries:
+            encoded = name.encode()
+            header.extend(field_id.to_bytes(8, "little") + bytes([3, len(encoded)]) + encoded)
+        header[14:16] = len(header).to_bytes(2, "little")
+        return header + b"\0"
+
+    empty = declarations([])
+    assert query(empty) == dict(fields=[], type_registry=None)
+    query(empty, "--name", "", exit_code=3)
+    declared = declarations(names)
+    expected = [dict(fields[1], id=i, name=n) for i, n in names]
+    assert query(declared) == dict(fields=expected, type_registry=None)
+    assert query(declared, "--field", largest) == expected[0]
+    assert query(declared, "--field", 0) == expected[1]
+    assert query(declared, "--name", "same") == [expected[0], expected[3]]
+    assert query(declared, "--name", "") == [expected[1]]
+
+    # Full validation takes precedence over matching or missing selectors.
+    query(standard[:-1], "--field", 1, exit_code=1, diagnostic="truncated_input")
+    query(standard[:-1], "--name", "absent", exit_code=1, diagnostic="truncated_input")
+    query(standard[:22] + b"\xff" + standard[23:], exit_code=1, diagnostic="invalid_utf8")
+    query(standard[:19] + b"\xfe" + standard[20:], exit_code=1, diagnostic="unsupported_feature")
+    query(independent_catalog(), exit_code=1, diagnostic="unsupported_feature")
+
+    assert "registry FILE [--field ID | --name NAME | --type LOCAL_ID]" in run("--help").stdout
+    missing = root / "absent.ddm"
+    assert run("registry").returncode == 2
+    assert run("registry", missing).returncode == 1
+    invalid = [("--name",), ("--field",), ("--type",), ("--unknown", 1),
+               ("--name", "age", "--field", 2), ("--type", 300, "extra")]
+    for option in ("--type", "--field"):
+        invalid.extend((option, value) for value in ("", "-1", "+1", "1x", largest + 1))
+    for args in invalid:
+        result = run("registry", missing, *args)
+        assert result.returncode == 2 and not result.stdout and "Usage:" in result.stderr, result
+
 
 def check_sections(run, root, providers):
     # 13.3.4.3. Independent mixed container from fixtures/complete-layouts.md.
@@ -382,7 +456,7 @@ def main():
         path.write_bytes(data)
 
         def run(*args):
-            return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, text=True)
+            return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as registry:
             check_registry(run, Path(registry), data)
@@ -533,6 +607,7 @@ def main():
         assert run("element", path, 0).stdout == "UINT 1 bytes 2a\n"
         assert run("validate", path).stdout == "Valid StandardDDM mixed root\n"
         assert run("sections", path).returncode == 1
+        assert run("registry", path).returncode == 1
         mixed[34 + len(standard) + 13] = 0
         path.write_bytes(mixed)
         assert run("validate", path).returncode == 1
