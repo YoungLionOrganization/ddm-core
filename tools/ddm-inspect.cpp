@@ -83,6 +83,10 @@ int report(const ddm::DocumentError& error) {
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
               "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
+              "       ddm-inspect schema-catalog DIR list SCHEMA REVISION [--max-entries N]\n"
+              "       ddm-inspect schema-catalog DIR match FILE [--max-entries N]\n"
+              "       ddm-inspect schema-catalog DIR show SCHEMA REVISION LAYOUT PHYSICAL_REVISION\n"
+              "       ddm-inspect schema-catalog DIR show SCHEMA REVISION LAYOUT latest [--max-entries N]\n"
               "       ddm-inspect schema-migrate INPUT CATALOG SCHEMA REVISION LAYOUT LAYOUT_REVISION\n"
               "                   (--dry-run | --output NEW_FILE) [--max-bytes N]\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
@@ -175,6 +179,112 @@ int migrate_schema(int argc, char** argv) {
     return 0;
 }
 
+void print_metadata_widths(const ddm::DocumentInfo& info) {
+    std::cout << ",\"metadata_widths\":{\"id\":" << info.id_width
+              << ",\"type\":" << info.type_width << ",\"length\":" << info.length_width
+              << ",\"reference\":" << info.ref_width << ",\"offset\":" << info.offset_width << '}';
+}
+
+// Leave the object open for row or growth properties.
+void print_schema_field(const ddm::SchemaFieldLayout& field) {
+    std::cout << R"({"id":)" << field.id << R"(,"type_id":)" << field.type_id
+              << R"(,"width":)" << field.width << R"(,"flags":)" << field.flags
+              << R"(,"has_default":)" << (field.default_value ? "true" : "false");
+}
+
+void print_catalog_identity(ddm::SchemaCatalogKey key, std::uint8_t mode) {
+    std::cout << R"({"id":)" << key.logical.id << R"(,"revision":)" << key.logical.revision
+              << R"(,"layout_id":)" << key.layout_id << R"(,"layout_revision":)" << key.layout_revision
+              << R"(,"mode":)" << unsigned(mode);
+}
+
+int show_catalog_entry(ddm::SchemaCatalogKey key, const ddm::DocumentReader& reader) {
+    const auto layout = reader.schema_layout();
+    if (!layout) return report({ddm::DocumentErrorCode::invalid_structure, 0, std::nullopt});
+    print_catalog_identity(key, layout->mode);
+    print_metadata_widths(reader.info());
+    std::cout << R"(,"fields":[)";
+    for (std::size_t i = 0; i < layout->fields.size(); ++i) {
+        if (i) std::cout << ',';
+        print_schema_field(layout->fields[i]);
+        std::cout << '}';
+    }
+    std::cout << "]}\n";
+    return 0;
+}
+
+int print_catalog_list(const ddm::DocumentResult<std::vector<ddm::SchemaLayoutSummary>>& result) {
+    if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+    const auto& entries = std::get<std::vector<ddm::SchemaLayoutSummary>>(result);
+    std::cout << '[';
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& item = entries[i];
+        if (i) std::cout << ',';
+        print_catalog_identity(item.key, item.mode);
+        std::cout << R"(,"field_count":)" << item.field_count << '}';
+    }
+    std::cout << "]\n";
+    return 0;
+}
+
+int inspect_catalog(int argc, char** argv) {
+    if (argc < 5) return usage();
+    const std::string_view action = argv[3];
+    const int required = action == "match" ? 5 : action == "list" ? 6 : action == "show" ? 8 : 0;
+    if (!required || argc < required) return usage();
+    const bool latest = action == "show" && std::string_view(argv[7]) == "latest";
+    std::size_t max_entries = 10000;
+    if (argc != required) {
+        if ((action == "show" && !latest) || argc != required + 2 ||
+            std::string_view(argv[required]) != "--max-entries") return usage();
+        const auto limit = identifier(argv[required + 1]);
+        if (!limit || *limit > max_entries) return usage();
+        max_entries = static_cast<std::size_t>(*limit);
+    }
+
+    constexpr std::size_t max_candidates = 1024;
+    constexpr std::size_t entry_bytes = 4 * 1024 * 1024;
+    ddm::ReadLimits limits;
+    limits.context = ddm::OperationContext::create({
+        .max_input_bytes = 1ULL << 30,
+        .max_live_allocated_bytes = 256ULL << 20,
+        .max_work = 256ULL << 20,
+    });
+    const auto* directory = argv[2];
+    if (action == "match") {
+        if (!*argv[4] || std::string_view(argv[4]).starts_with("--")) return usage();
+        const auto opened = ddm::DocumentReader::open_file(argv[4], limits);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+        return print_catalog_list(ddm::match_schema_layouts(directory, std::get<ddm::DocumentReader>(opened),
+                                                           max_entries, max_candidates, entry_bytes, limits));
+    }
+
+    const auto id = identifier(argv[4]);
+    const auto revision = identifier(argv[5]);
+    if (!id || !revision) return usage();
+    const ddm::SchemaInfo logical{*id, *revision};
+    if (action == "list")
+        return print_catalog_list(ddm::list_schema_layouts(directory, logical, max_entries, max_candidates,
+                                                          entry_bytes, limits));
+
+    const auto layout = identifier(argv[6]);
+    if (!layout || !*layout) return usage();
+    if (latest) {
+        const auto result = ddm::open_latest_schema_layout(directory, logical, *layout, max_entries,
+                                                           entry_bytes, limits);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+        const auto& match = std::get<std::optional<ddm::SchemaCatalogMatch>>(result);
+        return match ? show_catalog_entry(match->key, match->descriptor) : 3;
+    }
+    const auto physical = identifier(argv[7]);
+    if (!physical || !*physical) return usage();
+    const ddm::SchemaCatalogKey key{logical, *layout, *physical};
+    const auto result = ddm::open_schema_layout(directory, key, entry_bytes, limits);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+    const auto& reader = std::get<std::optional<ddm::DocumentReader>>(result);
+    return reader ? show_catalog_entry(key, *reader) : 3;
+}
+
 int inspect_schema(int argc, char** argv) {
     std::optional<std::uint64_t> row;
     std::optional<ddm::SchemaGrowthBudget> budget;
@@ -233,9 +343,7 @@ int inspect_schema(int argc, char** argv) {
     for (std::size_t i = 0; i < layout->fields.size(); ++i) {
         const auto& field = layout->fields[i];
         if (i) std::cout << ',';
-        std::cout << R"({"id":)" << field.id << R"(,"type_id":)" << field.type_id
-                  << R"(,"width":)" << field.width << R"(,"flags":)" << field.flags
-                  << R"(,"has_default":)" << (field.default_value ? "true" : "false");
+        print_schema_field(field);
         if (row) {
             const auto& cell = extents[i];
             if (cell.storage == ddm::RecordStorage::payload) {
@@ -308,10 +416,8 @@ void analyze_json(const ddm::DocumentReader& reader, std::string_view profile, s
               << "\",\"root\":\"" << root << "\",\"file_bytes\":" << info.file_bytes
               << ",\"header_bytes\":" << info.header_bytes
               << ",\"body_bytes\":" << info.file_bytes - info.header_bytes
-              << ",\"entry_count\":" << info.entry_count
-              << ",\"metadata_widths\":{\"id\":" << info.id_width
-              << ",\"type\":" << info.type_width << ",\"length\":" << info.length_width
-              << ",\"reference\":" << info.ref_width << ",\"offset\":" << info.offset_width << '}';
+              << ",\"entry_count\":" << info.entry_count;
+    print_metadata_widths(info);
     if (const auto schema = reader.schema_info()) {
         std::cout << ",\"schema\":{\"id\":" << schema->id
                   << ",\"revision\":" << schema->revision << '}';
@@ -431,6 +537,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "schema-catalog") return inspect_catalog(argc, argv);
     if (command == "schema-migrate") return migrate_schema(argc, argv);
     if (command == "schema") return inspect_schema(argc, argv);
     if (argc == 4 && command == "snapshot") {

@@ -9,9 +9,9 @@ import sys
 import tempfile
 
 
-def check_migration(run, root, defaults):
-    # 13.3.5.1. Literal container from ddm-conformance fixtures/schema-catalog.md.
-    catalog = bytes.fromhex("""
+def independent_catalog():
+    # 13.3.4.2 and 13.3.5.1. Literal container from ddm-conformance fixtures/schema-catalog.md.
+    return bytes.fromhex("""
         44 44 4D 00 01 01 14 00 01 01 01 01 01 00 11 00
         00 02 01 01 01 1C 70 02 02 01 8C 19 44 44 4D 00
         01 01 01 00 01 01 01 01 01 00 47 00 04 01 03 06
@@ -24,6 +24,33 @@ def check_migration(run, root, defaults):
         01 01 02 00 01 01 01 01 01 01 11 00 00 05 00 17
         04 01 01 03 01
     """)
+
+
+def check_catalog(run, root):
+    catalog = independent_catalog()
+    (root / "schema-23-4-8-1.ddm").write_bytes(catalog)
+    source = root / "sample.ddm"
+    source.write_bytes(catalog[140:158] + b"\x01" + catalog[159:] + b"\x2a")
+
+    def query(*args):
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        result = run("schema-catalog", root, *args)
+        assert result.returncode == 0 and not result.stderr, result
+        assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+        return json.loads(result.stdout)
+
+    key = dict(id=23, revision=4, layout_id=8, layout_revision=1, mode=5)
+    summary = dict(key, field_count=1)
+    assert query("list", 23, 4) == [summary]
+    assert query("match", source) == [summary]
+    descriptor = dict(key, metadata_widths=dict(id=1, type=1, length=1, reference=1, offset=1),
+                      fields=[dict(id=1, type_id=3, width=1, flags=0, has_default=False)])
+    assert query("show", 23, 4, 8, 1) == descriptor
+    assert query("show", 23, 4, 8, "latest") == descriptor
+
+
+def check_migration(run, root, defaults):
+    catalog = independent_catalog()
     entry = root / "schema-23-4-8-1.ddm"
     entry.write_bytes(catalog)
     source = root / "revision 3.ddm"
@@ -351,6 +378,8 @@ def main():
         schema = bytes.fromhex("44 44 4D 00 01 01 02 00 01 01 02 01 02 01 12 00 00 00"
                                " 07 02 00 01 02 00 01 00 07 03 01 00 07 01 00 2A"
                                " 02 00 00 00 02 00 01 00")
+        with tempfile.TemporaryDirectory() as catalog:
+            check_catalog(run, Path(catalog))
         with tempfile.TemporaryDirectory() as migration:
             check_migration(run, Path(migration), schema)
         path.write_bytes(schema)
