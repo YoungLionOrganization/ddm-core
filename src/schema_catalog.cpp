@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace ddm {
@@ -28,13 +29,33 @@ bool valid_key(SchemaCatalogKey key) {
     return key.layout_id != 0 && key.layout_revision != 0;
 }
 
+std::string layout_prefix(SchemaCatalogKey key) {
+    return "schema-" + std::to_string(key.logical.id) + "-" + std::to_string(key.logical.revision) +
+           "-" + std::to_string(key.layout_id) + "-";
+}
+
 std::filesystem::path entry_path(const std::filesystem::path& directory, SchemaCatalogKey key) {
-    std::string name = "schema";
-    for (const auto component : components(key)) {
-        name += '-';
-        name += std::to_string(component);
+    return directory / (layout_prefix(key) + std::to_string(key.layout_revision) + ".ddm");
+}
+
+// Match native path units directly, including on wide-character platforms.
+// Zero is never a valid physical revision.
+using Name = std::basic_string_view<std::filesystem::path::value_type>;
+
+std::uint64_t physical_revision(Name name, Name prefix, Name suffix) {
+    if (!name.starts_with(prefix)) return 0;
+    name.remove_prefix(prefix.size());
+    if (!name.ends_with(suffix)) return 0;
+    name.remove_suffix(suffix.size());
+    if (name.empty() || name.size() > 20 || name.front() == '0') return 0;
+    std::uint64_t revision = 0;
+    for (const auto ch : name) {
+        if (ch < '0' || ch > '9') return 0;
+        const auto digit = static_cast<std::uint64_t>(ch - '0');
+        if (revision > (UINT64_MAX - digit) / 10) return 0;
+        revision = revision * 10 + digit;
     }
-    return directory / (name + ".ddm");
+    return revision;
 }
 
 bool matches_descriptor(const DocumentReader& reader, SchemaCatalogKey key) {
@@ -166,6 +187,39 @@ DocumentResult<std::optional<DocumentReader>> open_schema_layout(
         }
         return matches_descriptor(*std::get<std::optional<DocumentReader>>(layout), key)
             ? std::move(layout) : Opened{error(Code::integrity_failure)};
+    });
+}
+
+DocumentResult<std::optional<SchemaCatalogMatch>> open_latest_schema_layout(
+    const std::filesystem::path& directory, SchemaInfo logical, std::uint64_t layout_id,
+    std::size_t max_entries, std::size_t max_bytes, ReadLimits limits) {
+    using Match = std::optional<SchemaCatalogMatch>;
+    return detail::translate_document_result([&]() -> DocumentResult<Match> {
+        detail::context_checkpoint(limits.context);
+        if (!layout_id) return error(Code::invalid_structure);
+        SchemaCatalogKey key{logical, layout_id, 0};
+        const std::filesystem::path prefix(layout_prefix(key));
+        const std::filesystem::path suffix(".ddm");
+        std::error_code status;
+        std::filesystem::directory_iterator item(directory, status);
+        if (status) return error(Code::io_error);
+        while (item != std::filesystem::directory_iterator{}) {
+            if (!max_entries) return error(Code::resource_limit);
+            --max_entries;
+            if (limits.context) detail::require_status(limits.context->charge_work(1));
+            const auto name = item->path().filename();
+            key.layout_revision = std::max(key.layout_revision,
+                physical_revision(name.native(), prefix.native(), suffix.native()));
+            item.increment(status);
+            if (status) return error(Code::io_error);
+        }
+        detail::context_checkpoint(limits.context);
+        if (!key.layout_revision) return Match{};
+        auto opened = open_schema_layout(directory, key, max_bytes, std::move(limits));
+        if (const auto* problem = std::get_if<DocumentError>(&opened)) return *problem;
+        auto& descriptor = std::get<std::optional<DocumentReader>>(opened);
+        if (!descriptor) return error(Code::io_error);
+        return Match{SchemaCatalogMatch{key, std::move(*descriptor)}};
     });
 }
 

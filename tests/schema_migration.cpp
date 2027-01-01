@@ -671,6 +671,11 @@ void independent_catalog(const fs::path& dir) {
     });
     const auto entry = dir / "schema-23-4-8-1.ddm";
     write_file(entry, catalog);
+    // 7.1.9.1. Independent container and descriptor.
+    using Match = std::optional<SchemaCatalogMatch>;
+    const auto first = std::get<Match>(open_latest_schema_layout(dir,{23,4},8,1024));
+    check(first && first->key.layout_revision==1 && first->descriptor.schema_layout()->mode==5,
+          "discover independent catalog entry");
     Bytes output(catalog.begin()+140, catalog.end());
     output[18] = std::byte{1};
     output.push_back(std::byte{42});

@@ -140,6 +140,18 @@ struct SchemaCatalogKey {
     const std::filesystem::path& directory, SchemaCatalogKey key,
     std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
 
+struct SchemaCatalogMatch {
+    SchemaCatalogKey key;
+    DocumentReader descriptor;
+};
+
+// Scan a stable caller-controlled directory. Count every entry against
+// max_entries and validate only the highest canonical matching revision.
+// No match returns an empty optional. An invalid head returns an error.
+[[nodiscard]] DocumentResult<std::optional<SchemaCatalogMatch>> open_latest_schema_layout(
+    const std::filesystem::path& directory, SchemaInfo logical, std::uint64_t layout_id,
+    std::size_t max_entries, std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
+
 // Rewrite one independent mode 9 SchemaDDM block with a strictly larger
 // inline capacity. Preserve logical identity and existing metadata widths.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> grow_schema_block(
