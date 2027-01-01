@@ -143,62 +143,63 @@ void check_rules(const SchemaMigrationPlan& plan, const Options& options) {
     }
 }
 
+} // namespace
+
 // Descriptor defaults are read as logical values. For a dynamic field the
 // writer needs the embedded discriminator again, in the target type width.
-struct TargetFields {
-    Lease storage;
-    std::vector<SchemaFieldInput> fields;
-    std::vector<Bytes> dynamic_defaults;
-
-    TargetFields(const DocumentReader& target, const Options& options) {
-        const auto view = target.schema_layout().value();
-        const auto count = view.fields.size();
-        const auto width = target.info().type_width;
-        constexpr auto per_field = sizeof(SchemaFieldInput) + sizeof(Bytes);
-        if (count > options.max_bytes / per_field) reject(Code::resource_limit, view.logical);
-        auto remaining = options.max_bytes - count * per_field;
-        auto [status, lease] = Lease::acquire(options.limits.context, count * per_field);
-        detail::require_status(status);
-        storage = std::move(lease);
-        fields.reserve(count);
-        dynamic_defaults.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            spend(options.limits.context);
-            const auto& field = view.fields[i];
-            const auto f = shape(view, i);
-            if (f.type_id > static_cast<unsigned>(ValueType::dynamic)) {
-                reject(Code::unsupported_feature, view.logical, field.id);
-            }
-            std::size_t fixed = 0;
-            if (narrow_to_size(f.width, fixed) != BinaryError::none) {
-                reject(Code::resource_limit, view.logical, field.id);
-            }
-            const auto type = static_cast<ValueType>(f.type_id);
-            SchemaFieldInput input{field.id, type, fixed, f.optional, f.nullable, {}, f.allow_overflow};
-            if (const auto& value = field.default_value) {
-                std::span<const std::byte> data = value->bytes;
-                if (type == ValueType::dynamic) {
-                    if (width > remaining || data.size() > remaining - width) {
-                        reject(Code::resource_limit, view.logical, field.id);
-                    }
-                    const auto size = width + data.size();
-                    detail::require_status(storage.add(size), 0, field.id);
-                    remaining -= size;
-                    auto& encoded = dynamic_defaults.emplace_back(size);
-                    BinaryWriter writer(encoded);
-                    if (writer.write_uint_le(width, static_cast<unsigned>(value->type)) != BinaryError::none ||
-                        writer.write_bytes(data) != BinaryError::none) {
-                        reject(Code::invalid_width, view.logical, field.id);
-                    }
-                    data = encoded;
-                }
-                input.default_value = RecordValueInput{type, data};
-            }
-            fields.push_back(input);
+detail::MigrationFields detail::migration_fields(
+    const DocumentReader& target, std::size_t max_bytes, const Context& context) {
+    MigrationFields result;
+    auto& [storage, fields, dynamic_defaults, remaining] = result;
+    const auto view = target.schema_layout().value();
+    const auto count = view.fields.size();
+    const auto width = target.info().type_width;
+    constexpr auto per_field = sizeof(SchemaFieldInput) + sizeof(Bytes);
+    if (count > max_bytes / per_field) reject(Code::resource_limit, view.logical);
+    remaining = max_bytes - count * per_field;
+    auto [status, lease] = Lease::acquire(context, count * per_field);
+    detail::require_status(status);
+    storage = std::move(lease);
+    fields.reserve(count);
+    dynamic_defaults.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        spend(context);
+        const auto& field = view.fields[i];
+        const auto f = shape(view, i);
+        if (f.type_id > static_cast<unsigned>(ValueType::dynamic)) {
+            reject(Code::unsupported_feature, view.logical, field.id);
         }
+        std::size_t fixed = 0;
+        if (narrow_to_size(f.width, fixed) != BinaryError::none) {
+            reject(Code::resource_limit, view.logical, field.id);
+        }
+        const auto type = static_cast<ValueType>(f.type_id);
+        SchemaFieldInput input{field.id, type, fixed, f.optional, f.nullable, {}, f.allow_overflow};
+        if (const auto& value = field.default_value) {
+            std::span<const std::byte> data = value->bytes;
+            if (type == ValueType::dynamic) {
+                if (width > remaining || data.size() > remaining - width) {
+                    reject(Code::resource_limit, view.logical, field.id);
+                }
+                const auto size = width + data.size();
+                detail::require_status(storage.add(size), 0, field.id);
+                remaining -= size;
+                auto& encoded = dynamic_defaults.emplace_back(size);
+                BinaryWriter writer(encoded);
+                if (writer.write_uint_le(width, static_cast<unsigned>(value->type)) != BinaryError::none ||
+                    writer.write_bytes(data) != BinaryError::none) {
+                    reject(Code::invalid_width, view.logical, field.id);
+                }
+                data = encoded;
+            }
+            input.default_value = RecordValueInput{type, data};
+        }
+        fields.push_back(input);
     }
-};
+    return result;
+}
 
+namespace {
 bool matches(const FieldValue& actual, RecordValueInput expected, std::size_t type_width) {
     if (expected.type == ValueType::dynamic) {
         BinaryReader reader(expected.bytes);
@@ -276,7 +277,7 @@ DocumentResult<SchemaMigrationReport> process_file(
             reject(Code::unsupported_feature, key.logical);
         }
         check_rules(plan, options);
-        const TargetFields inputs(target, options);
+        const auto inputs = detail::migration_fields(target, options.max_bytes, context);
         SchemaMigrationReport report{};
         Lease candidate;
         auto bytes = checked(detail::run_migration(

@@ -423,6 +423,33 @@ void fit_files(const fs::path& dir) {
           "old block and neighbor untouched");
 }
 
+// 7.1.8.2. Independent hybrid block from schema-revisions.md.
+void hybrid_fit(const fs::path& dir) {
+    const auto input = literal({68,68,77,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+        12,2,11,3,2,5,27,1,10,9,3,1,5,1,42,
+        13,1,1,1,3,0,0,0,0,0,0,5,206,187,
+        10,1,0,0,0,0,0,0,0,0,0});
+    const auto wanted = literal({68,68,77,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+        12,2,11,3,2,5,27,3,10,9,3,1,5,1,42,
+        12,1,1,0,3,0,5,206,187,0,0,0,0,
+        12,1,0,0,0,0,0,0,0,0,0,0,0});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    auto fit = fit_schema_block(reader,5,3);
+    check(std::holds_alternative<Bytes>(fit) && std::get<Bytes>(fit)==wanted,
+          "hybrid fit counts discriminator and preserves null padding");
+    const auto from = dir/"hybrid-in", to = dir/"hybrid-out";
+    write_file(from,input);
+    check(!fit_schema_block_file(from,to,5,20) && read_file(to)==wanted && read_file(from)==input,
+          "hybrid snapshot");
+    auto output = std::get<DocumentReader>(DocumentReader::open_file(to));
+    using Cell = std::optional<FieldValue>;
+    check(!output.validate_all() && std::get<Cell>(output.record_field(0,5))->bytes==literal({206,187}) &&
+          std::get<Cell>(output.record_field(1,5))->type==Type::null &&
+          !std::get<Cell>(output.record_field(1,9)) &&
+          std::get<Cell>(output.resolved_record_field(1,9))->bytes==literal({42}),
+          "stored and resolved hybrid values");
+}
+
 void independent_catalog(const fs::path& dir) {
     // ddm-conformance/fixtures/schema-catalog.md. The only source changes
     // are revision 3, one record and its UINT payload. Revision 4 uses the
@@ -693,5 +720,6 @@ int main(int argc, char** argv) {
     scale(dir, count);
     capacity_growth(dir);
     fit_files(dir);
+    hybrid_fit(dir);
     fs::remove_all(dir);
 }

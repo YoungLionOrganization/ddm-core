@@ -600,10 +600,20 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
     return detail::translate_document_result([&]() -> DocumentResult<std::vector<std::byte>> {
         detail::context_checkpoint(context);
         const auto view = source.schema_layout();
-        if (!view || view->profile != Profile::schema || view->mode != static_cast<unsigned>(SchemaLayout::capacity) ||
-            source.version() != FormatVersion{1, 1}) {
+        if (!view || view->profile != Profile::schema || source.version() != FormatVersion{1, 1})
             return DocumentError{Code::unsupported_feature, 0, field_id};
+        const auto info = source.info();
+        const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
+        SchemaMigrationReport report{};
+        if (automatic && view->mode == static_cast<unsigned>(SchemaLayout::hybrid_capacity)) {
+            auto inputs = detail::migration_fields(source, max_bytes, context);
+            const auto selected = std::ranges::find(inputs.fields, field_id, &SchemaFieldInput::id);
+            if (selected == inputs.fields.end()) return DocumentError{Code::invalid_structure, 0, field_id};
+            return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, inputs.fields,
+                SchemaLayout::hybrid_capacity, widths, inputs.remaining, context, report, {}, &*selected, capacity);
         }
+        if (view->mode != static_cast<unsigned>(SchemaLayout::capacity))
+            return DocumentError{Code::unsupported_feature, 0, field_id};
         std::size_t scratch = 0;
         if (checked_mul(view->fields.size(), sizeof(SchemaFieldInput), scratch) != BinaryError::none ||
             scratch > max_bytes || (!automatic && capacity > max_bytes)) {
@@ -632,9 +642,6 @@ static DocumentResult<std::vector<std::byte>> resize_schema_block(
             }
         }
         if (!selected) return DocumentError{Code::invalid_structure, 0, field_id};
-        const auto info = source.info();
-        const MetadataWidths widths{info.id_width, info.type_width, info.length_width, info.ref_width, info.offset_width};
-        SchemaMigrationReport report{};
         return detail::rewrite_records(detail::Rewrite::capacity, source, view->logical, fields,
                                        SchemaLayout::capacity, widths, max_bytes - scratch, context, report, {},
                                        automatic ? selected : nullptr, capacity);
