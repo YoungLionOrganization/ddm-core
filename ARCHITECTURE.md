@@ -2031,6 +2031,8 @@ Reuse 4.2; test records of same logical schema under different physical layouts.
 [DDM-77 evidence](docs/SCHEMA-BATCH.md) covers mixed modes, cumulative row lookup, validated bindings and retained readers.
 ##### 7.1.9.5. Plan bounded physical record ranges across verified batch files
 [DDM-78 evidence](docs/SCHEMA-BATCH-RANGES.md) covers absolute frame boundaries, empty blocks and aggregate limits.
+##### 7.1.9.6. Read bounded retained record pages across verified batch files
+[DDM-79 evidence](docs/SCHEMA-BATCH-PAGES.md) covers exact transfers, independent view lifetimes and late failure cleanup.
 ## 8. PackedDDM
 ### 8.1. PackedDDM (0x03) — sequences and optimizer
 **Implementation/evidence surface:** src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp.
@@ -2040,11 +2042,9 @@ Shared type and stride/length; checked count times width; block counts sum exact
 #### 8.1.2. Read/write RLE, dictionary and UINT bit packing for supported widths
 Validate run totals, dictionary indices, bit extent and padding according to format.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 8.1.3. Produce exact independent fixed-sequence writer fixture
 Current audit confirms that narrow case, not complete writer conformance.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 8.1.4. Repack bounded sequences in one pass and expose UINT layout choice
 Avoid repeated ordinal scans; current optimization limited to supported machine-width UINT choices.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.

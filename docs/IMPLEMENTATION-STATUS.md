@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-79 Retained batch pages (7.1.9.6)
+
+At `00ee574aecfa891fd1fe1b0cb2ae228d4be2c7969d8a7422dc275c675e4a09da`,
+[read_page](SCHEMA-BATCH-PAGES.md) retains complete encoded records
+from separate verified files with bounded transfers and cleanup on
+late failure. Single-document mixing remains open under WD-027.
+
 ### DDM-78 Batch record ranges (7.1.9.5)
 
 At `dd5c6954fb40dbb29321a9d709bd770d0d7c9edf498c31818628e47b8d08f007`,
