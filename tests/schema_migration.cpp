@@ -536,6 +536,26 @@ void wide_fit() {
           std::get<Extents>(after.record_extents(1))[0].storage==RecordStorage::null_value &&
           std::get<Extents>(after.record_extents(2))[0].length==2 &&
           std::get<Cell>(after.record_field(3,5))->bytes.empty(),"hybrid batch physical and logical states");
+
+    // 7.1.8.4. Leave an inline column above the policy ceiling unchanged.
+    fields[2].fixed_width = 9;
+    const auto expected_growth = encode();
+    fields[0].fixed_width = fields[1].fixed_width = 1;
+    const auto mixed = encode();
+    const auto block = std::get<DocumentReader>(DocumentReader::open_memory(mixed));
+    const auto short_growth = std::get<DocumentError>(fit_schema_overflows(block,{5,29}));
+    check(short_growth.code==Code::constraint_violation && short_growth.field_id==7,
+          "all five rows reserve six additional bytes including absent and null slots");
+    const auto grown = std::get<Bytes>(fit_schema_overflows(block,{5,30}));
+    const auto result = std::get<DocumentReader>(DocumentReader::open_memory(grown));
+    check(grown==expected_growth && !result.validate_all() &&
+          result.schema_layout()->fields[2].width==9 &&
+          !std::get<Cell>(result.record_field(0,5)) &&
+          std::get<Cell>(result.resolved_record_field(0,5))->bytes==literal({65,66,67,68,69,70}) &&
+          std::get<Extents>(result.record_extents(1))[0].storage==RecordStorage::null_value &&
+          std::get<Extents>(result.record_extents(2))[0].length==2 &&
+          std::get<Cell>(result.record_field(3,5))->type==Type::string &&
+          std::get<Cell>(result.record_field(3,5))->bytes.empty(),"discover stored maxima only");
 }
 
 // 7.1.8.3. Second independent example from schema-capacity.md.
@@ -601,6 +621,35 @@ void batch_fit(const fs::path& dir) {
     write_file(dir/"batch-bad",bad);
     check(fit_schema_fields_file(dir/"batch-bad",out,selection) && !fs::exists(out) &&
           !source.validate_all() && read_file(src)==input,"reject bad tail and retain input");
+
+    const auto fresh = dir/"discovered";
+    for (auto policy : {SchemaGrowthBudget{4,5},SchemaGrowthBudget{3,6},SchemaGrowthBudget{4,0}}) {
+        ReadLimits bounded;
+        bounded.context = OperationContext::create();
+        const auto err = fit_schema_overflows_file(src,fresh,policy,4096,bounded);
+        check(err && err->code==Code::constraint_violation &&
+              err->field_id==(policy.max_added_slot_bytes ? 2u : 1u) &&
+              !bounded.context->usage().output_bytes && !bounded.context->usage().live_allocated_bytes &&
+              !fs::exists(fresh),"reject before any encoding or publication");
+    }
+    check(fit_schema_overflows_file(dir/"batch-bad",fresh,{4,6}) && !fs::exists(fresh),
+          "discovery validates malformed tail");
+    check(std::get<DocumentError>(fit_schema_overflows(attached,{4,6})).code==Code::cancelled &&
+          std::get<DocumentError>(fit_schema_overflows(other,{4,6})).code==Code::unsupported_feature &&
+          std::get<DocumentError>(fit_schema_overflows(source,{4,6},1)).code==Code::resource_limit,
+          "discovery respects scope and inherited limits");
+    auto tight = OperationContext::create({.max_output_bytes=57});
+    check(std::get<DocumentError>(fit_schema_overflows(source,{4,6},4096,tight)).code==
+          Code::resource_limit && !tight->usage().live_allocated_bytes,"discovery output limit");
+    const auto prior = std::get<DocumentReader>(DocumentReader::open_file(src));
+    check(!fit_schema_overflows_file(src,fresh,{4,6}) && read_file(fresh)==wanted &&
+          read_file(src)==input && !prior.validate_all() && prior.schema_layout()->fields[0].width==2,
+          "publish one discovered snapshot");
+    const auto exists = fit_schema_overflows_file(src,fresh,{4,6});
+    const auto unchanged = fit_schema_overflows_file(fresh,out,{4,6});
+    check(exists && exists->code==Code::destination_exists && read_file(fresh)==wanted &&
+          unchanged && unchanged->code==Code::constraint_violation && !unchanged->field_id &&
+          !fs::exists(out),"reject collisions and already inline documents");
 }
 
 void independent_catalog(const fs::path& dir) {
