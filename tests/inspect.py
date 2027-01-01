@@ -253,6 +253,56 @@ def main():
         assert run("record", path, 1, 7, "--resolved").stdout == "NULL 0 bytes\n"
 
 
+        # Independent schema-capacity.md, two overflow targets per row.
+        capacity = bytes.fromhex(
+            "44 44 4d 00 01 01 02 00 01 01 01 01 01 01 11 00"
+            " 00 09 02 01 01 02 01 05 02 01 02 05 02 01"
+            " 11 01 03 00 00 00 01 04 03 00 00 41 42 43 44 45 46 47"
+            " 11 01 03 00 00 00 01 04 03 00 00 78 79 7a 31 32 33 34")
+        path.write_bytes(capacity)
+        descriptors = [dict(id=i, type_id=5, width=2, flags=1, has_default=False) for i in (1, 2)]
+        for index, offsets in enumerate(((41, 44), (59, 62))):
+            row = json.loads(run("schema", path, "--row", index).stdout)
+            assert row["fields"] == [
+                dict(field, storage="payload", offset=offsets[i], length=3+i)
+                for i, field in enumerate(descriptors)]
+        growth = run("schema", path, "--growth", 4, 6)
+        assert growth.returncode == 0 and not growth.stderr, growth
+        assert json.loads(growth.stdout) == {
+            "id": 1, "revision": 1, "mode": 9, "rows": 2,
+            "added_slot_bytes": 6, "removed_tail_bytes": 14, "projected_bytes": 58,
+            "fields": [dict(field, proposed_capacity=3+i, overflow_count=2, tail_bytes=6+2*i)
+                       for i, field in enumerate(descriptors)]}
+        for cap, slots, offender in ((3, 6, 2), (4, 5, 2), (4, 0, 1)):
+            failed = run("schema", path, "--growth", cap, slots)
+            assert failed.returncode == 1 and not failed.stdout, failed
+            assert "constraint_violation" in failed.stderr and f"field {offender}" in failed.stderr
+        assert path.read_bytes() == capacity
+
+        broken = bytearray(capacity)
+        broken[62] = 255  # Invalid UTF-8 in row 1 must also prevent row 0 output.
+        path.write_bytes(broken)
+        for args in ((), ("--row", 0), ("--row", 2), ("--growth", 4, 6)):
+            failed = run("schema", path, *args)
+            assert failed.returncode == 1 and failed.stderr and not failed.stdout, failed
+        assert path.read_bytes() == broken
+
+        # Derived single empty inline STRING, with two padding bytes.
+        path.write_bytes(capacity[:18] + bytes.fromhex("01 01 01 01 01 05 02 01 05 00 00 00 00 00"))
+        empty = json.loads(run("schema", path, "--row", 0).stdout)
+        assert empty["fields"] == [dict(descriptors[0], storage="payload", offset=30, length=0)]
+        path.write_bytes(data)
+        unsupported = run("schema", path)
+        assert unsupported.returncode == 1 and "unsupported_feature" in unsupported.stderr
+        assert not unsupported.stdout and path.read_bytes() == data
+        missing_path = path.with_name("absent.ddm")
+        for args in (("--row",), ("--row", -1), ("--row", "2x"), ("--row", 2**64),
+                     ("--growth", 4), ("--growth", 4, -1), ("--growth", 2**64, 1),
+                     ("--row", 0, "--growth", 4, 6), ("--unknown", 1)):
+            invalid = run("schema", missing_path, *args)
+            assert invalid.returncode == 2 and "Usage:" in invalid.stderr and not invalid.stdout, invalid
+        assert not missing_path.exists()
+
         variable = bytes.fromhex("44 44 4D 00 01 01 03 00 01 01 02 01 02 01 12 00 00 00"
                                  " 01 02 00 05 01 00 41 02 00 42 43")
         path.write_bytes(variable + b"\x00")
