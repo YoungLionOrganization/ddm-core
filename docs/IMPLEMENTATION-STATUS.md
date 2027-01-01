@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-84 Catalog inspection CLI (13.3.4.2)
+
+At `34fc33f27c9aa21b073d99032b646fb463ad84a31d11015f6aadb9ed12838e96`,
+[ddm-inspect schema-catalog](SCHEMA-CATALOG-CLI.md) lists verified
+layouts, finds physical matches and shows exact or latest descriptors.
+Migration continues to require an explicit target key.
+
 ### DDM-83 Catalog migration CLI (13.3.5.1)
 
 At `0315af7740e9c800b0632703da5ff1afb17dabb38e2cd011e8fcd859d28a881c`,

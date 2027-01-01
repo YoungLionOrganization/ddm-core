@@ -367,6 +367,17 @@ physical row offsets or a growth estimate. The last example with
 65536 added slot bytes across all rows. These queries validate the
 records without printing their contents.
 
+Use [catalog queries](SCHEMA-CATALOG-CLI.md) to list verified keys for a
+logical revision or check which layouts match a file. Inspect the
+selected descriptor before choosing an explicit migration target.
+
+```sh
+ddm-inspect schema-catalog catalog list 23 4
+ddm-inspect schema-catalog catalog match v3.ddm
+ddm-inspect schema-catalog catalog show 23 4 8 latest
+ddm-inspect schema-catalog catalog show 23 4 8 1
+```
+
 To [migrate through a catalog](SCHEMA-MIGRATION-CLI.md), specify the
 target schema ID, revision, layout ID and layout revision. Preview the
 conversion, then choose a fresh destination. Both calls check the inputs.
