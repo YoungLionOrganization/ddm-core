@@ -403,4 +403,65 @@ DocumentResult<std::optional<SchemaBatchRow>> SchemaBatch::locate(std::uint64_t 
     });
 }
 
+DocumentResult<std::vector<SchemaBatchRange>> SchemaBatch::plan_range(
+    std::uint64_t first, std::uint64_t count, std::size_t max_segments, std::uint64_t max_bytes) const {
+    using Plan = std::vector<SchemaBatchRange>;
+    return detail::translate_document_result([&]() -> DocumentResult<Plan> {
+        detail::context_checkpoint(context_);
+        if (first > row_count() || count > row_count() - first)
+            return error(Code::constraint_violation);
+        if (!count) return Plan{};
+        const auto end = first + count;
+        const auto location = locate(first);
+        if (const auto* problem = std::get_if<DocumentError>(&location)) return *problem;
+        const auto& row = std::get<std::optional<SchemaBatchRow>>(location);
+        if (!row) return error(Code::invalid_structure);
+
+        // Count intersections before allocating. Equal cumulative ends
+        // represent empty files and still cost traversal work.
+        const auto begin = row->block_index;
+        auto stop = begin;
+        std::size_t segments = 0;
+        auto cursor = first;
+        while (cursor < end) {
+            if (context_) detail::require_status(context_->charge_work(1));
+            const auto next = blocks_[stop++].end;
+            if (next == cursor) continue;
+            if (segments == max_segments) return error(Code::resource_limit);
+            ++segments;
+            cursor = next;
+        }
+        std::size_t bytes = 0;
+        if (checked_mul(segments, sizeof(SchemaBatchRange), bytes) != BinaryError::none)
+            return error(Code::resource_limit);
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context_, bytes);
+        detail::require_status(status);
+        Plan ranges;
+        ranges.reserve(segments);
+        cursor = first;
+        for (auto i = begin; i < stop; ++i) {
+            if (context_) detail::require_status(context_->charge_work(1));
+            const auto& block = blocks_[i];
+            const auto next = std::min(end, block.end);
+            if (next == cursor) continue;
+            const auto start = i ? blocks_[i - 1].end : 0;
+            const auto from = block.reader.record_boundary(cursor - start);
+            if (const auto* problem = std::get_if<DocumentError>(&from)) return *problem;
+            const auto to = block.reader.record_boundary(next - start);
+            if (const auto* problem = std::get_if<DocumentError>(&to)) return *problem;
+            const auto offset = std::get<std::uint64_t>(from);
+            const auto limit = std::get<std::uint64_t>(to);
+            if (limit < offset || limit > block.reader.info().file_bytes)
+                return error(Code::invalid_structure);
+            const auto length = limit - offset;
+            if (length > max_bytes) return error(Code::resource_limit);
+            max_bytes -= length;
+            ranges.push_back({i, block.key, cursor, cursor - start, next - cursor, offset, length});
+            cursor = next;
+        }
+        detail::context_checkpoint(context_);
+        return ranges;
+    });
+}
+
 }  // namespace ddm

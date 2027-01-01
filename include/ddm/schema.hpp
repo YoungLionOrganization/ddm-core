@@ -200,6 +200,16 @@ struct SchemaBatchRow {
     }
 };
 
+struct SchemaBatchRange {
+    std::size_t block_index;
+    SchemaCatalogKey key;
+    std::uint64_t global_row;
+    std::uint64_t local_row;
+    std::uint64_t row_count;
+    std::uint64_t offset; // Absolute within the original block file.
+    std::uint64_t length;
+};
+
 // Open exact catalog bindings in input order. Keep the directory stable
 // during open and the files unchanged for the lifetime of all reader copies.
 class SchemaBatch {
@@ -213,6 +223,12 @@ public:
     }
     // Empty optional for an out-of-range global row. The result retains its reader.
     [[nodiscard]] DocumentResult<std::optional<SchemaBatchRow>> locate(std::uint64_t row) const;
+
+    // Plan [first, first + count) in input order, one range per nonempty
+    // intersection. max_bytes counts complete encoded records across files.
+    [[nodiscard]] DocumentResult<std::vector<SchemaBatchRange>> plan_range(
+        std::uint64_t first, std::uint64_t count, std::size_t max_segments,
+        std::uint64_t max_bytes) const;
 
 private:
     SchemaBatch() = default;

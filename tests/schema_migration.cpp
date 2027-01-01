@@ -937,6 +937,11 @@ void independent_catalog(const fs::path& dir) {
     check(row && row->local_row==0 && row->key.layout_id==8 &&
           std::get<std::optional<FieldValue>>(row->record_field(1))->bytes==literal({42}),
           "independent batch row");
+    // 7.1.9.5. The independent descriptor ends immediately before UINT 42.
+    const auto ranges = std::get<std::vector<SchemaBatchRange>>(batch.plan_range(0,1,1,1));
+    check(ranges.size()==1 && ranges[0].offset==25 && ranges[0].length==1 &&
+          ranges[0].key.layout_id==8 && ranges[0].key.layout_revision==1 &&
+          read_file(dst)[ranges[0].offset]==std::byte{42},"independent batch byte range");
     write_file(dir/"invalid-bool",invalid);
     const std::array damaged{files[0],SchemaBatchFile{dir/"invalid-bool",files[0].key}};
     check(std::get<DocumentError>(SchemaBatch::open(dir,damaged,{2,2*output.size(),2})).code==
