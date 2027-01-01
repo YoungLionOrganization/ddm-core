@@ -364,6 +364,16 @@ DocumentResult<std::vector<std::byte>> splice_schema_records(
 namespace detail {
 enum class Rewrite { logical, capacity };
 
+// Every row reserves the larger slot, including missing and null cells.
+static bool reserve_growth(std::size_t current, std::size_t proposed, std::size_t ceiling,
+                           std::size_t rows, std::size_t& available) {
+    if (proposed <= current) return true;
+    const auto delta = proposed - current;
+    if (proposed > ceiling || rows > available / delta) return false;
+    available -= rows * delta;
+    return true;
+}
+
 static DocumentResult<std::vector<std::byte>> rewrite_records(
     Rewrite kind,
     const DocumentReader& source, SchemaInfo target, std::span<const SchemaFieldInput> fields,
@@ -642,16 +652,13 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
         for (const auto& fit : plan) {
             detail::context_checkpoint(context);
             auto& field = writable[fit.column];
-            if (growth && fit.largest <= field.fixed_width) continue;
-            if (fit.largest <= field.fixed_width || fit.largest > fit.ceiling)
-                return DocumentError{Code::constraint_violation, 0, field.id};
             if (growth) {
-                // Every row reserves the larger slot, including absent cells.
-                const auto delta = fit.largest - field.fixed_width;
-                if (rows > available / delta)
+                if (fit.largest <= field.fixed_width) continue;
+                if (!reserve_growth(field.fixed_width, fit.largest, fit.ceiling, rows, available))
                     return DocumentError{Code::constraint_violation, 0, field.id};
-                available -= rows * delta;
                 grew = true;
+            } else if (fit.largest <= field.fixed_width || fit.largest > fit.ceiling) {
+                return DocumentError{Code::constraint_violation, 0, field.id};
             }
             field.fixed_width = fit.largest;
         }
@@ -751,6 +758,74 @@ DocumentResult<std::vector<std::byte>> fit_schema_block(
     std::size_t max_bytes, std::shared_ptr<OperationContext> context) {
     const SchemaCapacityLimit limit{field_id, max_capacity};
     return fit_schema_fields(source, std::span{&limit, 1}, max_bytes, std::move(context));
+}
+
+DocumentResult<SchemaGrowthPreview> preview_schema_overflows(
+    const DocumentReader& source, SchemaGrowthBudget budget, std::size_t max_report_bytes) {
+    return detail::translate_document_result([&]() -> DocumentResult<SchemaGrowthPreview> {
+        const auto context = source.operation_context();
+        detail::context_checkpoint(context);
+        const auto view = source.schema_layout();
+        if (!view || view->profile != Profile::schema || source.version() != FormatVersion{1, 1} ||
+            (view->mode != static_cast<unsigned>(SchemaLayout::capacity) &&
+             view->mode != static_cast<unsigned>(SchemaLayout::hybrid_capacity)))
+            return DocumentError{Code::unsupported_feature, 0, std::nullopt};
+
+        SchemaGrowthPreview report;
+        const auto info = source.info();
+        std::size_t bytes = 0;
+        if (narrow_to_size(info.entry_count, report.rows) != BinaryError::none ||
+            checked_mul(view->fields.size(), sizeof(SchemaFieldGrowth), bytes) != BinaryError::none ||
+            bytes > max_report_bytes)
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context, bytes);
+        detail::require_status(status);
+        report.storage_ = std::move(lease);
+        auto& fields = report.fields_;
+        fields.reserve(view->fields.size());
+        for (const auto& field : view->fields) {
+            if (context) detail::require_status(context->charge_work(1));
+            std::size_t width = 0;
+            if (narrow_to_size(field.width, width) != BinaryError::none)
+                return DocumentError{Code::resource_limit, 0, field.id};
+            fields.push_back({field.id, width, width, 0, 0});
+        }
+
+        auto problem = source.visit_records([&](std::uint64_t, std::span<const RecordFieldExtent> row) {
+            if (context) detail::require_status(context->charge_work(row.size()));
+            for (std::size_t i = 0; i < row.size(); ++i) {
+                auto& field = fields[i];
+                const auto& cell = row[i];
+                if (cell.storage != RecordStorage::payload || cell.length <= field.capacity) continue;
+                std::size_t length = 0;
+                if (narrow_to_size(cell.length, length) != BinaryError::none ||
+                    checked_add(field.tail_bytes, cell.length, field.tail_bytes) != BinaryError::none)
+                    throw DocumentError{Code::resource_limit, cell.offset, field.id};
+                field.proposed_capacity = std::max(field.proposed_capacity, length);
+                ++field.overflow_count; // At most one per validated row.
+            }
+            return true;
+        });
+        if (problem) return *problem;
+
+        auto available = budget.max_added_slot_bytes;
+        for (const auto& field : fields) {
+            if (context) detail::require_status(context->charge_work(1));
+            if (!detail::reserve_growth(field.capacity, field.proposed_capacity, budget.max_capacity,
+                                        report.rows, available))
+                return DocumentError{Code::constraint_violation, 0, field.id};
+            if (checked_add(report.removed_tail_bytes, field.tail_bytes, report.removed_tail_bytes) != BinaryError::none)
+                return DocumentError{Code::resource_limit, 0, field.id};
+        }
+        report.added_slot_bytes = budget.max_added_slot_bytes - available;
+        if (!report.added_slot_bytes) return DocumentError{Code::constraint_violation, 0, std::nullopt};
+        if (checked_sub(info.file_bytes, report.removed_tail_bytes, report.projected_bytes) != BinaryError::none ||
+            checked_add<std::uint64_t>(report.projected_bytes, report.added_slot_bytes,
+                                       report.projected_bytes) != BinaryError::none)
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
+        detail::context_checkpoint(context);
+        return report;
+    });
 }
 
 DocumentResult<std::vector<std::byte>> fit_schema_overflows(

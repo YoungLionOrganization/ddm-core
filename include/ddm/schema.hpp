@@ -319,6 +319,37 @@ struct SchemaGrowthBudget {
     std::size_t max_added_slot_bytes; // Across all rows, before tail savings.
 };
 
+struct SchemaFieldGrowth {
+    std::uint64_t id;
+    std::size_t capacity;
+    std::size_t proposed_capacity;
+    std::uint64_t overflow_count;
+    std::uint64_t tail_bytes;
+};
+
+class SchemaGrowthPreview {
+public:
+    std::size_t rows = 0;
+    std::size_t added_slot_bytes = 0;
+    std::uint64_t removed_tail_bytes = 0;
+    std::uint64_t projected_bytes = 0;
+
+    // Descriptor order. The span borrows this report's storage.
+    [[nodiscard]] std::span<const SchemaFieldGrowth> fields() const & noexcept { return fields_; }
+    std::span<const SchemaFieldGrowth> fields() const && = delete;
+
+private:
+    friend DocumentResult<SchemaGrowthPreview> preview_schema_overflows(
+        const DocumentReader&, SchemaGrowthBudget, std::size_t);
+    OperationContext::AllocationLease storage_;
+    std::vector<SchemaFieldGrowth> fields_;
+};
+
+// Estimate unchanged-width geometry without encoding. This does not guarantee
+// a writable target. max_report_bytes bounds the owned field array.
+[[nodiscard]] DocumentResult<SchemaGrowthPreview> preview_schema_overflows(
+    const DocumentReader& source, SchemaGrowthBudget budget, std::size_t max_report_bytes);
+
 // Fit every overflowing column in one mode 9 or 12 block. No growth or
 // exceeding either policy limit is a constraint violation.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> fit_schema_overflows(

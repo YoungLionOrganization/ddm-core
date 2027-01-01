@@ -576,6 +576,16 @@ void batch_fit(const fs::path& dir) {
           "fit two independent tails with one output charge");
     const std::array reversed{selection[1],selection[0]};
     check(std::get<Bytes>(fit_schema_fields(source,reversed))==wanted,"order independent");
+    // 7.1.8.5. schema-capacity.md has two tails in each of two rows.
+    const auto preview = std::get<SchemaGrowthPreview>(preview_schema_overflows(source,{4,6},4096));
+    const auto columns = preview.fields();
+    check(preview.rows==2 && preview.added_slot_bytes==6 && preview.removed_tail_bytes==14 &&
+          preview.projected_bytes==58 && preview.projected_bytes==wanted.size() && columns.size()==2,
+          "independent block geometry");
+    for (std::size_t i=0; i<2; ++i) {
+        check(columns[i].id==i+1 && columns[i].capacity==2 && columns[i].proposed_capacity==3+i &&
+              columns[i].overflow_count==2 && columns[i].tail_bytes==2*(3+i),"per-field growth");
+    }
     // 7.1.8.4. Two rows gain one and two slot bytes each.
     auto budget = OperationContext::create({.max_output_bytes=wanted.size()});
     check(std::get<Bytes>(fit_schema_overflows(source,{4,6},4096,budget))==wanted &&
