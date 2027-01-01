@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -401,6 +402,42 @@ DocumentResult<std::optional<SchemaBatchRow>> SchemaBatch::locate(std::uint64_t 
         const auto start = index ? blocks_[index - 1].end : 0;
         return Row{SchemaBatchRow{index, found->key, row - start, found->reader}};
     });
+}
+
+std::optional<DocumentError> SchemaBatch::visit_records(const RecordVisitor& visitor) const {
+    // Reader error translation is noexcept. Carry application exceptions
+    // across both translation boundaries before returning control to the caller.
+    std::exception_ptr failure;
+    auto result = detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        detail::context_checkpoint(context_);
+        if (!visitor) return error(Code::invalid_structure);
+        std::uint64_t start = 0;
+        for (std::size_t index = 0; index < blocks_.size(); ++index) {
+            if (context_) detail::require_status(context_->charge_work(1));
+            const auto& block = blocks_[index];
+            if (block.end == start) continue;
+            bool more = true;
+            const auto problem = block.reader.visit_records(
+                [&](std::uint64_t local, std::span<const RecordFieldExtent> fields) {
+                    detail::context_checkpoint(context_);
+                    // open() verified start + entry_count == block.end.
+                    try {
+                        more = visitor(start + local, {index, block.key, local, block.reader}, fields);
+                    } catch (...) {
+                        failure = std::current_exception();
+                        return false;
+                    }
+                    detail::context_checkpoint(context_);
+                    return more;
+                });
+            if (problem || failure || !more) return problem;
+            start = block.end;
+        }
+        detail::context_checkpoint(context_);
+        return std::nullopt;
+    });
+    if (failure) std::rethrow_exception(failure);
+    return result;
 }
 
 DocumentResult<std::vector<SchemaBatchRange>> SchemaBatch::plan_range(

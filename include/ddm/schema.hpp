@@ -5,6 +5,8 @@
 #include "ddm/numeric.hpp"
 #include "ddm/writer.hpp"
 
+#include <functional>
+
 namespace ddm {
 
 struct SchemaFieldConstraint {
@@ -241,6 +243,13 @@ public:
     }
     // Empty optional for an out-of-range global row. The result retains its reader.
     [[nodiscard]] DocumentResult<std::optional<SchemaBatchRow>> locate(std::uint64_t row) const;
+
+    // Global ordinal, verified row and stored extents in this reader's descriptor
+    // order. Both arguments are borrowed for the callback. Keep the batch stable
+    // throughout the scan. False stops all blocks. Callback exceptions propagate.
+    using RecordVisitor = std::function<bool(std::uint64_t, const SchemaBatchRow&,
+                                             std::span<const RecordFieldExtent>)>;
+    [[nodiscard]] std::optional<DocumentError> visit_records(const RecordVisitor& visitor) const;
 
     // Plan [first, first + count) in input order, one range per nonempty
     // intersection. max_bytes counts complete encoded records across files.

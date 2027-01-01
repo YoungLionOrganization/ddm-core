@@ -1090,6 +1090,18 @@ void independent_catalog(const fs::path& dir) {
     check(page.segments().size()==1 && page.segments()[0].range.key.layout_id==8 &&
           page.segments()[0].range.offset==25 && page.segments()[0].data.read_uint_le(0,1)==42,
           "independent retained batch page");
+    // 7.1.9.7. The independent layout binds a single stored field.
+    unsigned visits = 0;
+    check(!batch.visit_records([&](std::uint64_t global, const SchemaBatchRow& item,
+                                   std::span<const RecordFieldExtent> fields) {
+        ++visits;
+        check(global==0 && item.block_index==0 && item.local_row==0 &&
+              item.key.layout_id==8 && item.key.layout_revision==1 && fields.size()==1 &&
+              fields[0].storage==RecordStorage::payload && fields[0].offset==25 && fields[0].length==1 &&
+              std::get<ByteView>(item.reader.byte_view(fields[0].offset,1)).read_uint_le(0,1)==42,
+              "independent visited field");
+        return true;
+    }) && visits==1,"independent batch scan");
     write_file(dir/"invalid-bool",invalid);
     const std::array damaged{files[0],SchemaBatchFile{dir/"invalid-bool",files[0].key}};
     check(std::get<DocumentError>(SchemaBatch::open(dir,damaged,{2,2*output.size(),2})).code==
