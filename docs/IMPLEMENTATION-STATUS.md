@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-75 Verified physical layout inventory (7.1.9.2)
+
+At `f52415bab1f9b897986259ebd328cbe4b1cdb762fdf631a7f82e776a5cd1ce65`,
+[layout inventory](SCHEMA-INVENTORY.md) verifies all matching physical
+revisions and returns ordered keys, modes and field counts. Mixed
+layouts within one document remain open.
+
 ### DDM-74 Latest physical layout (7.1.9.1)
 
 At `9bd898887e2cd1aecf9b63e189e682cb4a63a99aa388664519f03628b2b63267`,
