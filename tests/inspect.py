@@ -56,7 +56,110 @@ def check_blob_splice(run, root):
     }
     assert run("blob-range", output, 0, 16).stdout == (
         "BYTES 16 bytes 31 32 33 34 35 36 37 58 59 5a 34 35 36 37 38 39\n")
+    extract = subprocess.run([sys.argv[1], "blob-extract", str(output), "0", "16"], capture_output=True)
+    assert extract.returncode == 0 and extract.stdout == b"1234567XYZ456789", extract
     assert source.read_bytes() == pair and payload.read_bytes() == b"XYZ"
+    # Expected frames use independently calculated little-endian CRC32C.
+    xyz = bytes.fromhex("00 03 03 4d fe 51 9b") + b"XYZ"
+    assert output.read_bytes() == (
+        header + b"\x02" + bytes.fromhex("00 09 09 e7 24 5c 02") + b"1234567XY"
+        + bytes.fromhex("00 07 07 5b 31 33 f2") + b"Z456789")
+    assert run("validate", output, "--full").returncode == 0
+    output.unlink()
+
+    def snapshot():
+        return {p.name: p.read_bytes() for p in root.iterdir()}
+
+    def publish(unit, first, remove, expected, *options, delete=False):
+        before = snapshot()
+        action = ["--delete"] if delete else ["--insert", payload]
+        result = run("blob-splice", source, unit, first, remove, *action, "--output", output, *options)
+        assert result.returncode == 0 and not result.stderr, result
+        assert json.loads(result.stdout) == {
+            "operation": "blob-splice", "published": True, "unit": unit[2:],
+            "first": first, "removed": remove, "inserted_bytes": 0 if delete else payload.stat().st_size,
+        }
+        assert snapshot() == {**before, output.name: expected}
+        assert run("validate", output, "--full").returncode == 0
+        output.unlink()
+
+    def reject(reason, *args):
+        before = snapshot()
+        result = run("blob-splice", *args)
+        assert result.returncode == (2 if reason == "Usage" else 1), result
+        assert not result.stdout and reason in result.stderr, result
+        assert snapshot() == before, result
+
+    append = (source, "--bytes", 18, 0, "--insert", payload, "--output", output)
+    triple = header + b"\x03" + raw * 2 + xyz
+    publish("--bytes", 18, 0, triple, "--max-bytes", 61, "--chunk-bytes", 9)
+    reject("resource_limit", *append, "--max-bytes", 60)
+    reject("resource_limit", source, "--chunks", 0, 2, "--delete", "--output", output, "--max-bytes", 50)
+    publish("--bytes", 8, 10, header + bytes.fromhex("01 00 08 08 9a 80 87 60") + b"12345678", delete=True)
+    publish("--chunks", 2, 0, triple)
+    publish("--chunks", 1, 1, header + b"\x02" + raw + xyz)
+    publish("--chunks", 0, 2, header + b"\x00", delete=True)
+    payload.write_bytes(b"\x00\xff\n")
+    binary = bytes.fromhex("00 02 02 83 24 1c 5c 00 ff 00 01 01 69 7b 9f 39 0a")
+    publish("--chunks", 1, 0, header + b"\x04" + raw + binary + raw, "--chunk-bytes", 2)
+    payload.write_bytes(b"x" * 254)
+    reject("resource_limit", *append, "--chunk-bytes", 1)
+    payload.write_bytes(b"")
+    reject("invalid_structure", *append)
+    with payload.open("wb") as f:
+        f.truncate((16 << 20) + 1)
+    reject("resource_limit", *append)
+    payload.unlink()
+    reject("io_error", *append)
+    payload.write_bytes(b"XYZ")
+
+    for unit, first, remove in [("--bytes", 19, 0), ("--bytes", 17, 2),
+                                ("--chunks", 3, 0), ("--chunks", 1, 2**64 - 1)]:
+        reject("invalid_structure", source, unit, first, remove, *append[4:])
+    output.write_bytes(b"keep")
+    for target in (source, payload, output):
+        reject("destination_exists", *append[:-1], target)
+    output.unlink()
+    reject("io_error", *append[:-1], root / "absent" / "out")
+    reject("io_error", *append[:5], root, *append[6:])
+    for extra in [("--max-bytes", 0), ("--max-bytes", (64 << 20) + 1),
+                  ("--chunk-bytes", 0), ("--chunk-bytes", (16 << 20) + 1),
+                  ("--chunk-bytes", 1, "--chunk-bytes", 1), ("--max-bytes",),
+                  ("--max-bytes", 51, "--max-bytes", 61), ("--overwrite", 1)]:
+        reject("Usage", root / "missing", *append[1:], *extra)
+    for args in [(), append[:-2], append[:-1], (*append[:-1], "--delete"),
+                 (source, "--chunks", 1, 0, "--delete", "--output", output),
+                 (source, "--bytes", 1, 1, "--insert", "", "--output", output),
+                 (source, "--unknown", 1, 0, *append[4:])]:
+        reject("Usage", *args)
+    for invalid in ("-1", "+2", "3x", "", 2**64):
+        reject("Usage", source, "--bytes", invalid, 1, *append[4:])
+        reject("Usage", source, "--chunks", 0, invalid, *append[4:])
+
+    drop = (source, "--chunks", 1, 1, "--delete", "--output", output)
+    source.write_bytes(pair[:-1] + b"\x00")
+    reject("integrity_failure", *drop)
+    reject("integrity_failure", source, "--bytes", 8, 10, "--delete", "--output", output)
+    source.write_bytes(bytes.fromhex((Path(__file__).parent / "fixtures/standard-field.hex").read_text()))
+    reject("unsupported_feature", source, "--bytes", 0, 0, *append[4:])
+    # ddm-conformance fixtures/blob-authenticated.md, mode 13.
+    source.write_bytes(bytes.fromhex("""
+        44 44 4D 00 01 01 10 00 01 01 01 01 01 01 11 00
+        00 0D 01 00 01 02 03 04 05 06 07 08 09 0A 0B 0C
+        0D 0E 0F 09 00 00 00 00 00 00 00 00 05 05 BE 4F
+        E9 1A 10 11 12 13 14 15 16 17 18 19 1A 1B 0B 21
+        73 93 D3 CC B0 59 EE 0D A6 F2 0C CE 5C 10 E6 93
+        77 41 18
+    """))
+    reject("unsupported_feature", source, "--chunks", 0, 1, "--delete", "--output", output)
+    zstd = bytes.fromhex("01 12 09 3B CB 79 0D 28 B5 2F FD 20 09 49 00 00") + b"123456789"
+    enabled = json.loads(run("providers").stdout)["zstd"]
+    for left, right in [(zstd, raw), (raw, zstd)]:
+        source.write_bytes(header + b"\x02" + left + right)
+        if enabled:
+            publish("--chunks", 1, 1, header + b"\x02" + left + xyz)
+        else:
+            reject("provider_unavailable", *drop)
 
 
 def check_map(run, root):
