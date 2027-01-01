@@ -349,6 +349,9 @@ the target. Serialize writes and control the target directory.
 
 ```sh
 ddm-inspect analyze input.ddm --json
+ddm-inspect schema records.ddm
+ddm-inspect schema records.ddm --row 0
+ddm-inspect schema records.ddm --growth 1024 65536
 ddm-inspect record records.ddm 0 7 --resolved
 ddm-inspect blob-range data.ddm 7 5
 ddm-inspect optimize values.ddm --dry-run
@@ -357,6 +360,12 @@ ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm --stream
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
+
+Use [schema inspection](SCHEMA-INSPECTION.md) for JSON descriptors,
+physical row offsets or a growth estimate. The last example with
+`--growth` allows capacities up to 1024 bytes for growing fields and
+65536 added slot bytes across all rows. These queries validate the
+records without printing their contents.
 
 Use `ddm-inspect optimize values.ddm optimized.ddm` with a fresh path.
 Starting with DDM-29, an existing destination (including the input path)

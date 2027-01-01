@@ -3634,11 +3634,11 @@ Specify input/output paths, provider options, limits, dry-run, JSON reports and 
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 13.3.4. Provide commands for registry/schema, section, key, record and range inspection
-
 Use same public reader logic; distinguish missing from error and expose exact logical types.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
+##### 13.3.4.1. Inspect SchemaDDM descriptors, stored row extents and growth as JSON
+[DDM-82 evidence](docs/SCHEMA-INSPECTION.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
 #### 13.3.5. Provide safe snapshot/delta/blob and migration operations
 
 Require explicit output/overwrite and keys; validate before publishing; no implicit network or execution.
