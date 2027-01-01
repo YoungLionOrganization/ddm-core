@@ -450,6 +450,45 @@ void hybrid_fit(const fs::path& dir) {
           "stored and resolved hybrid values");
 }
 
+// 7.1.8.2. Local controls with independent metadata widths.
+void wide_fit() {
+    using Item = std::optional<RecordValueInput>;
+    const auto fallback = literal({5,0,65,66,67,68,69,70});
+    const auto empty = literal({5,0}), tagged = literal({0,0});
+    const auto name = literal({5,0,65,66,67}), blob = literal({0,255,42});
+    const RecordValueInput sibling{Type::bytes,blob};
+    std::array fields{
+        SchemaFieldInput{5,Type::dynamic,1,true,true,RecordValueInput{Type::dynamic,fallback},true},
+        SchemaFieldInput{7,Type::bytes,1,false,false,{},true}};
+    const std::array<Item,2> missing{{{},sibling}};
+    const std::array<Item,2> null{RecordValueInput{Type::null,{}},sibling};
+    const std::array<Item,2> actual_null{RecordValueInput{Type::dynamic,tagged},sibling};
+    const std::array<Item,2> blank{RecordValueInput{Type::dynamic,empty},sibling};
+    const std::array<Item,2> full{RecordValueInput{Type::dynamic,name},sibling};
+    const std::array rows{RecordInput{missing},RecordInput{null},RecordInput{actual_null},
+                          RecordInput{blank},RecordInput{full}};
+    const std::array features{FeatureEnvelope{100,false,literal({9,8,7})}};
+    auto encode = [&] {
+        return std::get<Bytes>(encode_schema_records({41,3},fields,rows,
+            SchemaLayout::hybrid_capacity,{1,2,2,1,3},4096,features));
+    };
+    const auto bytes = encode();
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(bytes));
+    fields[0].fixed_width = 5;
+    const auto fitted = std::get<Bytes>(fit_schema_block(reader,5,5));
+    check(fitted==encode(), "hybrid dynamic default, tagged null and sibling offsets");
+    auto check_reader = std::get<DocumentReader>(DocumentReader::open_memory(fitted));
+    using Cell = std::optional<FieldValue>;
+    check(!check_reader.validate_all() && !std::get<Cell>(check_reader.record_field(0,5)) &&
+          std::get<Cell>(check_reader.resolved_record_field(0,5))->bytes==literal({65,66,67,68,69,70}) &&
+          std::get<Cell>(check_reader.record_field(3,5))->type==Type::string &&
+          std::get<Cell>(check_reader.record_field(3,5))->bytes.empty(),"hybrid default and empty");
+    using Extents = std::vector<RecordFieldExtent>;
+    check(std::get<Extents>(check_reader.record_extents(1))[0].storage==RecordStorage::null_value &&
+          std::get<Extents>(check_reader.record_extents(2))[0].storage==RecordStorage::payload &&
+          std::get<Extents>(check_reader.record_extents(2))[0].length==2,"two physical null forms");
+}
+
 void independent_catalog(const fs::path& dir) {
     // ddm-conformance/fixtures/schema-catalog.md. The only source changes
     // are revision 3, one record and its UINT payload. Revision 4 uses the
@@ -721,5 +760,6 @@ int main(int argc, char** argv) {
     capacity_growth(dir);
     fit_files(dir);
     hybrid_fit(dir);
+    wide_fit();
     fs::remove_all(dir);
 }

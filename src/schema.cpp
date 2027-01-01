@@ -201,11 +201,11 @@ bool integer_type(ValueType type) {
 
 DocumentResult<FieldValue> migrate_value(
     const DocumentReader& source, FieldValue value, const SchemaFieldInput& field,
-    MetadataWidths widths, bool same_context, bool capacity, std::size_t remaining,
+    MetadataWidths widths, bool same_context, bool capacity, bool tagged_null, std::size_t remaining,
     const std::shared_ptr<OperationContext>& context) {
     const auto error = [&](Code code) { return DocumentError{code, 0, field.id}; };
     detail::context_checkpoint(context);
-    if (value.type == ValueType::null) {
+    if (value.type == ValueType::null && !tagged_null) {
         if (field.type != ValueType::null && !field.nullable) {
             return error(Code::constraint_violation);
         }
@@ -517,7 +517,10 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
         input.reserve(rows);
         for (std::size_t row = 0; row < rows; ++row) {
             active_row = row;
-            for (const auto& field : fields) {
+            std::vector<RecordFieldExtent> extents;
+            OperationContext::AllocationLease extent_lease;
+            for (std::size_t column = 0; column < fields.size(); ++column) {
+                const auto& field = fields[column];
                 detail::context_checkpoint(context);
                 if (context) {
                     detail::require_status(context->charge_work(1));
@@ -538,12 +541,31 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
                     encoded.emplace_back();
                     continue;
                 }
-                if (value->type == ValueType::null) {
-                    ++report.explicit_nulls;
+                bool tagged_null = false;
+                // Logical lookup returns NULL for both a discriminator and a
+                // clear validity bit. A physical rewrite preserves column order,
+                // so consult the stored extents once per ambiguous row.
+                if (kind == Rewrite::capacity && layout == SchemaLayout::hybrid_capacity &&
+                    field.type == ValueType::dynamic && value->type == ValueType::null) {
+                    if (extents.empty()) {
+                        if (fields.size() > remaining / sizeof(RecordFieldExtent))
+                            return DocumentError{Code::resource_limit, 0, field.id};
+                        if (context) detail::require_status(context->charge_work(fields.size()));
+                        auto stored = source.record_extents(row);
+                        if (auto* error = std::get_if<DocumentError>(&stored)) return *error;
+                        extents = std::get<std::vector<RecordFieldExtent>>(std::move(stored));
+                        const auto bytes = extents.size() * sizeof(RecordFieldExtent);
+                        auto [status, acquired] = OperationContext::AllocationLease::acquire(context, bytes);
+                        detail::require_status(status);
+                        extent_lease = std::move(acquired);
+                        remaining -= bytes;
+                    }
+                    tagged_null = extents[column].storage == RecordStorage::payload;
                 }
+                if (value->type == ValueType::null && !tagged_null) ++report.explicit_nulls;
                 auto result = migrate_value(source, std::move(*value), field, widths, same_context,
                                             layout == SchemaLayout::capacity || layout == SchemaLayout::hybrid_capacity,
-                                            remaining, context);
+                                            tagged_null, remaining, context);
                 if (const auto* problem = std::get_if<DocumentError>(&result)) {
                     return *problem;
                 }
@@ -559,6 +581,7 @@ static DocumentResult<std::vector<std::byte>> rewrite_records(
                 remaining -= saved.bytes.capacity();
                 encoded.emplace_back(RecordValueInput{saved.type, saved.bytes});
             }
+            remaining += extents.size() * sizeof(RecordFieldExtent);
             input.push_back(std::span{encoded}.last(fields.size()));
         }
         active_row.reset();
