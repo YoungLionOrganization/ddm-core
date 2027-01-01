@@ -83,6 +83,8 @@ int report(const ddm::DocumentError& error) {
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
               "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
+              "       ddm-inspect schema-migrate INPUT CATALOG SCHEMA REVISION LAYOUT LAYOUT_REVISION\n"
+              "                   (--dry-run | --output NEW_FILE) [--max-bytes N]\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
               "       ddm-inspect nested-field FILE PARENT_ID ID | element-field FILE INDEX ID\n"
               "       ddm-inspect blob-range FILE OFFSET LENGTH | blob-extract FILE OFFSET LENGTH\n"
@@ -110,6 +112,67 @@ std::optional<std::uint64_t> identifier(std::string_view argument) {
         return std::nullopt;
     }
     return id;
+}
+
+int migrate_schema(int argc, char** argv) {
+    if (argc < 9) return usage();
+    const auto schema = identifier(argv[4]);
+    const auto revision = identifier(argv[5]);
+    const auto layout = identifier(argv[6]);
+    const auto physical_revision = identifier(argv[7]);
+    if (!schema || !revision || !layout || !*layout || !physical_revision || !*physical_revision)
+        return usage();
+    const ddm::SchemaCatalogKey key{{*schema, *revision}, *layout, *physical_revision};
+
+    const std::string_view action = argv[8];
+    const bool publish = action == "--output";
+    if (publish) {
+        if (argc < 10 || !*argv[9] || std::string_view(argv[9]).starts_with("--")) return usage();
+    } else if (action != "--dry-run") {
+        return usage();
+    }
+
+    ddm::SchemaMigrationOptions options;
+    const int next = publish ? 10 : 9;
+    if (argc != next) {
+        if (argc != next + 2 || std::string_view(argv[next]) != "--max-bytes") return usage();
+        const auto limit = identifier(argv[next + 1]);
+        if (!limit || !*limit || *limit > options.max_bytes) return usage();
+        options.max_bytes = static_cast<std::size_t>(*limit);
+    }
+
+    // Bound cumulative reads, live storage and work across catalog lookup,
+    // conversion, verification and (when requested) snapshot publication.
+    options.limits.context = ddm::OperationContext::create({
+        .max_input_bytes = 1ULL << 30,
+        .max_live_allocated_bytes = 256ULL << 20,
+        .max_work = 256ULL << 20,
+    });
+    const auto result = publish
+        ? ddm::migrate_schema_file(argv[2], argv[3], key, argv[9], options)
+        : ddm::preview_schema_file(argv[2], argv[3], key, options);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+
+    const auto& migration = std::get<ddm::SchemaMigrationReport>(result);
+    std::cout << std::boolalpha << R"({"published":)" << publish
+              << R"(,"source":{"id":)" << migration.source.id
+              << R"(,"revision":)" << migration.source.revision
+              << R"(,"mode":)" << unsigned(migration.source_mode)
+              << R"(},"target":{"id":)" << migration.target.id
+              << R"(,"revision":)" << migration.target.revision
+              << R"(,"mode":)" << static_cast<unsigned>(migration.target_layout)
+              << R"(,"layout_id":)" << key.layout_id
+              << R"(,"layout_revision":)" << key.layout_revision
+              << R"(},"metadata_widths_changed":)" << migration.metadata_widths_changed
+              << R"(,"rows":)" << migration.rows
+              << R"(,"source_bytes":)" << migration.source_bytes
+              << R"(,"target_bytes":)" << migration.target_bytes
+              << R"(,"retained_fields":)" << migration.retained_fields
+              << R"(,"added_fields":)" << migration.added_fields
+              << R"(,"missing_cells":)" << migration.missing_cells
+              << R"(,"missing_with_default":)" << migration.missing_with_default
+              << R"(,"explicit_nulls":)" << migration.explicit_nulls << "}\n";
+    return 0;
 }
 
 int inspect_schema(int argc, char** argv) {
@@ -368,6 +431,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "schema-migrate") return migrate_schema(argc, argv);
     if (command == "schema") return inspect_schema(argc, argv);
     if (argc == 4 && command == "snapshot") {
         if (const auto error = ddm::copy_snapshot_file(argv[2], argv[3])) {

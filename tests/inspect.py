@@ -9,6 +9,52 @@ import sys
 import tempfile
 
 
+def check_migration(run, root):
+    # 13.3.5.1. Literal container from ddm-conformance fixtures/schema-catalog.md.
+    catalog = bytes.fromhex("""
+        44 44 4D 00 01 01 14 00 01 01 01 01 01 00 11 00
+        00 02 01 01 01 1C 70 02 02 01 8C 19 44 44 4D 00
+        01 01 01 00 01 01 01 01 01 00 47 00 04 01 03 06
+        73 63 68 65 6D 61 02 03 0F 73 63 68 65 6D 61 5F
+        72 65 76 69 73 69 6F 6E 03 03 06 6C 61 79 6F 75
+        74 04 03 0F 6C 61 79 6F 75 74 5F 72 65 76 69 73
+        69 6F 6E 04 01 08 17 00 00 00 00 00 00 00 02 08
+        04 00 00 00 00 00 00 00 03 08 08 00 00 00 00 00
+        00 00 04 08 01 00 00 00 00 00 00 00 44 44 4D 00
+        01 01 02 00 01 01 01 01 01 01 11 00 00 05 00 17
+        04 01 01 03 01
+    """)
+    entry = root / "schema-23-4-8-1.ddm"
+    entry.write_bytes(catalog)
+    source = root / "revision 3.ddm"
+    target = root / "revision 4.ddm"
+    # Populate the independent descriptor with one UINT and change the source revision.
+    expected = catalog[140:158] + b"\x01" + catalog[159:] + b"\x2a"
+    original = expected[:20] + b"\x03" + expected[21:]
+    source.write_bytes(original)
+    command = ("schema-migrate", source, root, 23, 4, 8, 1)
+
+    def snapshot():
+        return {file.name: file.read_bytes() for file in root.iterdir()}
+
+    before = snapshot()
+    preview = run(*command, "--dry-run")
+    assert preview.returncode == 0 and not preview.stderr, preview
+    report = {
+        "published": False, "source": {"id": 23, "revision": 3, "mode": 5},
+        "target": {"id": 23, "revision": 4, "mode": 5, "layout_id": 8, "layout_revision": 1},
+        "metadata_widths_changed": False, "rows": 1, "source_bytes": 26, "target_bytes": 26,
+        "retained_fields": 1, "added_fields": 0, "missing_cells": 0,
+        "missing_with_default": 0, "explicit_nulls": 0,
+    }
+    assert json.loads(preview.stdout) == report and snapshot() == before
+    result = run(*command, "--output", target, "--max-bytes", 4096)
+    assert result.returncode == 0 and not result.stderr, result
+    assert json.loads(result.stdout) == dict(report, published=True)
+    assert snapshot() == {**before, target.name: expected}
+    assert run("record", target, 0, 1).stdout == "UINT 1 bytes 2a\n"
+
+
 def main():
     fixture = Path(__file__).parent / "fixtures" / "standard-field.hex"
     data = bytes.fromhex(fixture.read_text())
@@ -21,6 +67,9 @@ def main():
 
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, text=True)
+
+        with tempfile.TemporaryDirectory() as migration:
+            check_migration(run, Path(migration))
 
         capabilities = run("providers")
         assert capabilities.returncode == 0 and not capabilities.stderr, capabilities
