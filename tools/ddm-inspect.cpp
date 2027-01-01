@@ -82,6 +82,7 @@ int report(const ddm::DocumentError& error) {
 
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
+              "       ddm-inspect registry FILE [--field ID | --name NAME | --type LOCAL_ID]\n"
               "       ddm-inspect sections FILE [--id ID | --dependencies [--max-references N]]\n"
               "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
               "       ddm-inspect schema-catalog DIR list SCHEMA REVISION [--max-entries N]\n"
@@ -125,6 +126,117 @@ auto inspection_context() {
         .max_live_allocated_bytes = 256ULL << 20,
         .max_work = 256ULL << 20,
     });
+}
+
+constexpr std::string_view hex_digits = "0123456789abcdef";
+
+void print_json_string(std::string_view value) {
+    // Registry names are validated UTF-8 and may include embedded zeroes.
+    std::cout << '"';
+    for (const char ch : value) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20) {
+            std::cout << "\\u00" << hex_digits[byte >> 4] << hex_digits[byte & 15];
+        } else {
+            if (ch == '"' || ch == '\\') std::cout << '\\';
+            std::cout << ch;
+        }
+    }
+    std::cout << '"';
+}
+
+void print_identity(const ddm::StableTypeIdentity& id) {
+    std::cout << '"';
+    for (const auto byte : id) {
+        const auto value = std::to_integer<unsigned>(byte);
+        std::cout << hex_digits[value >> 4] << hex_digits[value & 15];
+    }
+    std::cout << '"';
+}
+
+void print_declaration(const ddm::DocumentReader& reader, const ddm::FieldRegistryEntry& field) {
+    const auto label = reader.type_definition(field.type_id)
+        ? "CUSTOM" : type_name(static_cast<ddm::ValueType>(field.type_id));
+    std::cout << R"({"id":)" << field.id << R"(,"name":)";
+    print_json_string(field.name);
+    std::cout << R"(,"type_id":)" << field.type_id << R"(,"type":")" << label << R"("})";
+}
+
+void print_type_registry(const ddm::TypeRegistryIdentity& registry, std::span<const ddm::TypeDefinition> types) {
+    std::cout << R"({"id":)";
+    print_identity(registry.id);
+    std::cout << R"(,"revision":)" << registry.revision << R"(,"definitions":[)";
+    for (std::size_t i = 0; i < types.size(); ++i) {
+        if (i) std::cout << ',';
+        const auto& type = types[i];
+        std::cout << R"({"local_id":)" << type.local_id << R"(,"stable_id":)";
+        print_identity(type.stable_id);
+        std::cout << R"(,"revision":)" << type.revision << R"(,"namespace":)";
+        print_json_string(type.name_space);
+        std::cout << R"(,"name":)";
+        print_json_string(type.name);
+        std::cout << R"(,"base_id":)" << static_cast<unsigned>(type.base)
+                  << R"(,"base":")" << type_name(type.base) << R"("})";
+    }
+    std::cout << "]}";
+}
+
+int inspect_registry(int argc, char** argv) {
+    if ((argc != 3 && argc != 5) || !*argv[2] || std::string_view(argv[2]).starts_with("--")) return usage();
+    const auto selector = argc == 5 ? std::string_view(argv[3]) : std::string_view{};
+    std::optional<std::uint64_t> id;
+    std::optional<std::string_view> name;
+    if (argc == 5) {
+        if (selector == "--name") {
+            name = argv[4];
+        } else if (selector == "--field" || selector == "--type") {
+            id = identifier(argv[4]);
+            if (!id) return usage();
+        } else {
+            return usage();
+        }
+    }
+
+    ddm::ReadLimits limits;
+    limits.context = inspection_context();
+    const auto opened = ddm::DocumentReader::open_file(argv[2], limits);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
+    if ((reader.profile() != ddm::Profile::standard && reader.profile() != ddm::Profile::packed) ||
+        (reader.root_kind() != ddm::RootKind::fields && reader.root_kind() != ddm::RootKind::list))
+        return report({ddm::DocumentErrorCode::unsupported_feature, 6, std::nullopt});
+    if (const auto error = reader.validate_all()) return report(*error);
+
+    const auto registry = reader.type_registry();
+    if (selector == "--field") {
+        const auto* field = reader.field_definition(*id);
+        if (!field) return 3;
+        print_declaration(reader, *field);
+    } else if (selector == "--type") {
+        const auto* type = reader.type_definition(*id);
+        if (!registry || !type) return 3;
+        print_type_registry(*registry, {type, 1});
+    } else {
+        if (!name) std::cout << R"({"fields":)";
+        bool found = false;
+        for (const auto& field : reader.field_registry()) {
+            if (name && field.name != *name) continue;
+            std::cout << (found ? ',' : '[');
+            print_declaration(reader, field);
+            found = true;
+        }
+        if (!found && name) return 3;
+        if (!found) std::cout << '[';
+        std::cout << ']';
+        if (!name) {
+            std::cout << R"(,"type_registry":)";
+            if (registry) print_type_registry(*registry, reader.type_definitions());
+            else std::cout << "null";
+            std::cout << '}';
+        }
+    }
+    std::cout << '\n';
+    return 0;
 }
 
 void print_section(const ddm::SectionInfo& section) {
@@ -607,6 +719,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "registry") return inspect_registry(argc, argv);
     if (command == "sections") return inspect_sections(argc, argv);
     if (command == "schema-catalog") return inspect_catalog(argc, argv);
     if (command == "schema-migrate") return migrate_schema(argc, argv);

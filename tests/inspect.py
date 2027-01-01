@@ -26,6 +26,51 @@ def independent_catalog():
     """)
 
 
+def check_registry(run, root, standard):
+    # 13.3.4.4. STD-FIELD-001 and the first ddm-conformance type-registry.md vector.
+    path = root / "registry.ddm"
+
+    def query(data, *args, exit_code=0, diagnostic=""):
+        path.write_bytes(data)
+        result = run("registry", path, *args)
+        assert result.returncode == exit_code, result
+        assert list(root.iterdir()) == [path] and path.read_bytes() == data
+        if exit_code:
+            assert not result.stdout, result
+            assert diagnostic in result.stderr if diagnostic else not result.stderr, result
+            return None
+        assert not result.stderr, result
+        return json.loads(result.stdout)
+
+    fields = [dict(id=1, name="name", type_id=5, type="STRING"),
+              dict(id=2, name="age", type_id=3, type="UINT"),
+              dict(id=3, name="scope", type_id=5, type="STRING")]
+    assert query(standard) == dict(fields=fields, type_registry=None)
+    assert query(standard, "--field", 2) == fields[1]
+    assert query(standard, "--name", "scope") == fields[2:]
+    query(standard, "--field", 9, exit_code=3)
+    query(standard, "--name", "Scope", exit_code=3)
+    query(standard, "--type", 3, exit_code=3)
+
+    custom = bytes.fromhex("""
+        44 44 4D 00 01 01 01 00 01 02 01 01 01 00 62 00
+        01 01 2C 01 01 63 02 00 01 45 00 00 00 01 10 11
+        12 13 14 15 16 17 18 19 1A 1B 1C 1D 1E 1F 07 00
+        00 00 00 00 00 00 01 00 2C 01 00 01 02 03 04 05
+        06 07 08 09 0A 0B 0C 0D 0E 0F 03 00 00 00 00 00
+        00 00 03 08 05 6F 72 67 2E 74 65 73 74 43 6F 75
+        6E 74 01 01 02 2A 00
+    """)
+    field = dict(id=1, name="c", type_id=300, type="CUSTOM")
+    definition = dict(local_id=300, stable_id="000102030405060708090a0b0c0d0e0f", revision=3,
+                      namespace="org.test", name="Count", base_id=3, base="UINT")
+    registry = dict(id="101112131415161718191a1b1c1d1e1f", revision=7, definitions=[definition])
+    assert query(custom) == dict(fields=[field], type_registry=registry)
+    assert query(custom, "--field", 1) == field
+    assert query(custom, "--type", 300) == registry
+    query(custom, "--type", 400, exit_code=3)
+
+
 def check_sections(run, root, providers):
     # 13.3.4.3. Independent mixed container from fixtures/complete-layouts.md.
     mixed = bytes.fromhex("""
@@ -338,6 +383,9 @@ def main():
 
         def run(*args):
             return subprocess.run([sys.argv[1], *map(str, args)], capture_output=True, text=True)
+
+        with tempfile.TemporaryDirectory() as registry:
+            check_registry(run, Path(registry), data)
 
         capabilities = run("providers")
         assert capabilities.returncode == 0 and not capabilities.stderr, capabilities
