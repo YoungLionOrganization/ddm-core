@@ -838,7 +838,10 @@ void mixed_batch(const fs::path& dir) {
     for (auto interval : {0u,1u}) {
         ReadLimits scan;
         std::size_t transfers = 0;
-        scan.trace_read = [&](std::uint64_t, std::size_t length) noexcept {
+        std::array<std::pair<std::uint64_t,std::size_t>,256> trace{};
+        std::size_t reads = 0;
+        scan.trace_read = [&](std::uint64_t offset, std::size_t length) noexcept {
+            if (reads<trace.size()) trace[reads++] = {offset,length};
             // This fixture uses single-byte framing reads. Payloads are at least two bytes.
             if (length > 1) ++transfers;
         };
@@ -846,6 +849,56 @@ void mixed_batch(const fs::path& dir) {
         scan.context = OperationContext::create({.max_live_allocated_bytes=1<<20,.max_work=1<<20});
         const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,scan));
         const auto live = scan.context->usage().live_allocated_bytes;
+        // 7.1.9.7. Compare every field and the full read sequence with
+        // one direct pass over each of the three nonempty inputs.
+        std::array<std::array<RecordFieldExtent,2>,4> expected{};
+        reads = 0;
+        for (auto start : {0u,1u,3u}) {
+            const auto row = std::get<Row>(batch.locate(start));
+            check(!row->reader.visit_records([&](std::uint64_t local, auto fields) {
+                check(fields.size()==2 && start+local<4,"reference scan bounds");
+                std::ranges::copy(fields,expected[start+local].begin());
+                return true;
+            }),"direct block scan");
+        }
+        const auto reference = trace;
+        const auto count = reads;
+        reads = 0;
+        std::size_t seen = 0;
+        check(!batch.visit_records([&](std::uint64_t global, const SchemaBatchRow& row, auto fields) {
+            check(global==seen && seen<4 && row.block_index==ordinals[seen] &&
+                  row.local_row==(seen==2 ? 1u : 0u),"batch scan order");
+            const auto key = files[row.block_index].key;
+            check(row.key.logical.id==41 && row.key.logical.revision==2 &&
+                  row.key.layout_id==key.layout_id && row.key.layout_revision==key.layout_revision &&
+                  row.reader.schema_layout()->fields[0].id==(row.block_index==3 ? 6u : 4u),
+                  "bind by physical descriptor");
+            check(std::ranges::equal(fields,expected[seen],[](auto left, auto right) {
+                return left.storage==right.storage && left.offset==right.offset && left.length==right.length;
+            }),"all field extents");
+            if (seen==1) check(fields[1].storage==RecordStorage::missing,"do not apply default");
+            if (seen==2) check(fields[0].offset==58 && fields[0].length==4,"overflow extent");
+            ++seen;
+            return true;
+        }) && seen==4 && reads==count && reads>0 && reads<trace.size() &&
+            std::equal(trace.begin(),trace.begin()+reads,reference.begin()),"sequential file reads");
+        for (unsigned stop=1; stop<=4; ++stop) {
+            seen = 0;
+            check(!batch.visit_records([&](auto, const auto&, auto) { return ++seen<stop; }) &&
+                  seen==stop && scan.context->usage().live_allocated_bytes==live,"stop entire batch");
+        }
+        struct Stop {};
+        bool caught = false;
+        try {
+            const auto result = batch.visit_records([](auto global, const auto&, auto) {
+                if (global==2) throw Stop{};
+                return true;
+            });
+            check(!result,"unexpected exception translation");
+        } catch (const Stop&) {
+            caught = true;
+        }
+        check(caught && scan.context->usage().live_allocated_bytes==live,"propagate callback exception");
         for (std::size_t begin=0; begin<=4; ++begin) {
             for (auto end=begin; end<=4; ++end) {
                 std::size_t segments = 0, bytes = 0;
@@ -925,9 +978,21 @@ void mixed_batch(const fs::path& dir) {
                   std::get<DocumentError>(batch.plan_range(0,4,3,34)).code==Code::resource_limit,
                   "exhaust plan storage");
         }
+        seen = 0;
+        const auto exhausted = batch.visit_records([&](auto, const auto&, auto) {
+            ++seen;
+            check(scan.context->charge_work(scan.context->remaining().work)==OperationStatus::ok,
+                  "consume remaining work");
+            return true;
+        });
+        check(exhausted && exhausted->code==Code::resource_limit && seen==1 &&
+              scan.context->usage().live_allocated_bytes==live,"late work failure releases scratch");
         check(scan.context->charge_work(scan.context->remaining().work)==OperationStatus::ok &&
               std::get<DocumentError>(batch.plan_range(0,4,3,34)).code==Code::resource_limit,
               "exhaust range work");
+        seen = 0;
+        check(batch.visit_records([&](auto, const auto&, auto) { ++seen; return true; })->code==
+              Code::resource_limit && !seen,"exhaust scan work");
     }
     const std::array duplicates{first,first};
     const auto repeated = std::get<SchemaBatch>(SchemaBatch::open(path,duplicates,{2,2*narrow.size(),2}));
@@ -986,6 +1051,30 @@ void mixed_batch(const fs::path& dir) {
     const std::array gaps{gap,gap};
     const auto zero = std::get<SchemaBatch>(SchemaBatch::open(path,gaps,{2,2*empty.size(),0}));
     check(std::get<Plan>(zero.plan_range(0,0,0,0)).empty() && !zero.row_count() && !std::get<Row>(zero.locate(0)),"only empty blocks");
+    check(!zero.visit_records([](auto, const auto&, auto) {
+        check(false,"empty block callback");
+        return false;
+    }) && zero.visit_records({})->code==Code::invalid_structure,"empty scan and invalid visitor");
+
+    const std::array nullable{SchemaFieldInput{4,Type::bytes,2,true,true}};
+    const std::array<Item,1> null{RecordValueInput{Type::null,{}}}, blank{RecordValueInput{Type::bytes,{}}};
+    const std::array states{RecordInput{null},RecordInput{blank}};
+    auto state_file = [&](std::span<const RecordInput> rows) {
+        return std::get<Bytes>(encode_schema_records(logical,nullable,rows,
+            SchemaLayout::hybrid_capacity,{1,1,1,1,1}));
+    };
+    const SchemaBatchFile special{path/"states",{logical,10,1}};
+    check(!publish_schema_layout(path,special.key,state_file({})),"nullable descriptor");
+    const auto encoded = state_file(states);
+    write_file(special.path,encoded);
+    const auto values = std::get<SchemaBatch>(SchemaBatch::open(path,std::array{special},{1,encoded.size(),2}));
+    unsigned visited = 0;
+    check(!values.visit_records([&](auto global, const auto&, auto fields) {
+        ++visited;
+        check(fields.size()==1 && (global==0 ? fields[0].storage==RecordStorage::null_value :
+              fields[0].storage==RecordStorage::payload && fields[0].length==0),"null versus empty");
+        return true;
+    }) && visited==2,"nullable scan");
     auto reject = [&](std::span<const SchemaBatchFile> inputs, SchemaBatchLimits bounds, Code code) {
         const auto failed = SchemaBatch::open(path,inputs,bounds,limits);
         check(std::get<DocumentError>(failed).code==code && !limits.context->usage().live_allocated_bytes,
@@ -1011,7 +1100,16 @@ void mixed_batch(const fs::path& dir) {
     reject(files,exact,Code::resource_limit);
     limits.context = OperationContext::create();
     const auto active = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
-    limits.context->cancel();
+    unsigned callbacks = 0;
+    const auto baseline = limits.context->usage().live_allocated_bytes;
+    check(active.visit_records([&](auto global, const auto&, auto) {
+        ++callbacks;
+        if (global==3) limits.context->cancel();
+        return global!=3;
+    })->code==Code::cancelled && callbacks==4 &&
+          limits.context->usage().live_allocated_bytes==baseline,"cancel at final stop");
+    check(active.visit_records([&](auto, const auto&, auto) { ++callbacks; return true; })->code==
+          Code::cancelled && callbacks==4,"cancel before scan");
     check(std::get<DocumentError>(active.read_page(1,1,1,13)).code==Code::cancelled &&
           std::get<DocumentError>(active.plan_range(1,1,1,13)).code==Code::cancelled &&
           std::get<DocumentError>(active.locate(0)).code==Code::cancelled &&
