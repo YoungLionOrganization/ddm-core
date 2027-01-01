@@ -26,7 +26,7 @@ def independent_catalog():
     """)
 
 
-def check_sections(run, root):
+def check_sections(run, root, providers):
     # 13.3.4.3. Independent mixed container from fixtures/complete-layouts.md.
     mixed = bytes.fromhex("""
         44 44 4D 00 01 00 14 00 01 01 01 01 01 00 11 00 00
@@ -54,10 +54,79 @@ def check_sections(run, root):
         dict(id=2, profile=3, required=True, encrypted=False, offset=58, length=25),
         dict(id=3, profile=255, required=False, encrypted=False, offset=83, length=1),
     ]
-    assert query(mixed) == directory
+    entries = query(mixed)
+    assert entries == directory
+    assert all(type(e["required"]) is bool and type(e["encrypted"]) is bool for e in entries)
     assert query(mixed, "--id", 3) == directory[2]
     query(mixed, "--id", 4, exit_code=3)
     assert query(mixed, "--dependencies", "--max-references", 0) == []
+
+    # Directory framing is validated eagerly, child contents only on demand.
+    for pos, value, error in [(30, 1, "unsupported_feature"), (33, 0, "invalid_magic")]:
+        changed = mixed[:pos] + bytes([value]) + mixed[pos + 1:]
+        assert query(changed, "--id", 3) == dict(directory[2], required=pos == 30)
+        query(changed, "--dependencies", exit_code=1, diagnostic=error)
+    for pos, value in [(21, 34), (23, 1), (30, 4)]:
+        changed = mixed[:pos] + bytes([value]) + mixed[pos + 1:]
+        query(changed, "--id", 4, exit_code=1, diagnostic="invalid_structure")
+    query(mixed[:-1], exit_code=1, diagnostic="truncated_input")
+    query(mixed[33:58], exit_code=1, diagnostic="unsupported_feature")
+
+    empty = mixed[:17] + bytes([0])
+    assert query(empty) == []
+    assert query(empty, "--dependencies") == []
+    query(empty, "--id", 0, exit_code=3)
+    largest = 2**64 - 1
+    wide = mixed[:8] + bytes([8]) + mixed[9:17] + bytes([1]) + largest.to_bytes(8, "little")
+    wide += bytes([255, 0, 30, 1, 170])
+    assert query(wide, "--id", largest) == dict(directory[2], id=largest, offset=30)
+
+    # Independent 1.1 envelope from fixtures/container-encrypted.md.
+    encrypted = bytes.fromhex("""
+        44 44 4D 00 01 01 14 00 01 01 01 01 01 00 11 00 00 01
+        07 01 03 17 36
+        09 00 00 00 00 00 00 00
+        00 00 00 00 00 00 00 00 00 00 00 00
+        A3 55 7F 8E A4 D3 05 28 3E 64 1E 38 E1 D4 C8 14
+        8A E3 0D 3D 4C 60 6A 6E 06 4F C4 D2 BB F3 8C 18 72 60
+    """)
+    envelope = dict(id=7, profile=1, required=True, encrypted=True, offset=23, length=54)
+    assert query(encrypted) == [envelope]
+    assert query(encrypted, "--id", 7) == envelope
+    query(encrypted, "--dependencies", exit_code=1,
+          diagnostic="key_unavailable" if providers["openssl"] else "provider_unavailable")
+
+    # Directory order is 9, 7. Two fields in 9 reference 7 and 7 points back to 9.
+    links = bytes.fromhex("""
+        44 44 4D 00 01 01 14 00 01 01 01 01 01 00 11 00 00
+        02 09 01 01 1C 20 07 01 01 3C 19
+        44 44 4D 00 01 01 01 00 01 01 01 01 01 00 19 00 02
+        01 15 01 61 02 15 01 62 02 01 01 07 02 01 07
+        44 44 4D 00 01 01 01 00 01 01 01 01 01 00 15 00 01
+        01 15 01 72 01 01 01 09
+    """)
+    assert [entry["id"] for entry in query(links)] == [9, 7]
+    edges = [dict(source=7, target=9), dict(source=9, target=7)]
+    assert query(links, "--dependencies") == edges
+    assert query(links, "--dependencies", "--max-references", 3) == edges
+    for limit in (0, 2):
+        query(links, "--dependencies", "--max-references", limit, exit_code=1, diagnostic="resource_limit")
+    query(links[:-1] + bytes([8]), "--dependencies", exit_code=1, diagnostic="invalid_structure")
+    nested = links[:17] + bytes([1, 8, 20, 1, 23, len(links)]) + links
+    assert query(nested, "--dependencies") == []
+
+    assert "sections FILE [--id ID | --dependencies [--max-references N]]" in run("--help").stdout
+    missing = root / "absent.ddm"
+    assert run("sections").returncode == 2
+    assert run("sections", missing).returncode == 1
+    invalid = [("--id",), ("--id", 1, "--dependencies"), ("--dependencies", "--id", 1),
+               ("--max-references", 1), ("--dependencies", "--max-references"),
+               ("--dependencies", "--max-references", 1000001), ("--unknown",)]
+    for value in ("", "-1", "+1", "1x", largest + 1):
+        invalid.extend([("--id", value), ("--dependencies", "--max-references", value)])
+    for options in invalid:
+        result = run("sections", missing, *options)
+        assert result.returncode == 2 and not result.stdout and "Usage:" in result.stderr, result
 
 
 def check_catalog(run, root):
@@ -415,6 +484,7 @@ def main():
         assert run("field", path, 2).stdout == "UINT 1 bytes 14\n"
         assert run("element", path, 0).stdout == "UINT 1 bytes 2a\n"
         assert run("validate", path).stdout == "Valid StandardDDM mixed root\n"
+        assert run("sections", path).returncode == 1
         mixed[34 + len(standard) + 13] = 0
         path.write_bytes(mixed)
         assert run("validate", path).returncode == 1
@@ -482,7 +552,7 @@ def main():
                                " 07 02 00 01 02 00 01 00 07 03 01 00 07 01 00 2A"
                                " 02 00 00 00 02 00 01 00")
         with tempfile.TemporaryDirectory() as sections:
-            check_sections(run, Path(sections))
+            check_sections(run, Path(sections), providers)
         with tempfile.TemporaryDirectory() as catalog:
             check_catalog(run, Path(catalog))
         with tempfile.TemporaryDirectory() as migration:
