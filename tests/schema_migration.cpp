@@ -803,12 +803,14 @@ void mixed_batch(const fs::path& dir) {
     const SchemaCatalogKey a{logical,7,1}, b{logical,7,2}, c{logical,9,1};
     const auto x = literal({65}), y = literal({66}), fallback = literal({67});
     const std::array fixed{SchemaFieldInput{4,Type::bytes,1},SchemaFieldInput{6,Type::bytes,1}};
-    const std::array hybrid{SchemaFieldInput{6,Type::bytes,2},
+    const std::array hybrid{SchemaFieldInput{6,Type::bytes,2,false,false,{},true},
         SchemaFieldInput{4,Type::bytes,2,true,false,RecordValueInput{Type::bytes,fallback}}};
     const std::array<Item,2> pair{RecordValueInput{Type::bytes,x},RecordValueInput{Type::bytes,y}};
     const std::array<Item,2> missing{RecordValueInput{Type::bytes,y},std::nullopt};
     const std::array one{RecordInput{pair}};
-    const std::array two{RecordInput{missing},RecordInput{pair}};
+    const auto tail = literal({70,71,72,73});
+    const std::array<Item,2> spilled{RecordValueInput{Type::bytes,tail},RecordValueInput{Type::bytes,y}};
+    const std::array two{RecordInput{missing},RecordInput{spilled}};
     auto encode = [&](bool wide, std::span<const RecordInput> rows) {
         return std::get<Bytes>(encode_schema_records(logical,wide ? hybrid : fixed,rows,
             wide ? SchemaLayout::hybrid_capacity : SchemaLayout::inline_fields,{1,1,1,1,1}));
@@ -825,6 +827,78 @@ void mixed_batch(const fs::path& dir) {
     const SchemaBatchLimits exact{files.size(),total,4};
     ReadLimits limits;
     limits.context = OperationContext::create();
+    // 7.1.9.5. Mode 5 has a 28-byte header. Mode 12 has a 32-byte
+    // header and 12 bytes of bitmaps and slots before any tail.
+    using Plan = std::vector<SchemaBatchRange>;
+    const std::array expected_rows{
+        literal({65,66}), literal({12,1,1,0,1,0,66,0,0,0,0,0,0}),
+        literal({16,3,3,1,4,0,0,0,0,1,0,66,0,70,71,72,73}), literal({65,66})};
+    const std::array<std::size_t,4> ordinals{1,3,3,4};
+    const std::array<std::uint64_t,4> offsets{28,32,45,28};
+    for (auto interval : {0u,1u}) {
+        ReadLimits scan;
+        scan.list_checkpoint_interval = interval;
+        scan.context = OperationContext::create({.max_live_allocated_bytes=1<<20,.max_work=1<<20});
+        const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,scan));
+        const auto live = scan.context->usage().live_allocated_bytes;
+        for (std::size_t begin=0; begin<=4; ++begin) {
+            for (auto end=begin; end<=4; ++end) {
+                std::size_t segments = 0, bytes = 0;
+                for (auto i=begin; i<end; ++i) {
+                    if (i==begin || ordinals[i]!=ordinals[i-1]) ++segments;
+                    bytes += expected_rows[i].size();
+                }
+                const auto plan = std::get<Plan>(batch.plan_range(begin,end-begin,segments,bytes));
+                check(plan.size()==segments,"exact range count");
+                auto i = begin;
+                for (const auto& part : plan) {
+                    check(i<end && part.global_row==i && part.block_index==ordinals[i] &&
+                          part.local_row==(i==2 ? 1u : 0u) && part.offset==offsets[i],
+                          "global, block and local origins");
+                    const auto& input = files[part.block_index];
+                    const auto data = read_file(input.path);
+                    const auto start = i;
+                    Bytes wanted;
+                    do {
+                        wanted.insert(wanted.end(),expected_rows[i].begin(),expected_rows[i].end());
+                        ++i;
+                    } while (i<end && ordinals[i]==part.block_index);
+                    check(part.key.logical.id==41 && part.key.logical.revision==2 &&
+                          part.key.layout_id==input.key.layout_id &&
+                          part.key.layout_revision==input.key.layout_revision &&
+                          part.row_count==i-start && part.length==wanted.size() &&
+                          part.offset+part.length<=data.size() &&
+                          std::ranges::equal(wanted,std::span{data}.subspan(part.offset,part.length)),
+                          "complete frames and exact binding");
+                }
+                check(i==end,"cover every requested row once");
+                if (segments) {
+                    check(std::get<DocumentError>(batch.plan_range(begin,end-begin,segments-1,bytes)).code==
+                          Code::resource_limit &&
+                          std::get<DocumentError>(batch.plan_range(begin,end-begin,segments,bytes-1)).code==
+                          Code::resource_limit,"short range budgets");
+                }
+                check(scan.context->usage().live_allocated_bytes==live,"range lease cleanup");
+            }
+        }
+        for (auto [start,n] : std::array<std::array<std::uint64_t,2>,4>{{
+                 {4,1},{5,0},{UINT64_MAX,0},{1,UINT64_MAX}}})
+            check(std::get<DocumentError>(batch.plan_range(start,n,3,34)).code==
+                  Code::constraint_violation,"reject invalid row interval");
+        {
+            auto [status,held] = OperationContext::AllocationLease::acquire(
+                scan.context,scan.context->remaining().live_allocated_bytes);
+            check(status==OperationStatus::ok &&
+                  std::get<DocumentError>(batch.plan_range(0,4,3,34)).code==Code::resource_limit,
+                  "exhaust plan storage");
+        }
+        check(scan.context->charge_work(scan.context->remaining().work)==OperationStatus::ok &&
+              std::get<DocumentError>(batch.plan_range(0,4,3,34)).code==Code::resource_limit,
+              "exhaust range work");
+    }
+    const std::array duplicates{first,first};
+    const auto repeated = std::get<SchemaBatch>(SchemaBatch::open(path,duplicates,{2,2*narrow.size(),2}));
+    check(std::get<Plan>(repeated.plan_range(0,2,2,4)).size()==2,"never merge repeated files");
     Row retained;
     {
         const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
@@ -844,7 +918,7 @@ void mixed_batch(const fs::path& dir) {
     check(!limits.context->usage().live_allocated_bytes,"release retained batch");
     const std::array gaps{gap,gap};
     const auto zero = std::get<SchemaBatch>(SchemaBatch::open(path,gaps,{2,2*empty.size(),0}));
-    check(!zero.row_count() && !std::get<Row>(zero.locate(0)),"only empty blocks");
+    check(std::get<Plan>(zero.plan_range(0,0,0,0)).empty() && !zero.row_count() && !std::get<Row>(zero.locate(0)),"only empty blocks");
     auto reject = [&](std::span<const SchemaBatchFile> inputs, SchemaBatchLimits bounds, Code code) {
         const auto failed = SchemaBatch::open(path,inputs,bounds,limits);
         check(std::get<DocumentError>(failed).code==code && !limits.context->usage().live_allocated_bytes,
@@ -871,7 +945,8 @@ void mixed_batch(const fs::path& dir) {
     limits.context = OperationContext::create();
     const auto active = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
     limits.context->cancel();
-    check(std::get<DocumentError>(active.locate(0)).code==Code::cancelled &&
+    check(std::get<DocumentError>(active.plan_range(1,1,1,13)).code==Code::cancelled &&
+          std::get<DocumentError>(active.locate(0)).code==Code::cancelled &&
           std::get<DocumentError>(SchemaBatch::open(path,files,exact,limits)).code==Code::cancelled,
           "cancel batch open and lookup");
 }
