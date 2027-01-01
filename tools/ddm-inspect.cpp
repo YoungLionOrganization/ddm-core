@@ -87,6 +87,8 @@ void help(std::ostream& stream) {
               "       ddm-inspect registry FILE [--field ID | --name NAME | --type LOCAL_ID]\n"
               "       ddm-inspect sections FILE [--id ID | --dependencies [--max-references N]]\n"
               "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
+              "       ddm-inspect schema-batch DIR SCHEMA REVISION FIRST COUNT [--hex] [--max-bytes N]\n"
+              "                   --block FILE LAYOUT PHYSICAL_REVISION [--block FILE LAYOUT PHYSICAL_REVISION ...]\n"
               "       ddm-inspect schema-catalog DIR list SCHEMA REVISION [--max-entries N]\n"
               "       ddm-inspect schema-catalog DIR match FILE [--max-entries N]\n"
               "       ddm-inspect schema-catalog DIR show SCHEMA REVISION LAYOUT PHYSICAL_REVISION\n"
@@ -512,10 +514,14 @@ void print_schema_field(const ddm::SchemaFieldLayout& field) {
               << R"(,"has_default":)" << (field.default_value ? "true" : "false");
 }
 
-void print_catalog_identity(ddm::SchemaCatalogKey key, std::uint8_t mode) {
+void print_catalog_key(ddm::SchemaCatalogKey key) {
     std::cout << R"({"id":)" << key.logical.id << R"(,"revision":)" << key.logical.revision
-              << R"(,"layout_id":)" << key.layout_id << R"(,"layout_revision":)" << key.layout_revision
-              << R"(,"mode":)" << unsigned(mode);
+              << R"(,"layout_id":)" << key.layout_id << R"(,"layout_revision":)" << key.layout_revision;
+}
+
+void print_catalog_identity(ddm::SchemaCatalogKey key, std::uint8_t mode) {
+    print_catalog_key(key);
+    std::cout << R"(,"mode":)" << unsigned(mode);
 }
 
 int show_catalog_entry(ddm::SchemaCatalogKey key, const ddm::DocumentReader& reader) {
@@ -544,6 +550,86 @@ int print_catalog_list(const ddm::DocumentResult<std::vector<ddm::SchemaLayoutSu
         std::cout << R"(,"field_count":)" << item.field_count << '}';
     }
     std::cout << "]\n";
+    return 0;
+}
+
+void print_batch_segment(const ddm::SchemaBatchRange& range, const ddm::ByteView* data = nullptr) {
+    print_catalog_key(range.key);
+    std::cout << R"(,"block_index":)" << range.block_index
+              << R"(,"global_row":)" << range.global_row << R"(,"local_row":)" << range.local_row
+              << R"(,"row_count":)" << range.row_count << R"(,"offset":)" << range.offset
+              << R"(,"length":)" << range.length;
+    if (data) {
+        std::cout << R"(,"hex":)";
+        print_json_hex(data->bytes());
+    }
+    std::cout << '}';
+}
+
+int inspect_batch(int argc, char** argv) {
+    const auto valid_path = [](std::string_view path) { return !path.empty() && !path.starts_with("--"); };
+    if (argc < 11 || !valid_path(argv[2])) return usage();
+    const auto schema = identifier(argv[3]);
+    const auto revision = identifier(argv[4]);
+    const auto first = identifier(argv[5]);
+    const auto count = identifier(argv[6]);
+    if (!schema || !revision || !first || !count) return usage();
+
+    int next = 7;
+    const bool hex = std::string_view(argv[next]) == "--hex";
+    if (hex) ++next;
+    std::uint64_t max_bytes = 16ULL << 20;
+    if (std::string_view(argv[next]) == "--max-bytes") {
+        const auto limit = identifier(argv[next + 1]);
+        if (!limit || *limit > max_bytes) return usage();
+        max_bytes = *limit;
+        next += 2;
+    }
+
+    constexpr ddm::SchemaBatchLimits bounds{64, 256ULL << 20, 1'000'000, 4 * 1024 * 1024};
+    if ((argc - next) % 4 || (argc - next) / 4 > static_cast<int>(bounds.max_blocks)) return usage();
+    std::vector<ddm::SchemaBatchFile> files;
+    for (; next < argc; next += 4) {
+        if (std::string_view(argv[next]) != "--block" || !valid_path(argv[next + 1])) return usage();
+        const auto layout = identifier(argv[next + 2]);
+        const auto physical = identifier(argv[next + 3]);
+        if (!layout || !*layout || !physical || !*physical) return usage();
+        files.push_back({argv[next + 1], {{*schema, *revision}, *layout, *physical}});
+    }
+
+    ddm::ReadLimits limits;
+    limits.context = inspection_context();
+    const auto opened = ddm::SchemaBatch::open(argv[2], files, bounds, limits);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+    const auto& batch = std::get<ddm::SchemaBatch>(opened);
+    if (*count && *first >= batch.row_count()) return 3;
+
+    // Both APIs check the entire interval and aggregate byte cap before output.
+    const auto begin_report = [&] {
+        std::cout << R"({"total_rows":)" << batch.row_count() << R"(,"first":)" << *first
+                  << R"(,"count":)" << *count << R"(,"segments":[)";
+    };
+    if (hex) {
+        const auto result = batch.read_page(*first, *count, files.size(), max_bytes);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+        const auto segments = std::get<ddm::SchemaBatchPage>(result).segments();
+        begin_report();
+        for (std::size_t i = 0; i < segments.size(); ++i) {
+            if (i) std::cout << ',';
+            print_batch_segment(segments[i].range, &segments[i].data);
+        }
+    } else {
+        const auto result = batch.plan_range(*first, *count, files.size(), max_bytes);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+        const auto& ranges = std::get<std::vector<ddm::SchemaBatchRange>>(result);
+        begin_report();
+        for (std::size_t i = 0; i < ranges.size(); ++i) {
+            if (i) std::cout << ',';
+            print_batch_segment(ranges[i]);
+        }
+    }
+    std::cout << "]}\n";
+    if (!std::cout.flush()) return report({ddm::DocumentErrorCode::io_error, 0, std::nullopt});
     return 0;
 }
 
@@ -856,6 +942,7 @@ int main(int argc, char** argv) {
     if (command == "map") return inspect_map(argc, argv);
     if (command == "registry") return inspect_registry(argc, argv);
     if (command == "sections") return inspect_sections(argc, argv);
+    if (command == "schema-batch") return inspect_batch(argc, argv);
     if (command == "schema-catalog") return inspect_catalog(argc, argv);
     if (command == "schema-migrate") return migrate_schema(argc, argv);
     if (command == "schema") return inspect_schema(argc, argv);

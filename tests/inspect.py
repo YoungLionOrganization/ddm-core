@@ -365,6 +365,44 @@ def check_sections(run, root, providers):
         assert result.returncode == 2 and not result.stdout and "Usage:" in result.stderr, result
 
 
+def check_batch(run, root):
+    # 13.3.4.6. The zero-row descriptor starts at 140 in schema-catalog.md.
+    catalog = independent_catalog()
+    (root / "schema-23-4-8-1.ddm").write_bytes(catalog)
+    empty = root / "empty.ddm"
+    empty.write_bytes(catalog[140:])
+    fixed = root / "fixed.ddm"
+    fixed.write_bytes(catalog[140:158] + b"\x03" + catalog[159:] + b"\x0a\x14\x1e")
+
+    def block(path, layout=8, revision=1):
+        return ("--block", path, layout, revision)
+
+    files = block(fixed) + block(empty) + block(fixed)
+
+    def query(first, count, *options, inputs=files, exit_code=0, diagnostic=""):
+        before = {p.name: p.read_bytes() for p in root.iterdir()}
+        result = run("schema-batch", root, 23, 4, first, count, *options, *inputs)
+        assert result.returncode == exit_code, result
+        assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+        if exit_code:
+            assert not result.stdout, result
+            assert diagnostic in result.stderr if diagnostic else not result.stderr, result
+            return None
+        assert not result.stderr, result
+        return json.loads(result.stdout)
+
+    key = dict(id=23, revision=4, layout_id=8, layout_revision=1)
+    left = dict(key, block_index=0, global_row=1, local_row=1, row_count=2, offset=26, length=2)
+    right = dict(key, block_index=2, global_row=3, local_row=0, row_count=1, offset=25, length=1)
+    expected = dict(total_rows=6, first=1, count=3, segments=[left, right])
+    assert query(1, 3) == expected
+    assert query(1, 3, "--hex", "--max-bytes", 3) == dict(
+        expected, segments=[dict(left, hex="141e"), dict(right, hex="0a")])
+    query(1, 3, "--max-bytes", 2, exit_code=1, diagnostic="resource_limit")
+    assert query(6, 0) == dict(total_rows=6, first=6, count=0, segments=[])
+    query(6, 1, exit_code=3)
+
+
 def check_catalog(run, root):
     catalog = independent_catalog()
     (root / "schema-23-4-8-1.ddm").write_bytes(catalog)
@@ -795,6 +833,8 @@ def main():
                                " 02 00 00 00 02 00 01 00")
         with tempfile.TemporaryDirectory() as sections:
             check_sections(run, Path(sections), providers)
+        with tempfile.TemporaryDirectory() as batch:
+            check_batch(run, Path(batch))
         with tempfile.TemporaryDirectory() as catalog:
             check_catalog(run, Path(catalog))
         with tempfile.TemporaryDirectory() as migration:
