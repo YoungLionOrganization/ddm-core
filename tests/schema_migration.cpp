@@ -480,12 +480,13 @@ void wide_fit() {
     const RecordValueInput sibling{Type::bytes,blob};
     std::array fields{
         SchemaFieldInput{5,Type::dynamic,1,true,true,RecordValueInput{Type::dynamic,fallback},true},
-        SchemaFieldInput{7,Type::bytes,1,false,false,{},true}};
-    const std::array<Item,2> missing{{{},sibling}};
-    const std::array<Item,2> null{RecordValueInput{Type::null,{}},sibling};
-    const std::array<Item,2> actual_null{RecordValueInput{Type::dynamic,tagged},sibling};
-    const std::array<Item,2> blank{RecordValueInput{Type::dynamic,empty},sibling};
-    const std::array<Item,2> full{RecordValueInput{Type::dynamic,name},sibling};
+        SchemaFieldInput{7,Type::bytes,1,false,false,{},true},
+        SchemaFieldInput{8,Type::bytes,1,false,false,{},true}};
+    const std::array<Item,3> missing{{{},sibling,sibling}};
+    const std::array<Item,3> null{RecordValueInput{Type::null,{}},sibling,sibling};
+    const std::array<Item,3> actual_null{RecordValueInput{Type::dynamic,tagged},sibling,sibling};
+    const std::array<Item,3> blank{RecordValueInput{Type::dynamic,empty},sibling,sibling};
+    const std::array<Item,3> full{RecordValueInput{Type::dynamic,name},sibling,sibling};
     const std::array rows{RecordInput{missing},RecordInput{null},RecordInput{actual_null},
                           RecordInput{blank},RecordInput{full}};
     const std::array features{FeatureEnvelope{100,false,literal({9,8,7})}};
@@ -519,6 +520,82 @@ void wide_fit() {
                         std::get<Bytes>(result)==fitted) && !context->usage().live_allocated_bytes,
               "hybrid scratch release");
     }
+    const std::array pair{SchemaCapacityLimit{7,3},SchemaCapacityLimit{5,5}};
+    const auto partial = std::get<DocumentError>(fit_schema_fields(check_reader,pair));
+    check(partial.code==Code::constraint_violation && partial.field_id==5,"every field must grow");
+    fields[1].fixed_width = 3;
+    const auto both = std::get<Bytes>(fit_schema_fields(reader,pair));
+    check(both==encode(),"keep third overflow after hybrid batch");
+    const auto after = std::get<DocumentReader>(DocumentReader::open_memory(both));
+    const auto extents = std::get<Extents>(after.record_extents(4));
+    check(!after.validate_all() && after.schema_layout()->fields[2].width==1 &&
+          extents[1].length==3 && extents[2].offset>extents[1].offset &&
+          std::get<Cell>(after.record_field(4,8))->bytes==blob &&
+          !std::get<Cell>(after.record_field(0,5)) &&
+          std::get<Cell>(after.resolved_record_field(0,5))->bytes==literal({65,66,67,68,69,70}) &&
+          std::get<Extents>(after.record_extents(1))[0].storage==RecordStorage::null_value &&
+          std::get<Extents>(after.record_extents(2))[0].length==2 &&
+          std::get<Cell>(after.record_field(3,5))->bytes.empty(),"hybrid batch physical and logical states");
+}
+
+// 7.1.8.3. Second independent example from schema-capacity.md.
+void batch_fit(const fs::path& dir) {
+    const auto input = literal({68,68,77,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+        9,2,1,1,2,1,5,2,1,2,5,2,1,
+        17,1,3,0,0,0,1,4,3,0,0,65,66,67,68,69,70,71,
+        17,1,3,0,0,0,1,4,3,0,0,120,121,122,49,50,51,52});
+    const auto wanted = literal({68,68,77,0,1,1,2,0,1,1,1,1,1,1,17,0,0,
+        9,2,1,1,2,1,5,3,1,2,5,4,1,
+        13,0,3,0,65,66,67,0,4,0,68,69,70,71,
+        13,0,3,0,120,121,122,0,4,0,49,50,51,52});
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(input));
+    const std::array selection{SchemaCapacityLimit{2,4},SchemaCapacityLimit{1,3}};
+    auto context = OperationContext::create({.max_output_bytes=wanted.size()});
+    check(std::get<Bytes>(fit_schema_fields(source,selection,4096,context))==wanted &&
+          context->usage().output_bytes==wanted.size() && !context->usage().live_allocated_bytes,
+          "fit two independent tails with one output charge");
+    const std::array reversed{selection[1],selection[0]};
+    check(std::get<Bytes>(fit_schema_fields(source,reversed))==wanted,"order independent");
+    const auto src = dir/"batch-in", dst = dir/"batch-out";
+    write_file(src,input);
+    check(!fit_schema_fields_file(src,dst,selection) && read_file(src)==input && read_file(dst)==wanted,
+          "one fresh batch snapshot");
+    const auto collision = fit_schema_fields_file(src,dst,selection);
+    check(collision && collision->code==Code::destination_exists && read_file(dst)==wanted,"keep snapshot");
+    const auto out = dir/"batch-failure";
+    auto reject = [&](std::span<const SchemaCapacityLimit> limits, Code code, std::optional<std::uint64_t> id) {
+        ReadLimits budget;
+        budget.context = OperationContext::create();
+        const auto error = fit_schema_fields_file(src,out,limits,4096,budget);
+        check(error && error->code==code && error->field_id==id && !fs::exists(out) &&
+              !budget.context->usage().live_allocated_bytes && !budget.context->usage().output_bytes,
+              "reject entire batch before encoding");
+    };
+    reject({},Code::invalid_structure,{});
+    reject(std::array{selection[0],selection[0]},Code::invalid_structure,2);
+    reject(std::array{selection[1],SchemaCapacityLimit{9,5}},Code::invalid_structure,9);
+    reject(std::array{selection[1],SchemaCapacityLimit{2,3}},Code::constraint_violation,2);
+    for (auto budget : {OperationContext::create({.max_work=0}),
+                        OperationContext::create({.max_live_allocated_bytes=1}),
+                        OperationContext::create({.max_output_bytes=wanted.size()-1})}) {
+        check(std::get<DocumentError>(fit_schema_fields(source,selection,4096,budget)).code==
+              Code::resource_limit && !budget->usage().live_allocated_bytes,"bounded batch");
+    }
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    const auto attached = std::get<DocumentReader>(DocumentReader::open_memory(input,limits));
+    limits.context->cancel();
+    check(std::get<DocumentError>(fit_schema_fields(attached,selection)).code==Code::cancelled &&
+          std::get<DocumentError>(fit_schema_fields(source,selection,1)).code==Code::resource_limit,
+          "inherited cancellation and rewrite limit");
+    const auto other = std::get<DocumentReader>(DocumentReader::open_memory(original));
+    check(std::get<DocumentError>(fit_schema_fields(other,selection)).code==Code::unsupported_feature,
+          "reject other modes");
+    auto bad = input;
+    bad[38] = std::byte{4};
+    write_file(dir/"batch-bad",bad);
+    check(fit_schema_fields_file(dir/"batch-bad",out,selection) && !fs::exists(out) &&
+          !source.validate_all() && read_file(src)==input,"reject bad tail and retain input");
 }
 
 void independent_catalog(const fs::path& dir) {
@@ -793,5 +870,6 @@ int main(int argc, char** argv) {
     fit_files(dir);
     hybrid_fit(dir);
     wide_fit();
+    batch_fit(dir);
     fs::remove_all(dir);
 }
