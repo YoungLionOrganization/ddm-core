@@ -792,6 +792,90 @@ void reverse_catalog(const fs::path& dir) {
           Code::integrity_failure && all.back().field_count==2,"late failure and retained summaries");
 }
 
+// 7.1.9.4. Same-core blocks in two modes, with reversed descriptor order.
+void mixed_batch(const fs::path& dir) {
+    using Item = std::optional<RecordValueInput>;
+    using Row = std::optional<SchemaBatchRow>;
+    using Cell = std::optional<FieldValue>;
+    const auto path = dir/"mixed";
+    check(fs::create_directory(path),"batch directory");
+    const SchemaInfo logical{41,2};
+    const SchemaCatalogKey a{logical,7,1}, b{logical,7,2}, c{logical,9,1};
+    const auto x = literal({65}), y = literal({66}), fallback = literal({67});
+    const std::array fixed{SchemaFieldInput{4,Type::bytes,1},SchemaFieldInput{6,Type::bytes,1}};
+    const std::array hybrid{SchemaFieldInput{6,Type::bytes,2},
+        SchemaFieldInput{4,Type::bytes,2,true,false,RecordValueInput{Type::bytes,fallback}}};
+    const std::array<Item,2> pair{RecordValueInput{Type::bytes,x},RecordValueInput{Type::bytes,y}};
+    const std::array<Item,2> missing{RecordValueInput{Type::bytes,y},std::nullopt};
+    const std::array one{RecordInput{pair}};
+    const std::array two{RecordInput{missing},RecordInput{pair}};
+    auto encode = [&](bool wide, std::span<const RecordInput> rows) {
+        return std::get<Bytes>(encode_schema_records(logical,wide ? hybrid : fixed,rows,
+            wide ? SchemaLayout::hybrid_capacity : SchemaLayout::inline_fields,{1,1,1,1,1}));
+    };
+    const auto empty = encode(false,{}), narrow = encode(false,one), wide = encode(true,two);
+    check(!publish_schema_layout(path,a,empty) && !publish_schema_layout(path,b,encode(true,{})) &&
+          !publish_schema_layout(path,c,empty),"batch descriptors");
+    write_file(path/"empty",empty);
+    write_file(path/"fixed",narrow);
+    write_file(path/"wide",wide);
+    const SchemaBatchFile gap{path/"empty",a}, first{path/"fixed",a}, second{path/"wide",b};
+    const std::array files{gap,first,gap,second,SchemaBatchFile{first.path,c},gap};
+    const auto total = 3*empty.size()+2*narrow.size()+wide.size();
+    const SchemaBatchLimits exact{files.size(),total,4};
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    Row retained;
+    {
+        const auto batch = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
+        auto at = [&](std::uint64_t i) { return std::get<Row>(batch.locate(i)).value(); };
+        check(batch.row_count()==4 && at(0).block_index==1 && at(1).block_index==3 &&
+              at(1).key.layout_revision==2 && at(1).local_row==0 && at(2).local_row==1 &&
+              at(3).block_index==4 && at(3).key.layout_id==9 && !std::get<Row>(batch.locate(4)) &&
+              !std::get<Row>(batch.locate(UINT64_MAX)),"mixed row boundaries");
+        check(std::get<Cell>(at(0).record_field(4))->bytes==x &&
+              !std::get<Cell>(at(1).record_field(4)) &&
+              std::get<Cell>(at(1).resolved_record_field(4))->bytes==fallback &&
+              std::get<Cell>(at(2).record_field(4))->bytes==y,"field IDs and resolution");
+        retained = at(3);
+    }
+    check(std::get<Cell>(retained->record_field(4))->bytes==x,"row retains block after batch");
+    retained.reset();
+    check(!limits.context->usage().live_allocated_bytes,"release retained batch");
+    const std::array gaps{gap,gap};
+    const auto zero = std::get<SchemaBatch>(SchemaBatch::open(path,gaps,{2,2*empty.size(),0}));
+    check(!zero.row_count() && !std::get<Row>(zero.locate(0)),"only empty blocks");
+    auto reject = [&](std::span<const SchemaBatchFile> inputs, SchemaBatchLimits bounds, Code code) {
+        const auto failed = SchemaBatch::open(path,inputs,bounds,limits);
+        check(std::get<DocumentError>(failed).code==code && !limits.context->usage().live_allocated_bytes,
+              "failed batch releases index and readers");
+    };
+    reject({},exact,Code::invalid_structure);
+    reject(files,{5,total,4},Code::resource_limit);
+    reject(files,{6,total-1,4},Code::resource_limit);
+    reject(files,{6,total,3},Code::resource_limit);
+    reject(files,{6,total,4,1},Code::resource_limit);
+    auto bad = files;
+    bad.back().key = b;
+    reject(bad,exact,Code::integrity_failure);
+    bad.back().key = {{41,3},7,1};
+    reject(bad,exact,Code::constraint_violation);
+    bad.back().key = {logical,7,0};
+    reject(bad,exact,Code::invalid_structure);
+    bad.back().key = {logical,7,3};
+    reject(bad,exact,Code::constraint_violation);
+    fs::copy_file(path/"schema-41-2-7-1.ddm",path/"schema-41-2-7-3.ddm");
+    reject(bad,exact,Code::integrity_failure);
+    limits.context = OperationContext::create({.max_live_allocated_bytes=1});
+    reject(files,exact,Code::resource_limit);
+    limits.context = OperationContext::create();
+    const auto active = std::get<SchemaBatch>(SchemaBatch::open(path,files,exact,limits));
+    limits.context->cancel();
+    check(std::get<DocumentError>(active.locate(0)).code==Code::cancelled &&
+          std::get<DocumentError>(SchemaBatch::open(path,files,exact,limits)).code==Code::cancelled,
+          "cancel batch open and lookup");
+}
+
 void independent_catalog(const fs::path& dir) {
     // ddm-conformance/fixtures/schema-catalog.md. The only source changes
     // are revision 3, one record and its UINT payload. Revision 4 uses the
@@ -853,6 +937,10 @@ void independent_catalog(const fs::path& dir) {
     check(row && row->local_row==0 && row->key.layout_id==8 &&
           std::get<std::optional<FieldValue>>(row->record_field(1))->bytes==literal({42}),
           "independent batch row");
+    write_file(dir/"invalid-bool",invalid);
+    const std::array damaged{files[0],SchemaBatchFile{dir/"invalid-bool",files[0].key}};
+    check(std::get<DocumentError>(SchemaBatch::open(dir,damaged,{2,2*output.size(),2})).code==
+          broken.validate_all()->code,"late invalid row fails batch");
     fs::copy_file(entry, dir / "schema-23-4-8-2.ddm");
     const auto mismatch = preview_schema_file(src, dir, {{23,4},8,2});
     check(std::get<DocumentError>(mismatch).code == Code::integrity_failure, "catalog key mismatch");
@@ -1149,6 +1237,7 @@ int main(int argc, char** argv) {
     check(fs::create_directory(dir), "fresh test directory");
     transaction(dir);
     independent_catalog(dir);
+    mixed_batch(dir);
     reverse_catalog(dir);
     catalog_inventory(dir);
     failures(dir);
