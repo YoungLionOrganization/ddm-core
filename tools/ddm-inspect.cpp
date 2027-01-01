@@ -4,6 +4,7 @@
 #include "ddm/document.hpp"
 #include "ddm/binary.hpp"
 #include "ddm/revisions.hpp"
+#include "ddm/schema.hpp"
 #include "ddm/storage.hpp"
 #include "ddm/writer.hpp"
 
@@ -81,6 +82,7 @@ int report(const ddm::DocumentError& error) {
 
 void help(std::ostream& stream) {
     stream << "Usage: ddm-inspect validate FILE [--full] | analyze FILE [--json] | inspect FILE\n"
+              "       ddm-inspect schema FILE [--row INDEX | --growth MAX_CAPACITY MAX_ADDED_SLOT_BYTES]\n"
               "       ddm-inspect field FILE ID | element FILE INDEX | record FILE INDEX ID [--resolved]\n"
               "       ddm-inspect nested-field FILE PARENT_ID ID | element-field FILE INDEX ID\n"
               "       ddm-inspect blob-range FILE OFFSET LENGTH | blob-extract FILE OFFSET LENGTH\n"
@@ -108,6 +110,89 @@ std::optional<std::uint64_t> identifier(std::string_view argument) {
         return std::nullopt;
     }
     return id;
+}
+
+int inspect_schema(int argc, char** argv) {
+    std::optional<std::uint64_t> row;
+    std::optional<ddm::SchemaGrowthBudget> budget;
+    if (argc == 5 && std::string_view(argv[3]) == "--row") {
+        row = identifier(argv[4]);
+        if (!row) return usage();
+    } else if (argc == 6 && std::string_view(argv[3]) == "--growth") {
+        const auto capacity = identifier(argv[4]);
+        const auto slots = identifier(argv[5]);
+        ddm::SchemaGrowthBudget limits{};
+        if (!capacity || !slots ||
+            ddm::narrow_to_size(*capacity, limits.max_capacity) != ddm::BinaryError::none ||
+            ddm::narrow_to_size(*slots, limits.max_added_slot_bytes) != ddm::BinaryError::none)
+            return usage();
+        budget = limits;
+    } else if (argc != 3) {
+        return usage();
+    }
+
+    const auto opened = ddm::DocumentReader::open_file(argv[2]);
+    if (const auto* error = std::get_if<ddm::DocumentError>(&opened)) return report(*error);
+    const auto& reader = std::get<ddm::DocumentReader>(opened);
+    const auto layout = reader.schema_layout();
+    if (!layout || reader.profile() != ddm::Profile::schema || reader.version() != ddm::FormatVersion{1, 1})
+        return report({ddm::DocumentErrorCode::unsupported_feature, 0, std::nullopt});
+
+    // Complete all fallible reader operations before emitting the first byte.
+    const auto rows = reader.info().entry_count;
+    std::vector<ddm::RecordFieldExtent> extents;
+    std::optional<ddm::SchemaGrowthPreview> growth;
+    if (budget) {
+        // The preview validates every record during its own scan.
+        constexpr std::size_t max_report_bytes = 64 * 1024 * 1024;
+        auto result = ddm::preview_schema_overflows(reader, *budget, max_report_bytes);
+        if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+        growth = std::get<ddm::SchemaGrowthPreview>(std::move(result));
+    } else {
+        if (const auto error = reader.validate_all()) return report(*error);
+        if (row) {
+            if (*row >= rows) return 3;
+            auto result = reader.record_extents(*row);
+            if (const auto* error = std::get_if<ddm::DocumentError>(&result)) return report(*error);
+            extents = std::get<std::vector<ddm::RecordFieldExtent>>(std::move(result));
+        }
+    }
+
+    std::cout << R"({"id":)" << layout->logical.id << R"(,"revision":)" << layout->logical.revision
+              << R"(,"mode":)" << unsigned(layout->mode) << R"(,"rows":)" << rows;
+    if (row) std::cout << R"(,"row":)" << *row;
+    if (growth) {
+        std::cout << R"(,"added_slot_bytes":)" << growth->added_slot_bytes
+                  << R"(,"removed_tail_bytes":)" << growth->removed_tail_bytes
+                  << R"(,"projected_bytes":)" << growth->projected_bytes;
+    }
+    std::cout << R"(,"fields":[)";
+    for (std::size_t i = 0; i < layout->fields.size(); ++i) {
+        const auto& field = layout->fields[i];
+        if (i) std::cout << ',';
+        std::cout << R"({"id":)" << field.id << R"(,"type_id":)" << field.type_id
+                  << R"(,"width":)" << field.width << R"(,"flags":)" << field.flags
+                  << R"(,"has_default":)" << (field.default_value ? "true" : "false");
+        if (row) {
+            const auto& cell = extents[i];
+            if (cell.storage == ddm::RecordStorage::payload) {
+                std::cout << R"(,"storage":"payload","offset":)" << cell.offset
+                          << R"(,"length":)" << cell.length;
+            } else {
+                std::cout << (cell.storage == ddm::RecordStorage::missing
+                    ? R"(,"storage":"missing")" : R"(,"storage":"null")");
+            }
+        }
+        if (growth) {
+            const auto& estimate = growth->fields()[i];
+            std::cout << R"(,"proposed_capacity":)" << estimate.proposed_capacity
+                      << R"(,"overflow_count":)" << estimate.overflow_count
+                      << R"(,"tail_bytes":)" << estimate.tail_bytes;
+        }
+        std::cout << '}';
+    }
+    std::cout << "]}\n";
+    return 0;
 }
 
 void print_value(ddm::ValueType type, std::span<const std::byte> bytes) {
@@ -283,6 +368,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto command = argc >= 2 ? std::string_view(argv[1]) : std::string_view{};
+    if (command == "schema") return inspect_schema(argc, argv);
     if (argc == 4 && command == "snapshot") {
         if (const auto error = ddm::copy_snapshot_file(argv[2], argv[3])) {
             return report(*error);

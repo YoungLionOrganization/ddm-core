@@ -87,8 +87,8 @@ $(TEST_TARGETS):
 .PHONY: all
 all: ddm-inspect
 
-ddm-inspect: tools/ddm-inspect.cpp src/revisions.cpp $(DOCUMENT_SRCS) src/storage.cpp src/profile_writer.cpp src/writer.cpp include/ddm/writer.hpp include/ddm/storage.hpp include/ddm/binary.hpp include/ddm/floating.hpp include/ddm/document.hpp include/ddm/revisions.hpp include/ddm/context.hpp src/error_boundary.hpp src/header.hpp src/width_plan.hpp src/list_registry.hpp src/list_scratch.hpp src/packed_bits.hpp src/blob_codec.hpp src/stream_io.hpp src/revision_buffer.hpp src/reencode.hpp include/ddm/compression.hpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude tools/ddm-inspect.cpp src/revisions.cpp $(DOCUMENT_SRCS) src/storage.cpp src/profile_writer.cpp src/writer.cpp $(LDFLAGS) $(LDLIBS) -o $@
+ddm-inspect: include/ddm/schema.hpp tools/ddm-inspect.cpp src/revisions.cpp $(SCHEMA_SRCS) include/ddm/writer.hpp include/ddm/storage.hpp include/ddm/binary.hpp include/ddm/floating.hpp include/ddm/document.hpp include/ddm/revisions.hpp include/ddm/context.hpp src/error_boundary.hpp src/header.hpp src/width_plan.hpp src/list_registry.hpp src/list_scratch.hpp src/packed_bits.hpp src/blob_codec.hpp src/stream_io.hpp src/revision_buffer.hpp src/reencode.hpp include/ddm/compression.hpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude tools/ddm-inspect.cpp src/revisions.cpp $(SCHEMA_SRCS) $(LDFLAGS) $(LDLIBS) -o $@
 
 .PHONY: test-inspect
 test-inspect: ddm-inspect

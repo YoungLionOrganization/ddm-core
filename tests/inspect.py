@@ -236,6 +236,18 @@ def main():
         path.write_bytes(schema)
         info = json.loads(run("analyze", path, "--json").stdout)
         assert info["schema"] == {"id": 1, "revision": 2}
+        # 13.3.4.1. Independent ddm-conformance fixtures/schema-defaults.md.
+        description = run("schema", path)
+        assert description.returncode == 0 and not description.stderr, description
+        field_info = {"id": 7, "type_id": 3, "width": 1, "flags": 7, "has_default": True}
+        assert json.loads(description.stdout) == {
+            "id": 1, "revision": 2, "mode": 7, "rows": 2, "fields": [field_info]}
+        for index, state in enumerate(("missing", "null")):
+            row = json.loads(run("schema", path, "--row", index).stdout)
+            assert row["row"] == index and row["fields"] == [dict(field_info, storage=state)]
+        absent = run("schema", path, "--row", 2)
+        assert absent.returncode == 3 and not absent.stdout and not absent.stderr
+        assert path.read_bytes() == schema
         assert run("record", path, 0, 7).returncode == 3
         assert run("record", path, 0, 7, "--resolved").stdout == "UINT 1 bytes 2a\n"
         assert run("record", path, 1, 7, "--resolved").stdout == "NULL 0 bytes\n"
