@@ -1017,6 +1017,11 @@ void independent_catalog(const fs::path& dir) {
     check(ranges.size()==1 && ranges[0].offset==25 && ranges[0].length==1 &&
           ranges[0].key.layout_id==8 && ranges[0].key.layout_revision==1 &&
           read_file(dst)[ranges[0].offset]==std::byte{42},"independent batch byte range");
+    // 7.1.9.6. Read the literal UINT directly from the retained block.
+    const auto page = std::get<SchemaBatchPage>(batch.read_page(0,1,1,1));
+    check(page.segments().size()==1 && page.segments()[0].range.key.layout_id==8 &&
+          page.segments()[0].range.offset==25 && page.segments()[0].data.read_uint_le(0,1)==42,
+          "independent retained batch page");
     write_file(dir/"invalid-bool",invalid);
     const std::array damaged{files[0],SchemaBatchFile{dir/"invalid-bool",files[0].key}};
     check(std::get<DocumentError>(SchemaBatch::open(dir,damaged,{2,2*output.size(),2})).code==

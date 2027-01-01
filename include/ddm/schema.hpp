@@ -210,6 +210,24 @@ struct SchemaBatchRange {
     std::uint64_t length;
 };
 
+struct SchemaBatchSegment {
+    SchemaBatchRange range;
+    ByteView data;
+};
+
+// Move-only page. A copied ByteView retains its bytes independently.
+class SchemaBatchPage {
+public:
+    [[nodiscard]] std::span<const SchemaBatchSegment> segments() const & noexcept { return segments_; }
+    std::span<const SchemaBatchSegment> segments() const && = delete;
+
+private:
+    friend class SchemaBatch;
+    SchemaBatchPage() = default;
+    OperationContext::AllocationLease storage_;
+    std::vector<SchemaBatchSegment> segments_;
+};
+
 // Open exact catalog bindings in input order. Keep the directory stable
 // during open and the files unchanged for the lifetime of all reader copies.
 class SchemaBatch {
@@ -230,7 +248,15 @@ public:
         std::uint64_t first, std::uint64_t count, std::size_t max_segments,
         std::uint64_t max_bytes) const;
 
+    // Read complete record frames after checking the entire plan.
+    [[nodiscard]] DocumentResult<SchemaBatchPage> read_page(
+        std::uint64_t first, std::uint64_t count, std::size_t max_segments,
+        std::uint64_t max_bytes) const;
+
 private:
+    [[nodiscard]] DocumentResult<std::vector<SchemaBatchRange>> make_plan(
+        std::uint64_t first, std::uint64_t count, std::size_t max_segments,
+        std::uint64_t max_bytes, OperationContext::AllocationLease& storage) const;
     SchemaBatch() = default;
     struct Block {
         std::uint64_t end;

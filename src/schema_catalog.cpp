@@ -405,6 +405,13 @@ DocumentResult<std::optional<SchemaBatchRow>> SchemaBatch::locate(std::uint64_t 
 
 DocumentResult<std::vector<SchemaBatchRange>> SchemaBatch::plan_range(
     std::uint64_t first, std::uint64_t count, std::size_t max_segments, std::uint64_t max_bytes) const {
+    OperationContext::AllocationLease storage;
+    return make_plan(first, count, max_segments, max_bytes, storage);
+}
+
+DocumentResult<std::vector<SchemaBatchRange>> SchemaBatch::make_plan(
+    std::uint64_t first, std::uint64_t count, std::size_t max_segments, std::uint64_t max_bytes,
+    OperationContext::AllocationLease& storage) const {
     using Plan = std::vector<SchemaBatchRange>;
     return detail::translate_document_result([&]() -> DocumentResult<Plan> {
         detail::context_checkpoint(context_);
@@ -436,6 +443,7 @@ DocumentResult<std::vector<SchemaBatchRange>> SchemaBatch::plan_range(
             return error(Code::resource_limit);
         auto [status, lease] = OperationContext::AllocationLease::acquire(context_, bytes);
         detail::require_status(status);
+        storage = std::move(lease);
         Plan ranges;
         ranges.reserve(segments);
         cursor = first;
@@ -461,6 +469,37 @@ DocumentResult<std::vector<SchemaBatchRange>> SchemaBatch::plan_range(
         }
         detail::context_checkpoint(context_);
         return ranges;
+    });
+}
+
+DocumentResult<SchemaBatchPage> SchemaBatch::read_page(
+    std::uint64_t first, std::uint64_t count, std::size_t max_segments, std::uint64_t max_bytes) const {
+    return detail::translate_document_result([&]() -> DocumentResult<SchemaBatchPage> {
+        OperationContext::AllocationLease plan_storage;
+        const auto plan = make_plan(first, count, max_segments, max_bytes, plan_storage);
+        if (const auto* problem = std::get_if<DocumentError>(&plan)) return *problem;
+        const auto& ranges = std::get<std::vector<SchemaBatchRange>>(plan);
+        SchemaBatchPage page;
+        if (ranges.empty()) return page;
+
+        std::size_t bytes = 0;
+        if (checked_mul(ranges.size(), sizeof(SchemaBatchSegment), bytes) != BinaryError::none)
+            return error(Code::resource_limit);
+        auto [status, lease] = OperationContext::AllocationLease::acquire(context_, bytes);
+        detail::require_status(status);
+        page.storage_ = std::move(lease);
+        page.segments_.reserve(ranges.size());
+        for (const auto& range : ranges) {
+            if (context_) detail::require_status(context_->charge_work(1), range.offset);
+            std::size_t length = 0;
+            if (narrow_to_size(range.length, length) != BinaryError::none)
+                return error(Code::resource_limit);
+            auto view = blocks_[range.block_index].reader.byte_view(range.offset, length);
+            if (const auto* problem = std::get_if<DocumentError>(&view)) return *problem;
+            page.segments_.push_back({range, std::get<ByteView>(std::move(view))});
+        }
+        detail::context_checkpoint(context_);
+        return page;
     });
 }
 
