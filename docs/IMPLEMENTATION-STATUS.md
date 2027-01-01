@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-87 MAP inspection CLI (13.3.4.5)
+
+At `7b555d990ebec96c1385c4c0cccb3a0d8ae362506c4acee15675de989dc6aa5e`,
+[ddm-inspect map](MAP-INSPECTION.md) lists stored keys and selects
+pairs by position or scalar identity in StandardDDM 1.1 fields and
+StandardDDM or PackedDDM 1.1 list elements. It preserves stored widths
+and registered value type IDs.
+
 ### DDM-86 Document-local registry CLI (13.3.4.4)
 
 At `7a23b704fc4fb7decc7acab416d19712b437f3afea785777938f50abd45564b9`,

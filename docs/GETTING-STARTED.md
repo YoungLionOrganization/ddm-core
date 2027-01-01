@@ -349,6 +349,9 @@ the target. Serialize writes and control the target directory.
 
 ```sh
 ddm-inspect analyze input.ddm --json
+ddm-inspect map sample.ddm --field 1
+ddm-inspect map sample.ddm --field 1 --key UINT 0100
+ddm-inspect map list.ddm --element 0 --at 2
 ddm-inspect registry input.ddm
 ddm-inspect registry input.ddm --field 2
 ddm-inspect registry input.ddm --name age
@@ -367,6 +370,11 @@ ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm --stream
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
+
+Use [MAP inspection](MAP-INSPECTION.md) to list keys in stored order
+or select a pair by position or typed key. A UINT query for 0100 also
+matches 01. The response preserves the stored key bytes. The command
+validates the entire document before reporting a match or absence.
 
 Use [registry inspection](REGISTRY-INSPECTION.md) for StandardDDM
 field or list roots and PackedDDM lists. It validates the full document

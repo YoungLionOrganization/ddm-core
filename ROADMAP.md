@@ -818,14 +818,15 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 13.3.4.2 List, match and inspect verified schema catalog entries from the CLI — [Architecture L3641–L3642](ARCHITECTURE.md#L3641-L3642)
     - [x] 13.3.4.3 Inspect ContainerDDM section directories and dependencies from the CLI — [Architecture L3643–L3644](ARCHITECTURE.md#L3643-L3644)
     - [x] 13.3.4.4 Inspect document-local field and custom type registries from the CLI — [Architecture L3645–L3646](ARCHITECTURE.md#L3645-L3646)
-  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3647–L3649](ARCHITECTURE.md#L3647-L3649)
-    - [x] 13.3.5.1 Preview and publish verified SchemaDDM catalog migrations from the CLI — [Architecture L3650–L3651](ARCHITECTURE.md#L3650-L3651)
-  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3652–L3654](ARCHITECTURE.md#L3652-L3654)
+    - [x] 13.3.4.5 Inspect MAP keys and select pairs by position or typed identity from the CLI — [Architecture L3647–L3648](ARCHITECTURE.md#L3647-L3648)
+  - [ ] 13.3.5 Provide safe snapshot/delta/blob and migration operations — [Architecture L3649–L3651](ARCHITECTURE.md#L3649-L3651)
+    - [x] 13.3.5.1 Preview and publish verified SchemaDDM catalog migrations from the CLI — [Architecture L3652–L3653](ARCHITECTURE.md#L3652-L3653)
+  - [ ] 13.3.6 Define ABI/API evolution and language-binding boundary — [Architecture L3654–L3656](ARCHITECTURE.md#L3654-L3656)
 
 
 ## 14. Testing, performance and release
 
-- [ ] 14.1 Verification: local tests, properties, fuzzing and fault injection — [Architecture L3657–L3659](ARCHITECTURE.md#L3657-L3659)
+- [ ] 14.1 Verification: local tests, properties, fuzzing and fault injection — [Architecture L3659–L3660](ARCHITECTURE.md#L3659-L3660)
   - [x] 14.1.1 Maintain existing binary, document, transform, integer, decimal, view, lazy, blob, revisions and CLI test infrastructure — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3661–L3665](ARCHITECTURE.md#L3661-L3665)
   - [x] 14.1.2 Maintain parser fuzz target, sanitizers and installed consumer test — baseline evidence: tests; CMakeLists.txt; Makefile — [Architecture L3667–L3671](ARCHITECTURE.md#L3667-L3671)
   - [ ] 14.1.3 Build positive/negative tests per requirement and layout — [Architecture L3673–L3677](ARCHITECTURE.md#L3673-L3677)

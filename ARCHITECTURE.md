@@ -3644,6 +3644,8 @@ Use same public reader logic; distinguish missing from error and expose exact lo
 [DDM-85 evidence](docs/SECTION-INSPECTION.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
 ##### 13.3.4.4. Inspect document-local field and custom type registries from the CLI
 [DDM-86 evidence](docs/REGISTRY-INSPECTION.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
+##### 13.3.4.5. Inspect MAP keys and select pairs by position or typed identity from the CLI
+[DDM-87 evidence](docs/MAP-INSPECTION.md) covers tools/ddm-inspect.cpp and tests/inspect.py.
 #### 13.3.5. Provide safe snapshot/delta/blob and migration operations
 Require explicit output/overwrite and keys; validate before publishing; no implicit network or execution.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
@@ -3655,9 +3657,7 @@ Avoid host-specific wire assumptions; consider stable C ABI or binding adapters 
 
 ## 14. Testing, performance and release
 ### 14.1. Verification: local tests, properties, fuzzing and fault injection
-
 **Implementation/evidence surface:** tests; CMakeLists.txt; Makefile.
-
 #### 14.1.1. Maintain existing binary, document, transform, integer, decimal, view, lazy, blob, revisions and CLI test infrastructure
 
 Do not remove or weaken tests to make CI pass.
