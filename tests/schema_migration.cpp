@@ -652,6 +652,71 @@ void batch_fit(const fs::path& dir) {
           !fs::exists(out),"reject collisions and already inline documents");
 }
 
+// 7.1.9.2. Same-core descriptors exercise multiple modes and sparse identities.
+void catalog_inventory(const fs::path& dir) {
+    using Inventory = std::vector<SchemaLayoutSummary>;
+    const auto path = dir/"inventory";
+    const SchemaInfo logical{23,4};
+    auto list = [&](std::size_t entries, std::size_t matches, ReadLimits limits = {}) {
+        return list_schema_layouts(path,logical,entries,matches,4096,limits);
+    };
+    check(std::get<DocumentError>(list(0,0)).code==Code::io_error,"missing inventory directory");
+    check(fs::create_directory(path) && std::get<Inventory>(list(0,0)).empty(),"empty inventory");
+    std::size_t names = 0;
+    for (const auto* name : {"schema-23-4-0-1.ddm","schema-23-4-02-1.ddm","schema-23-4-2-01.ddm",
+                             "schema-23-4-18446744073709551616-1.ddm","schema-23-4-2-3.ddm.tmp",
+                             "schema-23-4-+2-1.ddm","schema-23-4-2-1-1.ddm",
+                             "schema-23-40-2-3.ddm","schema-24-4-2-3.ddm"}) {
+        write_file(path/name,literal({0}));
+        ++names;
+    }
+    check(std::get<Inventory>(list(names,0)).empty(),"exclude noncanonical and unrelated files");
+    const std::array fields{SchemaFieldInput{1,Type::bytes,3},SchemaFieldInput{9,Type::bytes,2}};
+    const auto fixed = std::get<Bytes>(encode_schema_records(logical,std::span{fields}.first(1),{},
+        SchemaLayout::inline_fields,{1,1,1,1,1}));
+    const auto hybrid = std::get<Bytes>(encode_schema_records(logical,fields,{},
+        SchemaLayout::hybrid_capacity,{1,1,1,1,1}));
+    auto add = [&](std::uint64_t id, std::uint64_t rev, const Bytes& bytes) {
+        check(!publish_schema_layout(path,{logical,id,rev},bytes),"publish inventory control");
+        ++names;
+    };
+    add(UINT64_MAX,UINT64_MAX,hybrid);
+    add(10,1,fixed);
+    add(2,10,hybrid);
+    add(2,2,fixed);
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    const auto all = std::get<Inventory>(list(names,4,limits));
+    check(all.size()==4 && all[0].key.logical.id==23 && all[0].key.logical.revision==4 &&
+          all[0].key.layout_id==2 && all[0].key.layout_revision==2 &&
+          all[0].mode==5 && all[0].field_count==1 && all[1].key.layout_id==2 &&
+          all[1].key.layout_revision==10 && all[1].mode==12 && all[1].field_count==2 &&
+          all[2].key.layout_id==10 && all[3].key.layout_id==UINT64_MAX &&
+          all[3].key.layout_revision==UINT64_MAX && !limits.context->usage().live_allocated_bytes,
+          "numeric inventory and released readers");
+    check(std::get<DocumentError>(list(names-1,4)).code==Code::resource_limit &&
+          std::get<DocumentError>(list(names,3)).code==Code::resource_limit &&
+          std::get<DocumentError>(list_schema_layouts(path,logical,names,4,1)).code==Code::resource_limit,
+          "scan, match and file limits");
+    limits.context->cancel();
+    check(std::get<DocumentError>(list(names,4,limits)).code==Code::cancelled,"inventory cancellation");
+    for (auto context : {OperationContext::create({.max_work=names}),
+                         OperationContext::create({.max_live_allocated_bytes=sizeof(SchemaLayoutSummary)})}) {
+        limits.context = context;
+        check(std::get<DocumentError>(list(names,4,limits)).code==Code::resource_limit &&
+              !context->usage().live_allocated_bytes,"bounded inventory and released scratch");
+    }
+    const auto older = path/"schema-23-4-2-2.ddm";
+    write_file(older,read_file(path/"schema-23-4-10-1.ddm"));
+    const auto latest = std::get<std::optional<SchemaCatalogMatch>>(
+        open_latest_schema_layout(path,logical,2,names));
+    check(latest && latest->key.layout_revision==10 &&
+          std::get<DocumentError>(list(names,4)).code==Code::integrity_failure &&
+          all[0].key.layout_revision==2 && all[0].field_count==1,"bad history invalidates only inventory");
+    fs::create_directory(path/"schema-23-4-1-1.ddm");
+    check(std::get<DocumentError>(list(names+1,5)).code==Code::io_error,"nonregular inventory entry");
+}
+
 void independent_catalog(const fs::path& dir) {
     // ddm-conformance/fixtures/schema-catalog.md. The only source changes
     // are revision 3, one record and its UINT payload. Revision 4 uses the
@@ -989,6 +1054,7 @@ int main(int argc, char** argv) {
     check(fs::create_directory(dir), "fresh test directory");
     transaction(dir);
     independent_catalog(dir);
+    catalog_inventory(dir);
     failures(dir);
     nested(dir);
     boundaries(dir);
