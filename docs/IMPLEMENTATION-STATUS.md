@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-86 Document-local registry CLI (13.3.4.4)
+
+At `7a23b704fc4fb7decc7acab416d19712b437f3afea785777938f50abd45564b9`,
+[ddm-inspect registry](REGISTRY-INSPECTION.md) lists field declarations
+and custom type definitions after full validation. It supports field ID,
+exact name and custom local type ID queries in the current document.
+
 ### DDM-85 ContainerDDM section inspection CLI (13.3.4.3)
 
 At `853e10c0825491cb2c55ebca0a6b14365b5998e506d175d382340ff498ecd62f`,

@@ -349,6 +349,10 @@ the target. Serialize writes and control the target directory.
 
 ```sh
 ddm-inspect analyze input.ddm --json
+ddm-inspect registry input.ddm
+ddm-inspect registry input.ddm --field 2
+ddm-inspect registry input.ddm --name age
+ddm-inspect registry custom.ddm --type 300
 ddm-inspect sections archive.ddm
 ddm-inspect sections archive.ddm --id 7
 ddm-inspect sections archive.ddm --dependencies --max-references 500
@@ -363,6 +367,12 @@ ddm-inspect delta-create snapshot.ddm revised.ddm change.ddm --stream
 ddm-inspect delta-apply snapshot.ddm change.ddm restored.ddm
 ddm-inspect delta-compact snapshot.ddm final.ddm first.ddm second.ddm
 ```
+
+Use [registry inspection](REGISTRY-INSPECTION.md) for StandardDDM
+field or list roots and PackedDDM lists. It validates the full document
+and reports declarations, including fields without a stored value.
+Name queries return every match. Use a custom type's local number with
+`--type` to see its namespace, stable identity, revision and base type.
 
 Use [section inspection](SECTION-INSPECTION.md) to list ContainerDDM
 directory entries or find an ID without opening children. The
