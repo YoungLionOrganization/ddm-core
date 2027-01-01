@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-78 Batch record ranges (7.1.9.5)
+
+At `dd5c6954fb40dbb29321a9d709bd770d0d7c9edf498c31818628e47b8d08f007`,
+[range planning](SCHEMA-BATCH-RANGES.md) maps a global row interval
+to complete records in separate files under segment and byte limits.
+Mixed layouts within one document remain open.
+
 ### DDM-77 Mixed-layout file batches (7.1.9.4)
 
 At `14b330d7a52e51fa249ccff55e18a7336d925df393439a9789431f74fdc162a9`,

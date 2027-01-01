@@ -2029,14 +2029,14 @@ Reuse 4.2; test records of same logical schema under different physical layouts.
 [DDM-76 evidence](docs/SCHEMA-REVERSE-LOOKUP.md) covers full descriptor comparison, ambiguous matches and invalid rows.
 ##### 7.1.9.4. Read an ordered batch of separately stored blocks with exact physical keys
 [DDM-77 evidence](docs/SCHEMA-BATCH.md) covers mixed modes, cumulative row lookup, validated bindings and retained readers.
+##### 7.1.9.5. Plan bounded physical record ranges across verified batch files
+[DDM-78 evidence](docs/SCHEMA-BATCH-RANGES.md) covers absolute frame boundaries, empty blocks and aggregate limits.
 ## 8. PackedDDM
 ### 8.1. PackedDDM (0x03) — sequences and optimizer
 **Implementation/evidence surface:** src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp.
-
 #### 8.1.1. Read/write fixed, variable, adaptive and fixed record arrays
 Shared type and stride/length; checked count times width; block counts sum exactly.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
-
 #### 8.1.2. Read/write RLE, dictionary and UINT bit packing for supported widths
 Validate run totals, dictionary indices, bit extent and padding according to format.
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.

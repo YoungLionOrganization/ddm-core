@@ -485,12 +485,13 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 7.1.9.2 Enumerate and validate all physical layouts for one logical schema revision — [Architecture L2026–L2027](ARCHITECTURE.md#L2026-L2027)
     - [x] 7.1.9.3 Resolve all verified physical catalog matches for a SchemaDDM block — [Architecture L2028–L2029](ARCHITECTURE.md#L2028-L2029)
     - [x] 7.1.9.4 Read an ordered batch of separately stored blocks with exact physical keys — [Architecture L2030–L2031](ARCHITECTURE.md#L2030-L2031)
+    - [x] 7.1.9.5 Plan bounded physical record ranges across verified batch files — [Architecture L2032–L2033](ARCHITECTURE.md#L2032-L2033)
 
 
 ## 8. PackedDDM
 
-- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2033–L2034](ARCHITECTURE.md#L2033-L2034)
-  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2036–L2038](ARCHITECTURE.md#L2036-L2038)
+- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2035–L2036](ARCHITECTURE.md#L2035-L2036)
+  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2037–L2039](ARCHITECTURE.md#L2037-L2039)
   - [x] 8.1.2 Read/write RLE, dictionary and UINT bit packing for supported widths — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2040–L2042](ARCHITECTURE.md#L2040-L2042)
   - [x] 8.1.3 Produce exact independent fixed-sequence writer fixture — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2044–L2046](ARCHITECTURE.md#L2044-L2046)
   - [x] 8.1.4 Repack bounded sequences in one pass and expose UINT layout choice — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2048–L2050](ARCHITECTURE.md#L2048-L2050)
