@@ -448,6 +448,27 @@ void hybrid_fit(const fs::path& dir) {
           !std::get<Cell>(output.record_field(1,9)) &&
           std::get<Cell>(output.resolved_record_field(1,9))->bytes==literal({42}),
           "stored and resolved hybrid values");
+    auto duplicate = fit_schema_block_file(from,to,5,3);
+    check(duplicate && duplicate->code==Code::destination_exists && read_file(to)==wanted,
+          "hybrid no overwrite");
+    check(std::get<DocumentError>(fit_schema_block(reader,5,2)).code==Code::constraint_violation &&
+          std::get<DocumentError>(fit_schema_block(reader,9,42)).code==Code::constraint_violation &&
+          std::get<DocumentError>(fit_schema_block(output,5,20)).code==Code::constraint_violation &&
+          std::get<DocumentError>(fit_schema_block(reader,99,3)).code==Code::invalid_structure,
+          "short ceiling, missing column values, already fitted and unknown ID");
+    const auto invalid = dir/"hybrid-invalid", absent = dir/"hybrid-absent";
+    for (auto index : {25u,33u,37u}) {
+        auto bad = input;
+        bad[index] |= std::byte{128};
+        write_file(invalid,bad);
+        check(fit_schema_block_file(invalid,absent,5,3) && !fs::exists(absent) &&
+              read_file(invalid)==bad,"reject reserved flags, bitmap and offset before publication");
+    }
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    limits.context->cancel();
+    const auto cancelled = fit_schema_block_file(from,absent,5,3,4096,limits);
+    check(cancelled && cancelled->code==Code::cancelled && !fs::exists(absent),"hybrid cancelled");
 }
 
 // 7.1.8.2. Local controls with independent metadata widths.
@@ -487,6 +508,17 @@ void wide_fit() {
     check(std::get<Extents>(check_reader.record_extents(1))[0].storage==RecordStorage::null_value &&
           std::get<Extents>(check_reader.record_extents(2))[0].storage==RecordStorage::payload &&
           std::get<Extents>(check_reader.record_extents(2))[0].length==2,"two physical null forms");
+    auto bounded = OperationContext::create();
+    const auto table = fields.size()*(sizeof(SchemaFieldInput)+sizeof(Bytes));
+    check(std::get<DocumentError>(fit_schema_block(reader,5,5,table+fallback.size()-1,bounded)).code==
+          Code::resource_limit && !bounded->usage().live_allocated_bytes,"bound dynamic default storage");
+    for (auto cap : {4u,5u}) {
+        auto context = OperationContext::create();
+        auto result = fit_schema_block(reader,5,cap,4096,context);
+        check((cap==4 ? std::get<DocumentError>(result).code==Code::constraint_violation :
+                        std::get<Bytes>(result)==fitted) && !context->usage().live_allocated_bytes,
+              "hybrid scratch release");
+    }
 }
 
 void independent_catalog(const fs::path& dir) {
