@@ -196,6 +196,28 @@ void exercise_blob_splice(const std::filesystem::path& directory) {
     std::filesystem::remove(source);
 }
 
+void exercise_streamed_ranges(const std::filesystem::path& directory) {
+    if (!aes_gcm_available()) return;
+    const auto base = directory / "ranges-base.ddm";
+    const auto target = directory / "ranges-revised.ddm";
+    const auto delta = directory / "ranges-delta.ddm";
+    const auto restored = directory / "ranges-restored.ddm";
+    std::string body(80'000, 'a');
+    write_bytes(base, document(body));
+    body.front() = 'X';
+    body.back() = 'Y';
+    const auto revised = document(body);
+    write_bytes(target, revised);
+    check(!create_delta_file_streaming(base, target, delta), "stream distant replacements");
+    check(std::filesystem::file_size(delta) == 163, "omit the unchanged 79998-byte gap");
+    {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_file(delta));
+        check(reader.info().entry_count == 2, "separate distant replacements");
+    }
+    check(!apply_delta_file(base, delta, restored) && read_bytes(restored) == revised,
+          "reconstruct both streamed ranges");
+}
+
 void exercise_streamed_delta(const std::filesystem::path& directory) {
     const auto base = directory / "streamed-base.ddm";
     const auto target = directory / "streamed-revised.ddm";
@@ -765,6 +787,7 @@ int main(int argc, char** argv) {
     exercise_schema_catalog(directory);
     exercise_overflow_relocation(directory);
     exercise_streamed_delta(directory);
+    exercise_streamed_ranges(directory);
     exercise_operation_context(directory);
     std::filesystem::remove_all(directory);
 }

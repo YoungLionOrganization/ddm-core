@@ -1133,6 +1133,130 @@ std::optional<DocumentError> apply_delta_document(
     });
 }
 
+namespace {
+
+// Mode 11 with eight-byte lengths and offsets. Positions always refer to
+// the two original streams, including after a length-changing edit.
+constexpr std::size_t delta_header_bytes = 113;
+constexpr std::size_t delta_entry_bytes = 24;
+struct StreamRange {
+    std::uint64_t base, target, removed, inserted;
+};
+
+struct PatchCost {
+    std::uint64_t bytes = delta_header_bytes;
+    std::uint64_t edits = 0;
+};
+
+std::optional<PatchCost> patch_cost(std::span<const StreamRange> ranges, std::size_t piece,
+                                    const ReadLimits& limits) {
+    PatchCost cost;
+    if (cost.bytes > limits.max_file_bytes) return std::nullopt;
+    for (const auto& range : ranges) {
+        if (range.inserted && !piece) return std::nullopt;
+        const auto count = range.inserted ? 1 + (range.inserted - 1) / piece : 1;
+        if (count > limits.max_fields - cost.edits ||
+            range.inserted > limits.max_file_bytes - cost.bytes) return std::nullopt;
+        cost.bytes += range.inserted;
+        if (count > (limits.max_file_bytes - cost.bytes) / delta_entry_bytes) return std::nullopt;
+        cost.bytes += count * delta_entry_bytes;
+        cost.edits += count;
+    }
+    return cost;
+}
+
+void read_delta_block(std::istream& stream, std::uint64_t position, std::span<std::byte> bytes,
+                      const ReadLimits& limits) {
+    if (limits.context) {
+        detail::require_status(limits.context->charge_input(bytes.size()), position);
+        detail::require_status(limits.context->charge_work(bytes.size()), position);
+    }
+    if (const auto error = detail::read_exact_at(stream, position, bytes)) throw *error;
+}
+
+// Saving one new directory entry must pay for at least its own metadata.
+// Prefer an aligned substitution before trying short insertions/deletions.
+constexpr std::size_t anchor = delta_entry_bytes + 1;
+constexpr std::size_t max_shift = 128;
+
+std::pair<std::size_t, std::size_t> find_shift(std::span<const std::byte> a,
+                                               std::span<const std::byte> b,
+                                               const ReadLimits& limits) {
+    const auto matches = [&](std::size_t i, std::size_t j) {
+        if (i + anchor > a.size() || j + anchor > b.size()) return false;
+        if (limits.context) detail::require_status(limits.context->charge_work(anchor));
+        return std::ranges::equal(a.subspan(i, anchor), b.subspan(j, anchor));
+    };
+    if (!matches(1, 1)) {
+        for (std::size_t k = 1; k <= max_shift; ++k) {
+            if (matches(k, 0)) return {k, 0};
+            if (matches(0, k)) return {0, k};
+        }
+    }
+    return {1, 1};
+}
+
+// Keep only coordinates. On capacity exhaustion discard the entire candidate.
+// Short equal runs remain in the pending edit, including across block edges.
+std::size_t stream_ranges(std::istream& left, std::istream& right, const StreamRange& middle,
+                          std::span<std::byte> before, std::span<std::byte> after,
+                          std::span<StreamRange> ranges, const ReadLimits& limits) {
+    const auto end_a = middle.base + middle.removed;
+    const auto end_b = middle.target + middle.inserted;
+    auto x = middle.base, y = middle.target;
+    auto start_a = x, start_b = y;
+    std::size_t count = 0, equal = 0, searches = 0;
+    const auto append = [&](std::uint64_t a, std::uint64_t b) {
+        if (a == start_a && b == start_b) return true;
+        if (count == ranges.size()) return false;
+        ranges[count++] = {start_a, start_b, a - start_a, b - start_b};
+        return true;
+    };
+    // Re-read lookahead at the next block so a shift near the edge has
+    // the same search window as one in the middle.
+    const auto load = [&](std::istream& stream, std::span<std::byte> buffer,
+                          std::uint64_t pos, std::uint64_t end) {
+        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), end - pos));
+        read_delta_block(stream, pos, buffer.first(size), limits);
+        return buffer.first(size);
+    };
+    while (x < end_a && y < end_b) {
+        const auto a = load(left, before, x, end_a);
+        const auto b = load(right, after, y, end_b);
+        const auto stop_a = a.size() - (end_a - x > a.size() ? max_shift + anchor : 0);
+        const auto stop_b = b.size() - (end_b - y > b.size() ? max_shift + anchor : 0);
+        std::size_t i = 0, j = 0;
+        while (i < stop_a && j < stop_b) {
+            if (a[i] == b[j]) {
+                ++i;
+                ++j;
+                if (equal < anchor && ++equal == anchor && !append(x + i - anchor, y + j - anchor))
+                    return 0;
+                if (equal == anchor) {
+                    start_a = x + i;
+                    start_b = y + j;
+                }
+            } else {
+                equal = 0;
+                if (searches < 1024) {
+                    ++searches;
+                    const auto [skip_a, skip_b] = find_shift(a.subspan(i), b.subspan(j), limits);
+                    i += skip_a;
+                    j += skip_b;
+                } else {
+                    ++i;
+                    ++j;
+                }
+            }
+        }
+        x += i;
+        y += j;
+    }
+    return append(end_a, end_b) ? count : 0;
+}
+
+}  // namespace
+
 std::optional<DocumentError> create_delta_file_streaming(
     const std::filesystem::path& base, const std::filesystem::path& revised,
     const std::filesystem::path& delta, std::size_t max_file_bytes, ReadLimits limits) {
@@ -1167,6 +1291,7 @@ std::optional<DocumentError> create_delta_file_streaming(
             }
             sizes[i] = document.info().file_bytes;
             if (limits.context) {
+                detail::require_status(limits.context->charge_input(sizes[i]));
                 detail::require_status(limits.context->charge_work(sizes[i]));
             }
             const auto hash = sha256_stream(*streams[i], sizes[i]);
@@ -1179,7 +1304,7 @@ std::optional<DocumentError> create_delta_file_streaming(
 
         std::array<std::byte, 64 * 1024> before;
         std::array<std::byte, 64 * 1024> after;
-        const auto common = [&](std::uint64_t length, bool from_end) -> std::optional<std::uint64_t> {
+        const auto common = [&](std::uint64_t length, bool from_end) -> std::uint64_t {
             std::uint64_t matched = 0;
             while (matched < length) {
                 detail::context_checkpoint(limits.context, matched);
@@ -1188,9 +1313,8 @@ std::optional<DocumentError> create_delta_file_streaming(
                 const auto right_pos = from_end ? sizes[1] - matched - count : matched;
                 const auto a = std::span{before}.first(count);
                 const auto b = std::span{after}.first(count);
-                if (detail::read_exact_at(left, left_pos, a) || detail::read_exact_at(right, right_pos, b)) {
-                    return std::nullopt;
-                }
+                read_delta_block(left, left_pos, a, limits);
+                read_delta_block(right, right_pos, b, limits);
                 const auto overlap = from_end
                     ? static_cast<std::size_t>(std::mismatch(a.rbegin(), a.rend(), b.rbegin()).first - a.rbegin())
                     : static_cast<std::size_t>(std::mismatch(a.begin(), a.end(), b.begin()).first - a.begin());
@@ -1203,26 +1327,25 @@ std::optional<DocumentError> create_delta_file_streaming(
         };
         const auto shortest = std::min(sizes[0], sizes[1]);
         const auto prefix = common(shortest, false);
-        const auto suffix = prefix ? common(shortest - *prefix, true) : std::nullopt;
-        if (!prefix || !suffix) {
-            return io_error();
-        }
-
-        const auto removed = sizes[0] - *prefix - *suffix;
-        auto inserted = sizes[1] - *prefix - *suffix;
+        const auto suffix = common(shortest - prefix, true);
+        const StreamRange middle{prefix, prefix, sizes[0] - prefix - suffix,
+                                 sizes[1] - prefix - suffix};
         const auto piece = std::min(after.size(), limits.max_value_bytes);
-        if (inserted != 0 && piece == 0) {
-            return failure(Code::resource_limit);
+        std::span<const StreamRange> plan(&middle, middle.removed || middle.inserted ? 1 : 0);
+        auto cost = patch_cost(plan, piece, limits);
+        std::array<StreamRange, 256> ranges;
+        if (std::min(middle.removed, middle.inserted) >= anchor) {
+            const auto count = stream_ranges(left, right, middle, before, after, ranges, limits);
+            if (count) {
+                const auto candidate = std::span{ranges}.first(count);
+                const auto smaller = patch_cost(candidate, piece, limits);
+                if (smaller && (!cost || smaller->bytes < cost->bytes)) {
+                    plan = candidate;
+                    cost = smaller;
+                }
+            }
         }
-        const auto edits = inserted == 0 ? static_cast<std::uint64_t>(removed != 0)
-                                         : inserted / piece + (inserted % piece != 0);
-        constexpr std::size_t header_size = 113;
-        constexpr std::size_t entry_size = 24;
-        const auto budget = limits.max_file_bytes;
-        if (budget < header_size || inserted > budget - header_size ||
-            edits > (budget - header_size - inserted) / entry_size || edits > limits.max_fields) {
-            return failure(Code::resource_limit);
-        }
+        if (!cost) return failure(Code::resource_limit);
 
         const auto directory = delta.has_parent_path() ? delta.parent_path() : std::filesystem::path(".");
         TemporaryFile temp;
@@ -1241,7 +1364,7 @@ std::optional<DocumentError> create_delta_file_streaming(
             output_offset += bytes.size();
             return true;
         };
-        std::array<std::byte, header_size> header{};
+        std::array<std::byte, delta_header_bytes> header{};
         if (detail::write_bootstrap(std::span{header}.first<detail::bootstrap_size>(), {1, 1}, Profile::delta,
                                     RootKind::list, MetadataWidths{1, 1, 8, 1, 8},
                                     static_cast<std::uint16_t>(detail::bootstrap_size + 8)) !=
@@ -1251,34 +1374,37 @@ std::optional<DocumentError> create_delta_file_streaming(
         BinaryWriter writer(std::span{header}.subspan(detail::bootstrap_size));
         if (writer.write_uint_le(8, 0) != BinaryError::none ||
             writer.write_uint_le(1, 11) != BinaryError::none ||
-            writer.write_uint_le(8, edits) != BinaryError::none ||
+            writer.write_uint_le(8, cost->edits) != BinaryError::none ||
             writer.write_uint_le(8, sizes[0]) != BinaryError::none ||
             writer.write_uint_le(8, sizes[1]) != BinaryError::none ||
             writer.write_bytes(hashes[0]) != BinaryError::none ||
-            writer.write_bytes(hashes[1]) != BinaryError::none || !write(header) ||
-            !right.seekg(static_cast<std::streamoff>(*prefix))) {
+            writer.write_bytes(hashes[1]) != BinaryError::none || !write(header)) {
             return io_error();
         }
 
-        for (std::uint64_t i = 0; i < edits; ++i) {
-            detail::context_checkpoint(limits.context, output_offset);
-            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(inserted, piece));
-            const auto offset = i == 0 ? *prefix : *prefix + removed;
-            std::array<std::byte, entry_size> entry;
-            BinaryWriter fields(entry);
-            if (fields.write_uint_le(8, offset) != BinaryError::none ||
-                fields.write_uint_le(8, i == 0 ? removed : 0) != BinaryError::none ||
-                fields.write_uint_le(8, count) != BinaryError::none || !write(entry)) {
-                return io_error();
-            }
-            const auto bytes = std::span{after}.first(count);
-            if (count != 0 && (detail::read_exact(right, sizes[1] - *suffix - inserted, bytes) ||
-                              !write(bytes))) {
-                return io_error();
-            }
-            inserted -= count;
+        for (const auto& range : plan) {
+            std::uint64_t sent = 0;
+            do {
+                detail::context_checkpoint(limits.context, output_offset);
+                const auto count = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(range.inserted - sent, piece));
+                const auto offset = sent == 0 ? range.base : range.base + range.removed;
+                std::array<std::byte, delta_entry_bytes> entry;
+                BinaryWriter fields(entry);
+                if (fields.write_uint_le(8, offset) != BinaryError::none ||
+                    fields.write_uint_le(8, sent == 0 ? range.removed : 0) != BinaryError::none ||
+                    fields.write_uint_le(8, count) != BinaryError::none || !write(entry)) {
+                    return io_error();
+                }
+                if (count) {
+                    const auto bytes = std::span{after}.first(count);
+                    read_delta_block(right, range.target + sent, bytes, limits);
+                    if (!write(bytes)) return io_error();
+                }
+                sent += count;
+            } while (sent < range.inserted);
         }
-        if (!output || !temp.finish()) {
+        if (!output || output_offset != cost->bytes || !temp.finish()) {
             return io_error();
         }
         {

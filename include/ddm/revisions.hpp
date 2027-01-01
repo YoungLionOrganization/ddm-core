@@ -45,8 +45,9 @@ namespace ddm {
     const std::filesystem::path& target,
     std::size_t max_file_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
-// Generate a bounded-memory DeltaDDM file. Compare a common prefix and
-// suffix in blocks and emit the changed interval as bounded edits.
+// Generate a bounded-memory DeltaDDM file. Compare blocks and retain
+// distant edits when they cost less than replacing the entire changed
+// interval. Inputs must stay stable. Output requires a fresh path.
 [[nodiscard]] std::optional<DocumentError> create_delta_file_streaming(
     const std::filesystem::path& base, const std::filesystem::path& revised,
     const std::filesystem::path& delta, std::size_t max_file_bytes = 64 * 1024 * 1024,
