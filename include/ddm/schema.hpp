@@ -174,6 +174,58 @@ struct SchemaLayoutSummary {
     std::size_t max_entries, std::size_t max_candidates,
     std::size_t max_bytes = 4 * 1024 * 1024, ReadLimits limits = {});
 
+struct SchemaBatchFile {
+    std::filesystem::path path;
+    SchemaCatalogKey key;
+};
+
+struct SchemaBatchLimits {
+    std::size_t max_blocks;
+    std::uint64_t max_source_bytes;
+    std::uint64_t max_rows;
+    std::size_t max_catalog_bytes = 4 * 1024 * 1024;
+};
+
+struct SchemaBatchRow {
+    std::size_t block_index;
+    SchemaCatalogKey key;
+    std::uint64_t local_row;
+    DocumentReader reader;
+
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>> record_field(std::uint64_t id) const {
+        return reader.record_field(local_row, id);
+    }
+    [[nodiscard]] DocumentResult<std::optional<FieldValue>> resolved_record_field(std::uint64_t id) const {
+        return reader.resolved_record_field(local_row, id);
+    }
+};
+
+// Open exact catalog bindings in input order. Keep the directory stable
+// during open and the files unchanged for the lifetime of all reader copies.
+class SchemaBatch {
+public:
+    [[nodiscard]] static DocumentResult<SchemaBatch> open(
+        const std::filesystem::path& directory, std::span<const SchemaBatchFile> files,
+        SchemaBatchLimits bounds, ReadLimits limits = {});
+
+    [[nodiscard]] std::uint64_t row_count() const noexcept {
+        return blocks_.empty() ? 0 : blocks_.back().end;
+    }
+    // Empty optional for an out-of-range global row. The result retains its reader.
+    [[nodiscard]] DocumentResult<std::optional<SchemaBatchRow>> locate(std::uint64_t row) const;
+
+private:
+    SchemaBatch() = default;
+    struct Block {
+        std::uint64_t end;
+        SchemaCatalogKey key;
+        DocumentReader reader;
+    };
+    std::shared_ptr<OperationContext> context_;
+    OperationContext::AllocationLease storage_;
+    std::vector<Block> blocks_;
+};
+
 // Rewrite one independent mode 9 SchemaDDM block with a strictly larger
 // inline capacity. Preserve logical identity and existing metadata widths.
 [[nodiscard]] DocumentResult<std::vector<std::byte>> grow_schema_block(

@@ -846,6 +846,13 @@ void independent_catalog(const fs::path& dir) {
     const auto result = migrate_schema_file(src, dir, {{23,4},8,1}, dst);
     check(std::holds_alternative<SchemaMigrationReport>(result) && read_file(dst) == output &&
           read_file(entry) == catalog && read_file(src) == input, "independent catalog transaction");
+    // 7.1.9.4. The exact independent catalog key binds the populated file.
+    const std::array files{SchemaBatchFile{dst,{{23,4},8,1}}};
+    const auto batch = std::get<SchemaBatch>(SchemaBatch::open(dir,files,{1,output.size(),1}));
+    const auto row = std::get<std::optional<SchemaBatchRow>>(batch.locate(0));
+    check(row && row->local_row==0 && row->key.layout_id==8 &&
+          std::get<std::optional<FieldValue>>(row->record_field(1))->bytes==literal({42}),
+          "independent batch row");
     fs::copy_file(entry, dir / "schema-23-4-8-2.ddm");
     const auto mismatch = preview_schema_file(src, dir, {{23,4},8,2});
     check(std::get<DocumentError>(mismatch).code == Code::integrity_failure, "catalog key mismatch");

@@ -333,4 +333,74 @@ DocumentResult<std::vector<SchemaLayoutSummary>> match_schema_layouts(
     return collect_layouts(directory, {}, max_entries, max_candidates, max_bytes, std::move(limits), &source);
 }
 
+DocumentResult<SchemaBatch> SchemaBatch::open(
+    const std::filesystem::path& directory, std::span<const SchemaBatchFile> files,
+    SchemaBatchLimits bounds, ReadLimits limits) {
+    return detail::translate_document_result([&]() -> DocumentResult<SchemaBatch> {
+        detail::context_checkpoint(limits.context);
+        if (files.empty()) return error(Code::invalid_structure);
+        SchemaBatch batch;
+        std::size_t bytes = 0;
+        if (files.size() > bounds.max_blocks || files.size() > batch.blocks_.max_size() ||
+            checked_mul(files.size(), sizeof(Block), bytes) != BinaryError::none)
+            return error(Code::resource_limit);
+        auto [status, lease] = OperationContext::AllocationLease::acquire(limits.context, bytes);
+        detail::require_status(status);
+        batch.context_ = limits.context;
+        batch.storage_ = std::move(lease);
+        batch.blocks_.reserve(files.size());
+
+        const auto logical = files.front().key.logical;
+        auto remaining = bounds.max_source_bytes;
+        for (const auto& file : files) {
+            if (limits.context) detail::require_status(limits.context->charge_work(1));
+            const auto key = file.key;
+            if (!valid_key(key)) return error(Code::invalid_structure);
+            if (key.logical.id != logical.id || key.logical.revision != logical.revision)
+                return error(Code::constraint_violation);
+            auto entry = open_schema_layout(directory, key, bounds.max_catalog_bytes, limits);
+            if (const auto* problem = std::get_if<DocumentError>(&entry)) return *problem;
+            const auto& target = std::get<std::optional<DocumentReader>>(entry);
+            if (!target) return error(Code::constraint_violation);
+
+            auto input = limits;
+            input.max_file_bytes = std::min(input.max_file_bytes, remaining);
+            auto opened = DocumentReader::open_file(file.path, input);
+            if (const auto* problem = std::get_if<DocumentError>(&opened)) return *problem;
+            auto& reader = std::get<DocumentReader>(opened);
+            const auto view = reader.schema_layout();
+            if (!view || reader.profile() != Profile::schema || reader.version() != FormatVersion{1, 1})
+                return error(Code::unsupported_feature);
+            const auto info = reader.info();
+            const auto start = batch.row_count();
+            if (info.file_bytes > remaining || info.entry_count > bounds.max_rows - start)
+                return error(Code::resource_limit);
+            if (auto problem = reader.validate_all()) return *problem;
+            if (view->logical.id != logical.id || view->logical.revision != logical.revision ||
+                !same_physical_layout(reader, *target, limits.context))
+                return error(Code::integrity_failure);
+            remaining -= info.file_bytes;
+            batch.blocks_.push_back({start + info.entry_count, key, std::move(reader)});
+        }
+        detail::context_checkpoint(limits.context);
+        return batch;
+    });
+}
+
+DocumentResult<std::optional<SchemaBatchRow>> SchemaBatch::locate(std::uint64_t row) const {
+    using Row = std::optional<SchemaBatchRow>;
+    return detail::translate_document_result([&]() -> DocumentResult<Row> {
+        detail::context_checkpoint(context_);
+        // Equal ends belong to empty blocks. Find the first end strictly above row.
+        const auto found = std::ranges::upper_bound(blocks_, row, {}, [&](const Block& block) {
+            if (context_) detail::require_status(context_->charge_work(1));
+            return block.end;
+        });
+        if (found == blocks_.end()) return Row{};
+        const auto index = static_cast<std::size_t>(found - blocks_.begin());
+        const auto start = index ? blocks_[index - 1].end : 0;
+        return Row{SchemaBatchRow{index, found->key, row - start, found->reader}};
+    });
+}
+
 }  // namespace ddm
