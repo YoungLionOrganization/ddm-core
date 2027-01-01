@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-72 Multi-field capacity fitting (7.1.8.3)
+
+At `4a36d6ee4198ff4a39c46df975e7244ef102d9a1b8db3f052c38598e21fb4628`,
+[batch fitting](BATCH-BLOCK-FIT.md) sizes selected mode 9 and 12 fields
+during one conversion. All columns must grow within their own ceilings
+before encoding or publishing a fresh block. Wider 7.1.8 remains open.
+
 ### DDM-71 Hybrid block capacity (7.1.8.2)
 
 At `8d808ebc8eb09ee749193c526f6ca25ef3c2a2411b19bfc3a971160c8897ebd3`,
