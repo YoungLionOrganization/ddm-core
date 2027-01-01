@@ -684,6 +684,10 @@ void catalog_inventory(const fs::path& dir) {
     add(10,1,fixed);
     add(2,10,hybrid);
     add(2,2,fixed);
+    const auto as_capacity = std::get<Bytes>(encode_schema_records(logical,fields,{},
+        SchemaLayout::capacity,{1,1,1,1,1}));
+    const auto mode9 = std::get<DocumentReader>(DocumentReader::open_memory(as_capacity));
+    check(std::get<Inventory>(match_schema_layouts(path,mode9,names,4)).empty(),"mode 9 differs from 12");
     ReadLimits limits;
     limits.context = OperationContext::create();
     const auto all = std::get<Inventory>(list(names,4,limits));
@@ -715,6 +719,77 @@ void catalog_inventory(const fs::path& dir) {
           all[0].key.layout_revision==2 && all[0].field_count==1,"bad history invalidates only inventory");
     fs::create_directory(path/"schema-23-4-1-1.ddm");
     check(std::get<DocumentError>(list(names+1,5)).code==Code::io_error,"nonregular inventory entry");
+}
+
+// 7.1.9.3. Same-core controls with differences in one descriptor property.
+void reverse_catalog(const fs::path& dir) {
+    using Inventory = std::vector<SchemaLayoutSummary>;
+    const auto path = dir/"reverse";
+    check(fs::create_directory(path),"reverse directory");
+    const SchemaInfo logical{23,4};
+    const auto value = literal({65}), other = literal({66});
+    std::array fields{SchemaFieldInput{1,Type::string,3,true,true,RecordValueInput{Type::string,value},true},
+                      SchemaFieldInput{9,Type::bytes,2}};
+    std::array features{FeatureEnvelope{100,false,literal({8,9})}};
+    auto encode = [&](MetadataWidths widths = {1,1,1,1,1}) {
+        return std::get<Bytes>(encode_schema_records(logical,fields,{},SchemaLayout::hybrid_capacity,
+                                                      widths,4096,features));
+    };
+    const auto base = encode();
+    const auto source = std::get<DocumentReader>(DocumentReader::open_memory(base));
+    std::size_t count = 0;
+    auto add = [&](std::uint64_t id, std::uint64_t revision, const Bytes& bytes) {
+        check(!publish_schema_layout(path,{logical,id,revision},bytes),"reverse control");
+        ++count;
+    };
+    std::uint64_t revision = 0;
+    for (const auto widths : std::array{MetadataWidths{2,1,1,1,1},MetadataWidths{1,2,1,1,1},
+             MetadataWidths{1,1,2,1,1},MetadataWidths{1,1,1,2,1},MetadataWidths{1,1,1,1,2}})
+        add(1,++revision,encode(widths));
+    auto variant = [&](auto& member, auto replacement) {
+        const auto saved = member;
+        member = replacement;
+        add(1,++revision,encode());
+        member = saved;
+    };
+    variant(fields[0].default_value,RecordValueInput{Type::string,other});
+    variant(fields[0].default_value,std::nullopt);
+    variant(fields[0].nullable,false);
+    variant(fields[1].fixed_width,std::size_t{3});
+    variant(fields[1].type,Type::string);
+    variant(fields[1].id,std::uint64_t{8});
+    variant(features[0].payload,literal({9,8}));
+    std::swap(fields[0],fields[1]);
+    add(1,++revision,encode());
+    std::swap(fields[0],fields[1]);
+    check(std::get<Inventory>(match_schema_layouts(path,source,count,count)).empty(),"no exact match");
+    add(10,1,base);
+    add(2,10,base);
+    add(2,2,base);
+    ReadLimits limits;
+    limits.context = OperationContext::create();
+    const auto all = std::get<Inventory>(match_schema_layouts(path,source,count,count,4096,limits));
+    check(all.size()==3 && all[0].key.layout_id==2 && all[0].key.layout_revision==2 &&
+          all[1].key.layout_revision==10 && all[2].key.layout_id==10 &&
+          !limits.context->usage().live_allocated_bytes,"keep every alias in numeric order");
+    check(std::get<DocumentError>(match_schema_layouts(path,source,count-1,count)).code==Code::resource_limit &&
+          std::get<DocumentError>(match_schema_layouts(path,source,count,count-1)).code==Code::resource_limit &&
+          std::get<DocumentError>(match_schema_layouts(path,source,count,count,1)).code==Code::resource_limit,
+          "bound nonmatching candidates and files");
+    for (auto ctx : {OperationContext::create({.max_work=1}),
+                     OperationContext::create({.max_live_allocated_bytes=1})}) {
+        limits.context = ctx;
+        check(std::get<DocumentError>(match_schema_layouts(path,source,count,count,4096,limits)).code==
+              Code::resource_limit && !ctx->usage().live_allocated_bytes,"reverse cleanup");
+    }
+    limits.context = OperationContext::create();
+    const auto attached = std::get<DocumentReader>(DocumentReader::open_memory(base,limits));
+    limits.context->cancel();
+    check(std::get<DocumentError>(match_schema_layouts(path,attached,count,count)).code==Code::cancelled,
+          "inherit reverse cancellation");
+    fs::copy_file(path/"schema-23-4-2-2.ddm",path/"schema-23-4-99-1.ddm");
+    check(std::get<DocumentError>(match_schema_layouts(path,source,count+1,count+1)).code==
+          Code::integrity_failure && all.back().field_count==2,"late failure and retained summaries");
 }
 
 void independent_catalog(const fs::path& dir) {
@@ -755,6 +830,14 @@ void independent_catalog(const fs::path& dir) {
     const auto found = std::get<Inventory>(match_schema_layouts(dir,block,1024,1));
     check(found.size()==1 && found[0].key.layout_id==8 && found[0].key.layout_revision==1,
           "reverse lookup ignores validated rows");
+    const auto container = std::get<DocumentReader>(DocumentReader::open_memory(catalog));
+    check(std::get<DocumentError>(match_schema_layouts(dir,container,1024,1)).code==
+          Code::unsupported_feature,"reverse lookup requires schema");
+    auto invalid = output;
+    invalid[23] = std::byte{1}; // BOOL with invalid payload 42
+    const auto broken = std::get<DocumentReader>(DocumentReader::open_memory(invalid));
+    check(broken.validate_all() && std::holds_alternative<DocumentError>(
+          match_schema_layouts(dir,broken,1024,1)),"reject invalid source row");
     auto input = output;
     input[20] = std::byte{3};
     const auto src = dir / "v3";
@@ -1059,6 +1142,7 @@ int main(int argc, char** argv) {
     check(fs::create_directory(dir), "fresh test directory");
     transaction(dir);
     independent_catalog(dir);
+    reverse_catalog(dir);
     catalog_inventory(dir);
     failures(dir);
     nested(dir);
