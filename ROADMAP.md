@@ -477,7 +477,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [x] 7.1.7.3 Implement overflow target relocation and compaction — [local evidence](docs/IMPLEMENTATION-STATUS.md#indexed-schema-records) — [Architecture L2004–L2008](ARCHITECTURE.md#L2004-L2008)
   - [ ] 7.1.8 Implement automatic transactional width growth and block-local migration — [Architecture L2011–L2013](ARCHITECTURE.md#L2011-L2013)
     - [x] 7.1.8.1 Fit a selected mode 9 capacity and publish one independent block — [Architecture L2015–L2016](ARCHITECTURE.md#L2015-L2016)
-  - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog — [Architecture L2017–L2021](ARCHITECTURE.md#L2017-L2021)
+    - [x] 7.1.8.2 Fit a selected hybrid field while preserving physical presence, validity and defaults — [Architecture L2017–L2018](ARCHITECTURE.md#L2017-L2018)
+  - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog — [Architecture L2019–L2021](ARCHITECTURE.md#L2019-L2021)
 
 
 ## 8. PackedDDM

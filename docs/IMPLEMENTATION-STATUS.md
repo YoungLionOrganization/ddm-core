@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-71 Hybrid block capacity (7.1.8.2)
+
+At `8d808ebc8eb09ee749193c526f6ca25ef3c2a2411b19bfc3a971160c8897ebd3`,
+[mode 12 fitting](HYBRID-BLOCK-FIT.md) preserves missing fields and
+defaults, counts dynamic discriminators and distinguishes tagged NULLs
+from bitmap NULLs. Both APIs matched the derived 58-byte result.
+
 ### DDM-70 Automatic block capacity (7.1.8.1)
 
 At `7f3f29245c5769636723d9fb4313e0281e17447e8f49d0447ce1340a2c2239de`,

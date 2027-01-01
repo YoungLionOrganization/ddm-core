@@ -27,6 +27,7 @@ Use [explicit growth](SCHEMA-GROWTH.md) to reserve additional space.
 ## Scope and cost
 
 Pass one complete independently framed SchemaDDM 1.1 mode 9 document.
+For mode 12 see [hybrid fitting](HYBRID-BLOCK-FIT.md).
 Keep its backing data stable. The operation preserves logical schema
 identity, field IDs and order, types, overflow permissions and metadata
 widths. Existing migration restrictions on features apply. Only the

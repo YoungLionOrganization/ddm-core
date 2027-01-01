@@ -2014,10 +2014,10 @@ Do not widen unrelated fields/records without policy; publish only after full va
 
 ##### 7.1.8.1. Fit a selected mode 9 capacity and publish one independent block
 [DDM-70 evidence](docs/SCHEMA-BLOCK-FIT.md) covers automatic sizing, sibling offsets, bounded rejection and fresh snapshot publication.
+##### 7.1.8.2. Fit a selected hybrid field while preserving physical presence, validity and defaults
+[DDM-71 evidence](docs/HYBRID-BLOCK-FIT.md) covers mode 12 dynamic payloads, sibling offsets and validated snapshot publication.
 #### 7.1.9. Implement mixed layout IDs/revisions and queryable layout catalog
-
 Reuse 4.2; test records of same logical schema under different physical layouts.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 
