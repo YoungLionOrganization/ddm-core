@@ -483,14 +483,15 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 7.1.9 Implement mixed layout IDs/revisions and queryable layout catalog — [Architecture L2023–L2025](ARCHITECTURE.md#L2023-L2025)
     - [x] 7.1.9.1 Resolve the highest physical catalog revision with a bounded directory scan — [Architecture L2026–L2027](ARCHITECTURE.md#L2026-L2027)
     - [x] 7.1.9.2 Enumerate and validate all physical layouts for one logical schema revision — [Architecture L2028–L2029](ARCHITECTURE.md#L2028-L2029)
+    - [x] 7.1.9.3 Resolve all verified physical catalog matches for a SchemaDDM block — [Architecture L2030–L2031](ARCHITECTURE.md#L2030-L2031)
 
 
 ## 8. PackedDDM
 
-- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2031–L2032](ARCHITECTURE.md#L2031-L2032)
-  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2034–L2036](ARCHITECTURE.md#L2034-L2036)
-  - [x] 8.1.2 Read/write RLE, dictionary and UINT bit packing for supported widths — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2038–L2040](ARCHITECTURE.md#L2038-L2040)
-  - [x] 8.1.3 Produce exact independent fixed-sequence writer fixture — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2042–L2046](ARCHITECTURE.md#L2042-L2046)
+- [ ] 8.1 PackedDDM (0x03) — sequences and optimizer — [Architecture L2033–L2034](ARCHITECTURE.md#L2033-L2034)
+  - [x] 8.1.1 Read/write fixed, variable, adaptive and fixed record arrays — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2036–L2038](ARCHITECTURE.md#L2036-L2038)
+  - [x] 8.1.2 Read/write RLE, dictionary and UINT bit packing for supported widths — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2040–L2042](ARCHITECTURE.md#L2040-L2042)
+  - [x] 8.1.3 Produce exact independent fixed-sequence writer fixture — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2044–L2046](ARCHITECTURE.md#L2044-L2046)
   - [x] 8.1.4 Repack bounded sequences in one pass and expose UINT layout choice — baseline evidence: src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp — [Architecture L2048–L2050](ARCHITECTURE.md#L2048-L2050)
     - [x] 8.1.4.1 Visit RLE, bit-packed and dictionary lists with bounded temporary storage — [Architecture L2051–L2052](ARCHITECTURE.md#L2051-L2052)
   - [ ] 8.1.5 Implement arbitrary-precision signed and unsigned encoding and width planning — [Architecture L2054–L2058](ARCHITECTURE.md#L2054-L2058)

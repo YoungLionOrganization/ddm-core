@@ -27,6 +27,13 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-76 Reverse physical layout lookup (7.1.9.3)
+
+At `e9f9a8ac7c84a2be64af16f363ba9894e0de230e130dec402da194b583a8e851`,
+[reverse lookup](SCHEMA-REVERSE-LOOKUP.md) validates a block and returns
+all catalog keys with matching descriptors and feature envelopes.
+Mixed layouts within one document remain open.
+
 ### DDM-75 Verified physical layout inventory (7.1.9.2)
 
 At `f52415bab1f9b897986259ebd328cbe4b1cdb762fdf631a7f82e776a5cd1ce65`,

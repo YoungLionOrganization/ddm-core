@@ -2027,6 +2027,8 @@ Reuse 4.2; test records of same logical schema under different physical layouts.
 [DDM-74 evidence](docs/LATEST-SCHEMA-LAYOUT.md) covers numeric ordering, identity validation and rejection of invalid candidates.
 ##### 7.1.9.2. Enumerate and validate all physical layouts for one logical schema revision
 [DDM-75 evidence](docs/SCHEMA-INVENTORY.md) covers bounded enumeration, numeric ordering and verification of historical entries.
+##### 7.1.9.3. Resolve all verified physical catalog matches for a SchemaDDM block
+[DDM-76 evidence](docs/SCHEMA-REVERSE-LOOKUP.md) covers full descriptor comparison, ambiguous matches and invalid rows.
 ## 8. PackedDDM
 ### 8.1. PackedDDM (0x03) — sequences and optimizer
 **Implementation/evidence surface:** src/profile_writer.cpp; src/transform.cpp; tools/ddm-inspect.cpp; tests/document.cpp.
@@ -2040,9 +2042,7 @@ Validate run totals, dictionary indices, bit extent and padding according to for
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 8.1.3. Produce exact independent fixed-sequence writer fixture
-
 Current audit confirms that narrow case, not complete writer conformance.
-
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 #### 8.1.4. Repack bounded sequences in one pass and expose UINT layout choice
