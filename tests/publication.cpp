@@ -2,6 +2,7 @@
 // Linux linker wrappers affect only this test executable.
 #include "ddm/storage.hpp"
 #include "ddm/mapped_edit.hpp"
+#include "ddm/semantic_delta.hpp"
 #include "ddm/writer.hpp"
 
 #include <algorithm>
@@ -247,6 +248,35 @@ int main(int argc, char** argv) {
         check(fs::is_regular_file(fresh) && fs::file_size(fresh) == after.size(), "linked snapshot remains");
         fs::remove(fresh);
         verify(before);
+    }
+    // Standard 1.0 base from fixtures/snapshot-delta.md. Fail only after
+    // both additions have produced a private result.
+    {
+        constexpr unsigned char raw[]{
+            0x44, 0x44, 0x4d, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 21, 0,
+            1, 1, 3, 1, 'a', 1, 1, 1, 20};
+        const auto literal = std::as_bytes(std::span{raw});
+        const std::vector<std::byte> source(literal.begin(), literal.end());
+        constexpr std::array one{std::byte{1}};
+        const FieldTransactionStep add = FieldDelta{1, FieldDeltaKind::add, one};
+        const std::array steps{add, add};
+        const auto fresh = directory / "transaction.ddm";
+        for (const auto point : {Fault::partial_full, Fault::link_error}) {
+            const auto ctx = OperationContext::create();
+            injected = false;
+            staged = -1;
+            progress = 0;
+            fault = point;
+            const auto result = publish_field_transaction(source, steps, fresh, {}, {.context = ctx});
+            fault = Fault::none;
+            check(injected && result && result->code == DocumentErrorCode::io_error &&
+                  !fs::exists(fresh), "roll back ordered publication");
+            if (point == Fault::partial_full) check(result->offset == 1, "one byte written before ENOSPC");
+            const auto usage = ctx->usage();
+            check(!usage.temp_storage_bytes && !usage.live_allocated_bytes && !usage.retained_bytes &&
+                  std::ranges::equal(source, literal), "release transaction and preserve input");
+            verify(before);
+        }
     }
     // Each error is checked against the visibility boundary, not merely
     // against the returned code. Use a fresh context after cancellation.
