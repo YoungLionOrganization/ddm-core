@@ -206,9 +206,16 @@ std::optional<double> FixedSequenceView::float64_at(std::size_t index) const noe
 
 DocumentResult<FeatureEnvelope> encode_type_registry(
     TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions, std::size_t max_payload_bytes) {
+    OperationContext::AllocationLease lease;
+    return detail::stage_type_registry(registry, definitions, max_payload_bytes, lease);
+}
+
+DocumentResult<FeatureEnvelope> detail::stage_type_registry(
+    TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions,
+    std::size_t max_payload_bytes, OperationContext::AllocationLease& lease) {
     return detail::translate_document_result([&]() -> DocumentResult<FeatureEnvelope> {
         constexpr std::size_t prefix_bytes = 27;
-        constexpr std::size_t entry_bytes = 29;
+        constexpr std::size_t entry_bytes = type_entry_bytes;
         const auto limit = std::min<std::size_t>(max_payload_bytes, std::numeric_limits<std::uint16_t>::max());
         if (limit < prefix_bytes || definitions.size() > (limit - prefix_bytes) / entry_bytes) {
             return DocumentError{Code::resource_limit, 0, std::nullopt};
@@ -221,6 +228,7 @@ DocumentResult<FeatureEnvelope> encode_type_registry(
             }
             size += entry.name_space.size() + entry.name.size();
         }
+        detail::require_status(lease.add(size));
         FeatureEnvelope envelope{type_registry_feature, true, std::vector<Byte>(size)};
         BinaryWriter writer(envelope.payload);
         try {
@@ -248,8 +256,11 @@ DocumentResult<FeatureEnvelope> encode_type_registry(
                 append(std::as_bytes(std::span{entry.name_space}));
                 append(std::as_bytes(std::span{entry.name}));
             }
+            const auto retained = lease.bytes();
             static_cast<void>(parse_type_registry(envelope.payload, 0, definitions.size(),
-                                                  [](auto) {}, [](const auto&, auto) {}));
+                [&](auto offset) { detail::require_status(lease.add(128), offset); },
+                [](const auto&, auto) {}));
+            detail::require_status(lease.resize_to(retained));
             return envelope;
         } catch (const DocumentError& error) {
             return error;

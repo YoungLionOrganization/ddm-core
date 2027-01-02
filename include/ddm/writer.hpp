@@ -48,6 +48,16 @@ struct MetadataWidths {
     TypeRegistryIdentity registry, std::span<const TypeDefinition> definitions,
     std::size_t max_payload_bytes = 64 * 1024 - 1);
 
+// Add strictly ordered local types and optional new fields to a 1.1
+// Standard field root. Expect absence with nullopt, otherwise supply the
+// exact source registry ID and revision. Keep its ID in the target.
+// Payloads use the source widths. All input storage is borrowed for the call.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> declare_standard_types(
+    std::span<const std::byte> source, std::optional<TypeRegistryIdentity> expected,
+    TypeRegistryIdentity target, std::span<const TypeDefinition> additions,
+    std::span<const StandardField> fields = {}, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 struct StreamedScalarField {
     std::uint64_t id;
     std::string_view name;

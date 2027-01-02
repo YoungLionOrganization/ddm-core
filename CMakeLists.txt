@@ -185,6 +185,10 @@ if(DDM_BUILD_TESTS)
     target_link_libraries(ddm-test-numeric PRIVATE ddm-core)
     add_test(NAME numeric COMMAND ddm-test-numeric)
 
+    add_executable(ddm-test-type-declaration tests/type_declaration.cpp)
+    target_link_libraries(ddm-test-type-declaration PRIVATE ddm-core)
+    add_test(NAME type-declaration COMMAND ddm-test-type-declaration)
+
     add_executable(ddm-test-registry-removal tests/registry_removal.cpp)
     target_link_libraries(ddm-test-registry-removal PRIVATE ddm-core)
     add_test(NAME registry-removal COMMAND ddm-test-registry-removal)
