@@ -106,9 +106,186 @@ void decimal() {
     CHECK(std::get<Bytes>(mutate_standard_nested(base, std::array{add, sub})) ==
           list(Type::decimal, {B{1}, B{120}, B{1}, B{0xfe}}));
 }
+
+void boundaries() {
+    constexpr std::array one{B{1}};
+    const auto change = [&](Type type, const Bytes& input, Kind kind, const Bytes& result) {
+        const auto base = list(type, input);
+        const auto op = edit(item, kind, type, one);
+        const auto output = std::get<Bytes>(mutate_standard_nested(base, std::array{op}));
+        CHECK(output == list(type, result));
+        const auto inverse = edit(item, kind == Kind::add ? Kind::subtract : Kind::add, type, one);
+        CHECK(std::get<Bytes>(mutate_standard_nested(output, std::array{inverse})) == base);
+    };
+    change(Type::integer, {B{127}}, Kind::add, {B{128}, B{0}});
+    change(Type::integer, {B{128}}, Kind::subtract, {B{127}, B{255}});
+    Bytes carry(9);
+    carry.back() = B{1};
+    change(Type::unsigned_integer, Bytes(8, B{255}), Kind::add, carry);
+
+    // 252 bytes plus count, TYPE and LEN exactly fill a one-byte extent.
+    const auto base = list(Type::unsigned_integer, Bytes(252, B{255}));
+    Bytes grown(253);
+    grown.back() = B{1};
+    const auto expected = list(Type::unsigned_integer, grown, 2);
+    const std::array add{edit(item, Kind::add, Type::unsigned_integer, one)};
+    constexpr auto widen = WidthGrowthPolicy::reencode;
+    rejected(mutate_standard_nested(base, add, WidthGrowthPolicy::reject), Code::invalid_width);
+    CHECK(std::get<Bytes>(mutate_standard_nested(base, add, widen, expected.size())) == expected);
+    rejected(mutate_standard_nested(base, add, widen, expected.size() - 1), Code::resource_limit);
+    rejected(mutate_standard_nested(base, add, widen, expected.size(), {.max_value_bytes = 255}),
+             Code::resource_limit);
+    CHECK(base == list(Type::unsigned_integer, Bytes(252, B{255})));
+
+    // The result coefficient itself needs a two-byte LEN. Both operands
+    // are valid in the original one-byte context. 1e615 has 2043 bits.
+    const auto decimal_base = list(Type::decimal, {B{1}, B{1}, B{2}, B{0x67}, B{2}});
+    constexpr std::array unit{B{1}, B{1}, B{1}, B{0}};
+    const auto plus = edit(item, Kind::add, Type::decimal, unit);
+    const auto minus = edit(item, Kind::subtract, Type::decimal, unit);
+    rejected(mutate_standard_nested(decimal_base, std::array{plus}, WidthGrowthPolicy::reject),
+             Code::invalid_width);
+    Bytes power(256);
+    power[0] = B{1};
+    for (int i = 0; i < 615; ++i) {
+        unsigned digit_carry = 0;
+        for (auto& octet : power) {
+            const auto product = 10 * std::to_integer<unsigned>(octet) + digit_carry;
+            octet = static_cast<B>(product & 255);
+            digit_carry = product >> 8;
+        }
+        CHECK(digit_carry == 0);
+    }
+    CHECK(power.back() != B{0} && power.back() < B{128} && power.front() == B{0});
+    const auto scaled = [&](B low) {
+        Bytes payload{B{0}, B{1}};
+        payload.insert(payload.end(), power.begin(), power.end());
+        payload[2] = low;
+        payload.insert(payload.end(), {B{1}, B{0}, B{0}});
+        return list(Type::decimal, payload, 2);
+    };
+    CHECK(std::get<Bytes>(mutate_standard_nested(decimal_base, std::array{plus})) == scaled(B{1}));
+    CHECK(std::get<Bytes>(mutate_standard_nested(decimal_base, std::array{plus, minus})) == scaled(B{0}));
+}
+
+void selectors() {
+    // Local variants of the two fixtures/nested-values.md documents.
+    constexpr std::array one{B{1}};
+    constexpr auto number = Type::unsigned_integer;
+    const auto increment = [&](const Bytes& base, std::span<const Segment> path, std::size_t offset) {
+        auto expected = base;
+        expected.at(offset) = B{43};
+        const std::array add{edit(path, Kind::add, number, one)};
+        CHECK(std::get<Bytes>(mutate_standard_nested(base, add)) == expected);
+    };
+    constexpr Segment root{Path::field_id, 1};
+    constexpr Segment index{Path::index, 0};
+    const auto tuple = list(Type::tuple, {B{1}, B{3}, B{1}, B{42}});
+    increment(tuple, std::array{root, index, index}, tuple.size() - 1);
+    const auto tagged = list(Type::union_value, {B{3}, B{1}, B{42}});
+    constexpr Segment branch{Path::union_branch, 0, {}, {}, number};
+    increment(tagged, std::array{root, index, branch}, tagged.size() - 1);
+    const auto map = list(Type::map, {B{1}, B{3}, B{1}, B{1}, B{3}, B{1}, B{42}});
+    constexpr std::array padded{B{1}, B{0}};
+    const Segment key{Path::map_key, 0, {}, {number, padded}};
+    increment(map, std::array{root, index, key}, map.size() - 1);
+
+    // Standard 1.0 base in fixtures/snapshot-delta.md.
+    constexpr unsigned char legacy[]{
+        0x44, 0x44, 0x4d, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 21, 0,
+        1, 1, 3, 1, 'a', 1, 1, 1, 20};
+    const auto original = std::as_bytes(std::span{legacy});
+    auto next = Bytes(original.begin(), original.end());
+    next.back() = B{21};
+    const std::array field{root};
+    CHECK(std::get<Bytes>(mutate_standard_nested(original, std::array{edit(field, Kind::add, number, one)})) ==
+          next);
+
+    // fixtures/dynamic-field.md, DYNAMIC UINT and opaque sibling.
+    constexpr unsigned char raw[]{
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 25, 0,
+        2, 1, 27, 1, 'd', 2, 26, 1, 'x', 2, 1, 2, 3, 42, 2, 2, 0xaa, 0xbb};
+    const auto bytes = std::as_bytes(std::span{raw});
+    const Bytes base(bytes.begin(), bytes.end());
+    constexpr Segment inner{Path::dynamic_inner, 0, {}, {}, number};
+    increment(base, std::array{root, inner}, 29);
+    rejected(mutate_standard_nested(base, std::array{edit(field, Kind::add, number, one)}),
+             Code::unsupported_feature);
+    auto extended = list(number, {B{42}});
+    extended[14] = B{30};
+    extended.insert(extended.begin() + 21, {B{0x62}, B{2}, B{0}, B{2}, B{0}, B{0}, B{0}, B{0}, B{0xff}});
+    increment(extended, item, extended.size() - 1);
+}
+
+void failures() {
+    constexpr auto number = Type::unsigned_integer;
+    constexpr std::array one{B{1}};
+    const auto base = list(number, {B{9}});
+    const auto first = edit(item, Kind::add, number, one);
+    const auto fail = [&](const NestedMutation& second, Code code) {
+        rejected(mutate_standard_nested(base, std::array{first, second}), code);
+        CHECK(base == list(number, {B{9}}));
+    };
+    fail(edit(item, Kind::add, Type::integer, one), Code::constraint_violation);
+    fail(edit(item, Kind::subtract, number, {}), Code::invalid_structure);
+    fail(edit(item, static_cast<Kind>(99), number, one), Code::unsupported_feature);
+    auto path = item;
+    path.back().id_or_index = 1;
+    fail(edit(path, Kind::add, number, one), Code::invalid_structure);
+    path.back().kind = static_cast<Path>(99);
+    fail(edit(path, Kind::add, number, one), Code::unsupported_feature);
+    rejected(mutate_standard_nested(list(Type::null, {}), std::array{first}), Code::unsupported_feature);
+    rejected(mutate_standard_nested(list(Type::floating, Bytes(4)), std::array{first}), Code::unsupported_feature);
+    const auto dec = list(Type::decimal, {B{1}, B{1}, B{1}, B{0}});
+    constexpr std::array bad{B{0}, B{1}, B{0}};
+    rejected(mutate_standard_nested(dec, std::array{edit(item, Kind::add, Type::decimal, bad)}),
+             Code::invalid_structure);
+    constexpr std::array huge_scale{B{1}, B{1}, B{3}, B{1}, B{0}, B{1}};
+    rejected(mutate_standard_nested(dec, std::array{edit(item, Kind::add, Type::decimal, huge_scale)}),
+             Code::resource_limit);
+
+    // fixtures/type-registry.md, local type 300 has UINT storage.
+    constexpr unsigned char raw[]{
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 2, 1, 1, 1, 0, 98, 0,
+        1, 1, 44, 1, 1, 'c', 2, 0, 1, 69, 0, 0, 0, 1, 16, 17,
+        18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 7, 0,
+        0, 0, 0, 0, 0, 0, 1, 0, 44, 1, 0, 1, 2, 3, 4, 5,
+        6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 3, 0, 0, 0, 0, 0,
+        0, 0, 3, 8, 5, 'o', 'r', 'g', '.', 't', 'e', 's', 't', 'C', 'o', 'u',
+        'n', 't', 1, 1, 2, 42, 0};
+    const auto custom = std::as_bytes(std::span{raw});
+    const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(custom));
+    CHECK(!reader.validate_all() && reader.type_definition(300) && reader.type_definition(300)->base == number);
+    rejected(mutate_standard_nested(custom, std::array{edit(std::span{item}.first(1), Kind::add, number, one)}),
+             Code::unsupported_feature);
+
+    const auto run = [&](ReadLimits limits) {
+        return mutate_standard_nested(base, std::array{first}, WidthGrowthPolicy::reencode, 1024, limits);
+    };
+    const auto ctx = OperationContext::create();
+    CHECK(std::get<Bytes>(run({.context = ctx})) == list(number, {B{10}}));
+    const auto usage = ctx->usage();
+    CHECK(usage.work && usage.allocated_bytes && usage.output_bytes == base.size());
+    CHECK(!usage.live_allocated_bytes && !usage.retained_bytes);
+    const auto deny = [&](OperationLimits budget) {
+        const auto limited = OperationContext::create(budget);
+        rejected(run({.context = limited}), Code::resource_limit);
+        CHECK(!limited->usage().live_allocated_bytes && !limited->usage().retained_bytes);
+    };
+    deny({.max_work = usage.work - 1});
+    deny({.max_allocated_bytes = usage.allocated_bytes - 1});
+    deny({.max_output_bytes = base.size() - 1});
+    rejected(run({.max_value_depth = 0}), Code::resource_limit);
+    ctx->cancel();
+    rejected(run({.context = ctx}), Code::cancelled);
+    CHECK(base == list(number, {B{9}}));
+}
 }  // namespace
 
 int main() {
     record();
     decimal();
+    boundaries();
+    selectors();
+    failures();
 }
