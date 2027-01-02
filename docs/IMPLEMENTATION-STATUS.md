@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-93 Exact arithmetic at nested paths (10.2.6.5)
+
+At `98e723e5be8f73c18f4e424c0fc3b4c3d8ce0764498e83e31ca3573cc19e6016`,
+[mutate_standard_nested](NESTED-ARITHMETIC.md) supports guarded addition
+and subtraction on INT, UINT and DECIMAL leaves. Tests cover signed
+and unsigned carries, scale alignment, metadata growth, stale guards
+and atomic failure. Persistent patches remain open under WD-012.
+
 ### DDM-92 Field transaction publication and rollback (10.2.8.3)
 
 At `abd430c73e4c9fd540ffd3934a6725995f0b75c8a6f2a7dfeca0e58c8e4aa044`,

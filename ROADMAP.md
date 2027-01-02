@@ -563,7 +563,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.2.6.2 Implement map key, object, section and schema-record paths — [Architecture L2349–L2353](ARCHITECTURE.md#L2349-L2353)
     - [ ] 10.2.6.3 Implement INSERT/REPLACE/MOVE/COPY/APPEND/MERGE/CLEAR operations — [Architecture L2355–L2359](ARCHITECTURE.md#L2355-L2359)
     - [ ] 10.2.6.4 Implement EXPECTED_TYPE/EXPECTED_VERSION/EXPECTED_HASH guards — [Architecture L2361–L2365](ARCHITECTURE.md#L2361-L2365)
-    - [ ] 10.2.6.5 Implement exact nested numeric ADD/SUBTRACT with growth — [Architecture L2367–L2371](ARCHITECTURE.md#L2367-L2371)
+    - [x] 10.2.6.5 Implement exact nested numeric ADD/SUBTRACT with growth — [DDM-93 evidence](docs/NESTED-ARITHMETIC.md) — [Architecture L2367–L2371](ARCHITECTURE.md#L2367-L2371)
   - [ ] 10.2.7 Implement persistent chain catalogs, checkpoints and bounded replay — [Architecture L2374–L2378](ARCHITECTURE.md#L2374-L2378)
     - [ ] 10.2.7.1 Persist chain ID, base, delta sequence and intermediate target identities — [Architecture L2380–L2384](ARCHITECTURE.md#L2380-L2384)
     - [ ] 10.2.7.2 Implement list/validate/append/open-version operations — [Architecture L2386–L2390](ARCHITECTURE.md#L2386-L2390)

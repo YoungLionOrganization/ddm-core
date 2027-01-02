@@ -301,6 +301,10 @@ the target. Serialize writes and control the target directory.
   Use [publish_field_transaction()](FIELD-TRANSACTION-ROLLBACK.md) to mix
   these edits with RECORD leaf replacements and write the validated result
   to a new path. An existing destination stays intact.
+- Use [mutate_standard_nested()](NESTED-ARITHMETIC.md) to add or subtract
+  an exact INT, UINT or DECIMAL at an existing field or collection path.
+  Supply an operand of the same type. Choose `WidthGrowthPolicy::reject`
+  if changing metadata widths would be unacceptable.
 - Set `DDM_WITH_ZSTD=ON` and `DDM_WITH_OPENSSL=ON` in CMake to enable
   compressed BlobDDM and SHA-256/AES-256-GCM helpers. The default build
   has no codec dependencies. AES-GCM helpers authenticate before returning
