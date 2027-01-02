@@ -1341,6 +1341,105 @@ DocumentResult<std::vector<std::byte>> edit_list_registry(
     });
 }
 
+namespace {
+
+DocumentReader type_edit_root(std::span<const std::byte> source, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    detail::context_checkpoint(limits.context);
+    auto opened = DocumentReader::open_memory(source, std::move(limits));
+    if (const auto* error = std::get_if<DocumentError>(&opened)) throw *error;
+    const auto& reader = std::get<DocumentReader>(opened);
+    const auto info = reader.info();
+    if (reader.version() != FormatVersion{1, 1} || info.profile != Profile::standard ||
+        info.root != RootKind::fields)
+        throw DocumentError{Code::unsupported_feature, 13, std::nullopt};
+    if (const auto error = reader.validate_all()) throw *error;
+    if (info.type_width < 2) throw DocumentError{Code::invalid_width, 9, std::nullopt};
+    return std::get<DocumentReader>(std::move(opened));
+}
+
+DocumentReader type_edit_destination(std::span<const std::byte> source,
+                                     std::optional<TypeRegistryIdentity> expected,
+                                     TypeRegistryIdentity target, const ReadLimits& limits) {
+    using Code = DocumentErrorCode;
+    auto reader = type_edit_root(source, limits);
+    const auto info = reader.info();
+    const auto current = reader.type_registry();
+    const auto features = reader.features();
+    const auto slot = std::ranges::find(features, detail::type_registry_feature, &FeatureEnvelope::id);
+    if (slot != features.end() && !slot->required)
+        throw DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+    if (current.has_value() != expected.has_value() ||
+        (current && (expected->id != current->id || expected->revision != current->revision ||
+                     target.id != current->id)))
+        throw DocumentError{Code::conflict, info.header_bytes, std::nullopt};
+    return reader;
+}
+
+std::vector<std::byte> write_type_update(
+    std::span<const std::byte> source, const DocumentReader& reader, TypeRegistryIdentity target,
+    std::span<const TypeDefinition> additions, std::span<const StandardField> fields,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    const auto info = reader.info();
+    const auto features = reader.features();
+    const auto ceiling = std::min<std::uint64_t>(max_output_bytes, limits.max_file_bytes);
+    ProfileOutput output(static_cast<std::size_t>(ceiling), limits.context);
+    const auto old_types = reader.type_definitions();
+    const auto original = reader.field_registry();
+    const auto cap = std::min(limits.max_header_bytes, detail::max_header_bytes_v1);
+    if (additions.size() > limits.max_fields - old_types.size() ||
+        fields.size() > limits.max_fields - original.size() ||
+        additions.size() > cap / detail::type_entry_bytes || fields.size() > cap / 3)
+        output.fail(Code::resource_limit);
+
+    // Both inputs must be ordered for merge. The registry encoder rejects
+    // duplicate local IDs and identity tuples across the combined table.
+    const auto count = old_types.size() + additions.size();
+    output.work(count);
+    if (!std::ranges::is_sorted(additions, {}, &TypeDefinition::local_id))
+        output.fail(Code::invalid_structure);
+    auto [status, lease] = OperationContext::AllocationLease::acquire(
+        limits.context, count * sizeof(TypeDefinition));
+    detail::require_status(status);
+    std::vector<TypeDefinition> types(count);
+    std::ranges::merge(old_types, additions, types.begin(), {},
+                       &TypeDefinition::local_id, &TypeDefinition::local_id);
+    auto encoded = detail::stage_type_registry(target, types, cap, lease);
+    if (const auto* error = std::get_if<DocumentError>(&encoded)) throw *error;
+    const auto& table = std::get<FeatureEnvelope>(encoded);
+
+    const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                info.ref_width, info.offset_width};
+    output.bootstrap(info.profile, info.root, widths, reader.version());
+    output.patch_number(detail::bootstrap_size, widths.length, original.size() + fields.size());
+    for (const auto& field : original)
+        write_declaration(output, {field.id, field.name, static_cast<ValueType>(field.type_id)}, widths, cap);
+    for (const auto& field : fields)
+        write_declaration(output, {field.id, field.name, field.type}, widths, cap);
+
+    for (const auto& feature : features) {
+        const auto& entry = feature.id == table.id ? table : feature;
+        output.feature_envelopes(std::span{&entry, 1});
+    }
+    if (!reader.type_registry()) output.feature_envelopes(std::span{&table, 1});
+    if (output.position() > cap) output.fail(Code::resource_limit);
+
+    // Full source validation proves the count and extent of the old frames.
+    output.number(widths.length, info.entry_count + fields.size());
+    output.append(source.subspan(static_cast<std::size_t>(info.header_bytes) + widths.length));
+    for (const auto& field : fields) {
+        output.work();
+        if (field.bytes.size() > limits.max_value_bytes) output.fail(Code::resource_limit);
+        output.number(widths.id, field.id);
+        output.number(widths.length, field.bytes.size());
+        output.append(field.bytes);
+    }
+    return output.finish_checked(std::move(limits));
+}
+
+}  // namespace
+
 DocumentResult<std::vector<std::byte>> declare_standard_types(
     std::span<const std::byte> source, std::optional<TypeRegistryIdentity> expected,
     TypeRegistryIdentity target, std::span<const TypeDefinition> additions,
@@ -1348,81 +1447,89 @@ DocumentResult<std::vector<std::byte>> declare_standard_types(
     using Code = DocumentErrorCode;
     using Result = DocumentResult<std::vector<std::byte>>;
     return detail::translate_document_result([&]() -> Result {
-        detail::context_checkpoint(limits.context);
-        const auto opened = DocumentReader::open_memory(source, limits);
-        if (const auto* error = std::get_if<DocumentError>(&opened)) return *error;
-        const auto& reader = std::get<DocumentReader>(opened);
-        const auto info = reader.info();
-        if (reader.version() != FormatVersion{1, 1} || info.profile != Profile::standard ||
-            info.root != RootKind::fields)
-            return DocumentError{Code::unsupported_feature, 13, std::nullopt};
-        if (const auto error = reader.validate_all()) return *error;
-        if (info.type_width < 2) return DocumentError{Code::invalid_width, 9, std::nullopt};
+        const auto reader = type_edit_destination(source, expected, target, limits);
+        if (additions.empty()) return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        return write_type_update(source, reader, target, additions, fields, max_output_bytes, std::move(limits));
+    });
+}
 
-        const auto current = reader.type_registry();
-        const auto features = reader.features();
-        const auto slot = std::ranges::find(features, detail::type_registry_feature, &FeatureEnvelope::id);
-        if (slot != features.end() && !slot->required)
-            return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
-        if (current.has_value() != expected.has_value() ||
-            (current && (expected->id != current->id || expected->revision != current->revision ||
-                         target.id != current->id)))
-            return DocumentError{Code::conflict, info.header_bytes, std::nullopt};
+DocumentResult<std::vector<std::byte>> merge_standard_types(
+    std::span<const std::byte> destination, std::span<const std::byte> donor,
+    ScalarRegistryMerge request, std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    using Result = DocumentResult<std::vector<std::byte>>;
+    return detail::translate_document_result([&]() -> Result {
+        const auto reader = type_edit_destination(destination, request.expected_destination, request.target, limits);
+        auto donor_limits = limits;
+        donor_limits.index_fields = !request.fields.empty();
+        const auto incoming = type_edit_root(donor, std::move(donor_limits));
+        const auto registry = incoming.type_registry();
+        if (!registry || incoming.features().size() != 1)
+            return DocumentError{Code::unsupported_feature, incoming.info().header_bytes, std::nullopt};
+        if (registry->id != request.expected_donor.id || registry->revision != request.expected_donor.revision)
+            return DocumentError{Code::conflict, incoming.info().header_bytes, std::nullopt};
 
-        const auto ceiling = std::min<std::uint64_t>(max_output_bytes, limits.max_file_bytes);
-        ProfileOutput output(static_cast<std::size_t>(ceiling), limits.context);
-        if (additions.empty()) output.fail(Code::invalid_structure);
-        const auto old_types = reader.type_definitions();
-        const auto original = reader.field_registry();
-        const auto cap = std::min(limits.max_header_bytes, detail::max_header_bytes_v1);
-        if (additions.size() > limits.max_fields - old_types.size() ||
-            fields.size() > limits.max_fields - original.size() ||
-            additions.size() > cap / detail::type_entry_bytes || fields.size() > cap / 3)
-            output.fail(Code::resource_limit);
+        const auto types = incoming.type_definitions();
+        if (request.types.size() != types.size() || request.fields.size() > incoming.field_registry().size())
+            return DocumentError{Code::invalid_structure, 0, std::nullopt};
+        if (request.fields.size() > limits.max_fields - reader.field_registry().size())
+            return DocumentError{Code::resource_limit, 0, std::nullopt};
 
-        // Both inputs must be ordered for merge. The registry encoder rejects
-        // duplicate local IDs and identity tuples across the combined table.
-        const auto count = old_types.size() + additions.size();
-        output.work(count);
-        if (!std::ranges::is_sorted(additions, {}, &TypeDefinition::local_id))
-            output.fail(Code::invalid_structure);
-        auto [status, lease] = OperationContext::AllocationLease::acquire(
-            limits.context, count * sizeof(TypeDefinition));
+        // Both counts are bounded by the donor's validated 16-bit header.
+        const auto bytes = types.size() * sizeof(TypeDefinition) +
+                           request.fields.size() * (sizeof(StandardField) + sizeof(ByteView));
+        auto [status, lease] = OperationContext::AllocationLease::acquire(limits.context, bytes);
         detail::require_status(status);
-        std::vector<TypeDefinition> types(count);
-        std::ranges::merge(old_types, additions, types.begin(), {},
-                           &TypeDefinition::local_id, &TypeDefinition::local_id);
-        auto encoded = detail::stage_type_registry(target, types, cap, lease);
-        if (const auto* error = std::get_if<DocumentError>(&encoded)) return *error;
-        const auto& table = std::get<FeatureEnvelope>(encoded);
-
-        const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
-                                    info.ref_width, info.offset_width};
-        output.bootstrap(info.profile, info.root, widths, reader.version());
-        output.patch_number(detail::bootstrap_size, widths.length, original.size() + fields.size());
-        for (const auto& field : original)
-            write_declaration(output, {field.id, field.name, static_cast<ValueType>(field.type_id)}, widths, cap);
-        for (const auto& field : fields)
-            write_declaration(output, {field.id, field.name, field.type}, widths, cap);
-
-        for (const auto& feature : features) {
-            const auto& entry = feature.id == table.id ? table : feature;
-            output.feature_envelopes(std::span{&entry, 1});
+        std::vector<TypeDefinition> additions;
+        additions.reserve(types.size());
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            detail::context_checkpoint(limits.context);
+            if (limits.context) detail::require_status(limits.context->charge_work(1));
+            auto type = types[i];
+            const auto mapping = request.types[i];
+            if (mapping.donor != type.local_id || mapping.destination < 256)
+                return DocumentError{Code::invalid_structure, 0, std::nullopt};
+            if (type.base > ValueType::duration)
+                return DocumentError{Code::unsupported_feature, 0, std::nullopt};
+            if (const auto* existing = reader.type_definition(mapping.destination)) {
+                if (existing->name_space != type.name_space || existing->stable_id != type.stable_id ||
+                    existing->revision != type.revision || existing->base != type.base)
+                    return DocumentError{Code::conflict, 0, std::nullopt};
+            } else {
+                type.local_id = mapping.destination;
+                additions.push_back(type);
+            }
         }
-        if (!current) output.feature_envelopes(std::span{&table, 1});
-        if (output.position() > cap) output.fail(Code::resource_limit);
+        // The shared encoder also checks duplicate destinations and identities
+        // across the sorted additions and the existing destination table.
+        std::ranges::sort(additions, {}, &TypeDefinition::local_id);
 
-        // Full source validation proves the count and extent of the old frames.
-        output.number(widths.length, info.entry_count + fields.size());
-        output.append(source.subspan(static_cast<std::size_t>(info.header_bytes) + widths.length));
-        for (const auto& field : fields) {
-            output.work();
-            if (field.bytes.size() > limits.max_value_bytes) output.fail(Code::resource_limit);
-            output.number(widths.id, field.id);
-            output.number(widths.length, field.bytes.size());
-            output.append(field.bytes);
+        std::vector<ByteView> payloads;
+        std::vector<StandardField> fields;
+        payloads.reserve(request.fields.size());
+        fields.reserve(request.fields.size());
+        for (std::size_t i = 0; i < request.fields.size(); ++i) {
+            const auto mapping = request.fields[i];
+            detail::context_checkpoint(limits.context);
+            if (limits.context) detail::require_status(limits.context->charge_work(1));
+            const auto* field = incoming.field_definition(mapping.donor);
+            if (!field || (i != 0 && mapping.donor <= request.fields[i - 1].donor))
+                return DocumentError{Code::invalid_structure, 0, mapping.donor};
+            const auto* type = incoming.type_definition(field->type_id);
+            if (!type || (type->base == ValueType::decimal &&
+                          incoming.info().length_width != reader.info().length_width))
+                return DocumentError{Code::unsupported_feature, 0, mapping.donor};
+            auto result = incoming.field_view(mapping.donor);
+            if (const auto* error = std::get_if<DocumentError>(&result)) return *error;
+            auto& value = std::get<std::optional<FieldValueView>>(result);
+            if (!value) return DocumentError{Code::invalid_structure, 0, mapping.donor};
+            const auto index = static_cast<std::size_t>(type - types.data());
+            const auto mapped = static_cast<ValueType>(request.types[index].destination);
+            payloads.push_back(std::move(value->payload));
+            fields.push_back({mapping.destination, field->name, mapped, payloads.back().bytes()});
         }
-        return output.finish_checked(std::move(limits));
+        return write_type_update(destination, reader, request.target, additions, fields,
+                                 max_output_bytes, std::move(limits));
     });
 }
 

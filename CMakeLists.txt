@@ -185,6 +185,10 @@ if(DDM_BUILD_TESTS)
     target_link_libraries(ddm-test-numeric PRIVATE ddm-core)
     add_test(NAME numeric COMMAND ddm-test-numeric)
 
+    add_executable(ddm-test-type-merge tests/type_merge.cpp)
+    target_link_libraries(ddm-test-type-merge PRIVATE ddm-core)
+    add_test(NAME type-merge COMMAND ddm-test-type-merge)
+
     add_executable(ddm-test-type-declaration tests/type_declaration.cpp)
     target_link_libraries(ddm-test-type-declaration PRIVATE ddm-core)
     add_test(NAME type-declaration COMMAND ddm-test-type-declaration)

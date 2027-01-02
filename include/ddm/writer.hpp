@@ -58,6 +58,33 @@ struct MetadataWidths {
     std::span<const StandardField> fields = {}, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits limits = {});
 
+struct TypeIdMapping {
+    std::uint16_t donor;
+    std::uint16_t destination;
+};
+
+struct ScalarFieldImport {
+    std::uint64_t donor;
+    std::uint64_t destination;
+};
+
+struct ScalarRegistryMerge {
+    std::optional<TypeRegistryIdentity> expected_destination;
+    TypeRegistryIdentity expected_donor;
+    TypeRegistryIdentity target;
+    std::span<const TypeIdMapping> types;
+    std::span<const ScalarFieldImport> fields = {};
+};
+
+// Merge a complete scalar type table and selected present custom fields
+// between Standard 1.1 field roots. Both maps use increasing donor IDs.
+// Destination type IDs may reuse matching definitions. Field IDs must be
+// fresh. Keep both documents and mapping spans stable throughout the call.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> merge_standard_types(
+    std::span<const std::byte> destination, std::span<const std::byte> donor,
+    ScalarRegistryMerge request, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 struct StreamedScalarField {
     std::uint64_t id;
     std::string_view name;

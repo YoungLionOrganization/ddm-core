@@ -8,6 +8,10 @@ target_link_libraries(ddm-consumer PRIVATE DDM::Core)
 enable_testing()
 add_test(NAME installed_core COMMAND ddm-consumer)
 
+add_executable(ddm-type-merge-consumer ../type_merge.cpp)
+target_link_libraries(ddm-type-merge-consumer PRIVATE DDM::Core)
+add_test(NAME installed_type_merge COMMAND ddm-type-merge-consumer)
+
 add_executable(ddm-type-declaration-consumer ../type_declaration.cpp)
 target_link_libraries(ddm-type-declaration-consumer PRIVATE DDM::Core)
 add_test(NAME installed_type_declaration COMMAND ddm-type-declaration-consumer)
