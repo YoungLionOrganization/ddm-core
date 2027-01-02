@@ -56,7 +56,15 @@ void record() {
     expected[35] = B{0};
     expected.insert(expected.begin() + 36, B{1});
     const std::array batch{first, second};
-    CHECK(std::get<Bytes>(mutate_standard_nested(source, batch, WidthGrowthPolicy::reject)) == expected);
+    const auto inspect = [&](const Bytes& document, std::span<const B> value) {
+        const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(document));
+        const auto found = std::get<std::optional<FieldValueView>>(reader.resolve_field_path(path));
+        CHECK(found && found->type == Type::unsigned_integer && std::ranges::equal(found->payload.bytes(), value));
+    };
+    inspect(source, std::array{B{9}});
+    const auto output = std::get<Bytes>(mutate_standard_nested(source, batch, WidthGrowthPolicy::reject));
+    CHECK(output == expected);
+    inspect(output, after);
     auto undo = edit(path, Kind::subtract, Type::unsigned_integer, one);
     undo.expected = TypedValueInput{Type::unsigned_integer, after};
     const auto last = edit(path, Kind::subtract, Type::unsigned_integer, delta);
