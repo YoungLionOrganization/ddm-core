@@ -294,7 +294,10 @@ the target. Serialize writes and control the target directory.
   ordered byte edits and validates the result before publication. Delta
   edits can be stored using `encode_delta_document()` or `ddm-inspect delta-create`.
   Use `--stream` to generate the edits with bounded buffers. `apply_field_delta()`
-  applies a guarded batch to registered StandardDDM root fields.
+  applies a guarded batch to distinct registered StandardDDM root fields.
+  Use [apply_ordered_field_delta()](ORDERED-FIELD-DELTA.md) for repeated
+  updates whose guards depend on earlier edits. Only the final document
+  is returned. Every intermediate document counts toward the staging limit.
 - Set `DDM_WITH_ZSTD=ON` and `DDM_WITH_OPENSSL=ON` in CMake to enable
   compressed BlobDDM and SHA-256/AES-256-GCM helpers. The default build
   has no codec dependencies. AES-GCM helpers authenticate before returning
