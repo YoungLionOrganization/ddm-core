@@ -4,6 +4,9 @@
 
 #include "ddm/writer.hpp"
 
+#include <filesystem>
+#include <variant>
+
 namespace ddm {
 
 enum class FieldDeltaKind { set, remove, add, subtract };
@@ -41,5 +44,21 @@ struct OrderedFieldDeltaOptions {
 [[nodiscard]] DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
     std::span<const std::byte> source, std::span<const FieldDelta> changes,
     OrderedFieldDeltaOptions options = {}, ReadLimits limits = {});
+
+struct RecordFieldReplacement {
+    std::span<const std::uint64_t> path;
+    std::span<const std::byte> replacement;
+};
+
+using FieldTransactionStep = std::variant<FieldDelta, RecordFieldReplacement>;
+
+// Apply ordered root edits and existing RECORD leaf replacements (root ID
+// through leaf ID) privately. Publish once to a new path in a trusted
+// directory with publish_snapshot semantics. All spans must remain stable.
+// The context charges the final snapshot again for publication.
+[[nodiscard]] std::optional<DocumentError> publish_field_transaction(
+    std::span<const std::byte> source, std::span<const FieldTransactionStep> changes,
+    const std::filesystem::path& target, OrderedFieldDeltaOptions options = {},
+    ReadLimits limits = {});
 
 }  // namespace ddm

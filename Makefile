@@ -72,6 +72,7 @@ test-extraction: $(call test_sources,$(DOCUMENT_SRCS) src/extraction.cpp src/sto
 test-schema-migration: $(call test_sources,$(SCHEMA_SRCS)) tests/schema_migration.cpp
 
 test-document: test_argument = standard.ddm
+test-ordered-delta: test_argument = ordered-delta
 test-revisions: test_argument = revisions
 test-nested-stream: test_argument = nested-stream
 test-scalar-stream: test_argument = scalar-stream

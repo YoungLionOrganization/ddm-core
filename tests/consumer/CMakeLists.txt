@@ -10,7 +10,7 @@ add_test(NAME installed_core COMMAND ddm-consumer)
 
 add_executable(ddm-ordered-delta-consumer ../ordered_delta.cpp)
 target_link_libraries(ddm-ordered-delta-consumer PRIVATE DDM::Core)
-add_test(NAME installed_ordered_delta COMMAND ddm-ordered-delta-consumer)
+add_test(NAME installed_ordered_delta COMMAND ddm-ordered-delta-consumer "${CMAKE_CURRENT_BINARY_DIR}/ordered-delta-files")
 
 # Run the same file transactions with only the installed public headers.
 add_executable(ddm-migration-consumer ../schema_migration.cpp)

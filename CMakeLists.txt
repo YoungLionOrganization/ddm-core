@@ -187,7 +187,7 @@ if(DDM_BUILD_TESTS)
 
     add_executable(ddm-test-ordered-delta tests/ordered_delta.cpp)
     target_link_libraries(ddm-test-ordered-delta PRIVATE ddm-core)
-    add_test(NAME ordered-delta COMMAND ddm-test-ordered-delta)
+    add_test(NAME ordered-delta COMMAND ddm-test-ordered-delta "${CMAKE_CURRENT_BINARY_DIR}/ordered-delta-files")
     add_executable(ddm-test-integer tests/integer.cpp)
     target_link_libraries(ddm-test-integer PRIVATE ddm-core)
     add_test(NAME integer COMMAND ddm-test-integer)

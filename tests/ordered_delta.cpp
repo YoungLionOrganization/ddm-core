@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -142,9 +143,53 @@ void presence_and_limits() {
     extended.insert(extended.begin() + 32, {B{0x62}, B{2}, B{0}, B{2}, B{0}, B{0}, B{0}, B{0}, B{0xff}});
     CHECK(std::get<Bytes>(apply_ordered_field_delta(extended, edits)) == target(extended));
 }
+
+void publication(const std::filesystem::path& directory) {
+    namespace fs = std::filesystem;
+    CHECK(fs::create_directory(directory));
+    const auto target = directory / "snapshot.ddm";
+    // Independent 1.1 RECORD and UNION, fixtures/nested-values.md, second example.
+    constexpr unsigned char input[]{
+        0x44, 0x44, 0x4d, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 29, 0, 3,
+        1, 16, 1, 'r', 2, 3, 1, 'u', 3, 25, 1, 'v',
+        2, 1, 4, 1, 2, 1, 9, 3, 3, 1, 1, 1};
+    const auto literal = std::as_bytes(std::span{input});
+    const Bytes source(literal.begin(), literal.end());
+    constexpr std::array off{B{1}, B{1}, B{0}};
+    constexpr std::array<std::uint64_t, 2> path{1, 2};
+    constexpr std::array wide{B{0}, B{1}};
+    const std::array<FieldTransactionStep, 2> steps{
+        FieldDelta{3, Op::set, off}, RecordFieldReplacement{path, wide}};
+    auto expected = source;
+    expected[31] = B{5};
+    expected[34] = B{2};
+    expected[35] = B{0};
+    expected.insert(expected.begin() + 36, B{1});
+    expected.back() = B{0};
+
+    const auto verify = [&](const Bytes& bytes) {
+        CHECK(fs::file_size(target) == bytes.size());
+        std::ifstream file(target, std::ios::binary);
+        for (auto value : bytes) CHECK(file.get() == std::to_integer<int>(value));
+        CHECK(file.get() == std::char_traits<char>::eof() && file.eof());
+        CHECK(std::ranges::equal(source, literal));
+    };
+    CHECK(!publish_field_transaction(source, steps, target));
+    verify(expected);
+    const auto collision = publish_field_transaction(source, {}, target);
+    CHECK(collision && collision->code == Code::destination_exists);
+    verify(expected);
+    CHECK(fs::remove(target));
+    CHECK(!publish_field_transaction(source, {}, target));
+    verify(source);
+    CHECK(fs::remove(target));
+    CHECK(fs::remove(directory));
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    CHECK(argc == 2);
+    publication(argv[1]);
     arithmetic();
     presence_and_limits();
 }

@@ -2,6 +2,7 @@
 
 #include "ddm/semantic_delta.hpp"
 #include "ddm/numeric.hpp"
+#include "ddm/storage.hpp"
 #include "error_boundary.hpp"
 
 #include <algorithm>
@@ -196,31 +197,26 @@ DocumentResult<std::vector<std::byte>> apply_batch(
                 return error(Code::unsupported_feature, edit.id);
             }
         }
-        auto encoded = mutate_standard_fields(source, mutations, max_bytes, limits);
-        // The writer checks wire validity with its own validation limits.
-        // Enforce the caller's tighter limits before accepting a new state.
-        if (ordered_step) {
-            if (const auto* bytes = std::get_if<std::vector<std::byte>>(&encoded)) {
-                const auto verified = DocumentReader::open_memory(*bytes, limits);
-                if (const auto* problem = std::get_if<DocumentError>(&verified)) return *problem;
-                if (const auto problem = std::get<DocumentReader>(verified).validate_all()) return *problem;
-            }
-        }
-        return encoded;
+        return mutate_standard_fields(source, mutations, max_bytes, limits);
     });
 }
 
-}  // namespace
-
-DocumentResult<std::vector<std::byte>> apply_field_delta(
-    std::span<const std::byte> source, std::span<const FieldDelta> changes,
-    std::optional<Sha256Digest> expected_base, std::size_t max_bytes, ReadLimits limits) {
-    return apply_batch(source, changes, expected_base, max_bytes, limits, false);
+DocumentResult<std::vector<std::byte>> apply_step(
+    std::span<const std::byte> source, const FieldTransactionStep* step,
+    std::size_t cap, const ReadLimits& limits) {
+    if (step) {
+        if (const auto* nested = std::get_if<RecordFieldReplacement>(step)) {
+            return replace_standard_record_field(source, nested->path, nested->replacement, cap, limits);
+        }
+        return apply_batch(source, std::span{&std::get<FieldDelta>(*step), 1}, std::nullopt, cap, limits, true);
+    }
+    return apply_batch(source, {}, std::nullopt, cap, limits, true);
 }
 
-DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
-    std::span<const std::byte> source, std::span<const FieldDelta> changes,
-    OrderedFieldDeltaOptions options, ReadLimits limits) {
+template<class Step>
+DocumentResult<std::vector<std::byte>> run_ordered(
+    std::span<const std::byte> source, std::span<const Step> changes,
+    const OrderedFieldDeltaOptions& options, const ReadLimits& limits) {
     using Bytes = std::vector<std::byte>;
     return detail::translate_document_result([&]() -> DocumentResult<Bytes> {
         const auto& context = limits.context;
@@ -236,11 +232,21 @@ DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
         Bytes staged;
         const auto steps = std::max<std::size_t>(1, changes.size());
         for (std::size_t i = 0; i < steps; ++i) {
-            const auto edits = changes.empty() ? changes : changes.subspan(i, 1);
+            const FieldTransactionStep step = changes.empty() ? FieldTransactionStep{} : changes[i];
             const auto cap = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, limits.max_file_bytes));
-            auto next = apply_batch(source, edits, std::nullopt, cap, limits, true);
+            auto next = apply_step(source, changes.empty() ? nullptr : &step, cap, limits);
+            // Writers check wire validity. Enforce tighter caller limits
+            // on both kinds of private result before advancing.
+            if (const auto* bytes = std::get_if<Bytes>(&next)) {
+                const auto verified = DocumentReader::open_memory(*bytes, limits);
+                if (const auto* problem = std::get_if<DocumentError>(&verified)) {
+                    next = *problem;
+                } else if (auto failure = std::get<DocumentReader>(verified).validate_all()) {
+                    next = std::move(*failure);
+                }
+            }
             if (auto* problem = std::get_if<DocumentError>(&next)) {
-                if (!edits.empty()) problem->path.logical_index = i;
+                if (!changes.empty()) problem->path.logical_index = i;
                 return std::move(*problem);
             }
             staged = std::get<Bytes>(std::move(next));
@@ -253,7 +259,9 @@ DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
             if (i + 1 < changes.size()) {
                 auto [status, lease] = OperationContext::RetainedLease::acquire(context, staged.capacity());
                 if (status != OperationStatus::ok) {
-                    auto problem = error(detail::from_operation_status(status), changes[i].id);
+                    const auto* field = std::get_if<FieldDelta>(&step);
+                    const auto id = field ? field->id : std::get<RecordFieldReplacement>(step).path.back();
+                    auto problem = error(detail::from_operation_status(status), id);
                     problem.path.logical_index = i;
                     return problem;
                 }
@@ -264,6 +272,33 @@ DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
         if (const auto problem = check_digest(staged, options.expected_target, context)) return *problem;
         detail::context_checkpoint(context);
         return staged;
+    });
+}
+
+}  // namespace
+
+DocumentResult<std::vector<std::byte>> apply_field_delta(
+    std::span<const std::byte> source, std::span<const FieldDelta> changes,
+    std::optional<Sha256Digest> expected_base, std::size_t max_bytes, ReadLimits limits) {
+    return apply_batch(source, changes, expected_base, max_bytes, limits, false);
+}
+
+DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
+    std::span<const std::byte> source, std::span<const FieldDelta> changes,
+    OrderedFieldDeltaOptions options, ReadLimits limits) {
+    return run_ordered(source, changes, options, limits);
+}
+
+std::optional<DocumentError> publish_field_transaction(
+    std::span<const std::byte> source, std::span<const FieldTransactionStep> changes,
+    const std::filesystem::path& target, OrderedFieldDeltaOptions options, ReadLimits limits) {
+    return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
+        auto candidate = run_ordered(source, changes, options, limits);
+        if (const auto* problem = std::get_if<DocumentError>(&candidate)) return *problem;
+        const auto& bytes = std::get<std::vector<std::byte>>(candidate);
+        auto [status, lease] = OperationContext::RetainedLease::acquire(limits.context, bytes.capacity());
+        detail::require_status(status);
+        return publish_snapshot(target, bytes, limits);
     });
 }
 
