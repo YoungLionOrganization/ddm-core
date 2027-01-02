@@ -185,6 +185,10 @@ if(DDM_BUILD_TESTS)
     target_link_libraries(ddm-test-numeric PRIVATE ddm-core)
     add_test(NAME numeric COMMAND ddm-test-numeric)
 
+    add_executable(ddm-test-typed-path tests/typed_path.cpp)
+    target_link_libraries(ddm-test-typed-path PRIVATE ddm-core)
+    add_test(NAME typed-path COMMAND ddm-test-typed-path)
+
     add_executable(ddm-test-nested-arithmetic tests/nested_arithmetic.cpp)
     target_link_libraries(ddm-test-nested-arithmetic PRIVATE ddm-core)
     add_test(NAME nested-arithmetic COMMAND ddm-test-nested-arithmetic)

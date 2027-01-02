@@ -226,28 +226,6 @@ struct WidthPlanOutcome {
     std::span<const std::byte> replacement, WidthGrowthPolicy policy,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
-struct TypedValueInput {
-    ValueType type = ValueType::null;
-    std::span<const std::byte> bytes{};
-};
-
-enum class PathSegmentKind {
-    field_id,
-    field_name,
-    index,
-    map_key,
-    union_branch,
-    dynamic_inner,
-};
-
-struct NestedPathSegment {
-    PathSegmentKind kind = PathSegmentKind::field_id;
-    std::uint64_t id_or_index = 0;
-    std::string_view field_name{};
-    TypedValueInput key{};
-    ValueType expected_type = ValueType::null;
-};
-
 enum class NestedMutationKind {
     replace,
     record_set,

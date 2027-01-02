@@ -124,6 +124,28 @@ enum class ValueType { null = 0, boolean = 1, integer = 2, unsigned_integer = 3,
     decimal = 7, timestamp = 8, duration = 9,
     record = 0x10, list = 0x11, map = 0x12, set = 0x13, tuple = 0x14, reference = 0x15, union_value = 0x19, opaque = 0x1a, dynamic = 0x1b };
 
+struct TypedValueInput {
+    ValueType type = ValueType::null;
+    std::span<const std::byte> bytes{};
+};
+
+enum class PathSegmentKind {
+    field_id,
+    field_name,
+    index,
+    map_key,
+    union_branch,
+    dynamic_inner,
+};
+
+struct NestedPathSegment {
+    PathSegmentKind kind = PathSegmentKind::field_id;
+    std::uint64_t id_or_index = 0;
+    std::string_view field_name{};
+    TypedValueInput key{};
+    ValueType expected_type = ValueType::null;
+};
+
 struct FeatureEnvelope {
     std::uint16_t id;
     bool required;
@@ -393,6 +415,11 @@ public:
     [[nodiscard]] DocumentResult<ByteView> byte_view(std::uint64_t offset, std::size_t length) const;
     // Return the validated field payload, resolving any dynamic type prefix.
     [[nodiscard]] DocumentResult<std::optional<FieldValueView>> field_view(std::uint64_t id) const;
+    // Validate a Standard field root and resolve a nonempty editor path.
+    // Missing targets return absence. Explicit NULL has a view. Index also
+    // reads SET in stored order. A child view retains its root backing.
+    [[nodiscard]] DocumentResult<std::optional<FieldValueView>>
+    resolve_field_path(std::span<const NestedPathSegment> path) const;
     // Return the encoded payload of a contiguous homogeneous fixed-width list.
     [[nodiscard]] DocumentResult<FixedSequenceView> fixed_sequence_view() const;
     [[nodiscard]] DocumentResult<std::optional<FieldValue>>

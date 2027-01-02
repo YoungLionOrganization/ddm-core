@@ -1218,6 +1218,86 @@ struct DocumentReader::State {
         return unwrap_borrowed(static_cast<ValueType>(declared_type), payload, payload_offset, key);
     }
 
+    const FieldRegistryEntry* path_field(const NestedPathSegment& step, std::uint64_t& work) const {
+        if (step.kind == PathSegmentKind::field_id) return find_field_def(step.id_or_index);
+        if (step.kind != PathSegmentKind::field_name) fail(Code::invalid_structure, 0);
+        const FieldRegistryEntry* match = nullptr;
+        for (const auto& entry : definitions) {
+            spend_work(work, 1 + entry.name.size(), 0);
+            if (entry.name != step.field_name) continue;
+            if (match) fail(Code::invalid_structure, 0);
+            match = &entry;
+        }
+        return match;
+    }
+
+    // The whole document has already passed validation. Walk bounded frames
+    // without materializing a new value at each level.
+    std::optional<BorrowedFieldValue> path_child(BorrowedFieldValue parent, const NestedPathSegment& step,
+                                                  bool& dynamic, std::uint64_t& work) const {
+        const auto type = base_type(parent.type);
+        const auto expected = [&](ValueType actual) {
+            if (step.expected_type != ValueType::null && step.expected_type != actual)
+                fail(Code::conflict, 0);
+        };
+        const bool was_dynamic = std::exchange(dynamic, false);
+        std::uint64_t target = step.id_or_index;
+        std::span<const Byte> identity;
+        switch (step.kind) {
+            case PathSegmentKind::field_id:
+            case PathSegmentKind::field_name: {
+                if (type != ValueType::record) fail(Code::invalid_structure, 0);
+                const auto* field = path_field(step, work);
+                if (!field) return std::nullopt;
+                target = field->id;
+                dynamic = field->type_id == static_cast<unsigned>(ValueType::dynamic);
+                break;
+            }
+            case PathSegmentKind::index:
+                if (type != ValueType::list && type != ValueType::tuple && type != ValueType::set)
+                    fail(Code::invalid_structure, 0);
+                break;
+            case PathSegmentKind::map_key:
+                if (type != ValueType::map) fail(Code::invalid_structure, 0);
+                if (!map_set_key_type(step.key.type)) fail(Code::unsupported_feature, 0);
+                check_value_size(static_cast<unsigned>(step.key.type), 0, step.key.bytes.size());
+                spend_work(work, step.key.bytes.size(), 0);
+                validate_scalar_borrowed(step.key.type, step.key.bytes, 0);
+                identity = detail::identity_bytes(step.key.type, step.key.bytes, 0);
+                break;
+            case PathSegmentKind::union_branch:
+                if (type != ValueType::union_value) fail(Code::invalid_structure, 0);
+                target = 0;
+                break;
+            case PathSegmentKind::dynamic_inner:
+                // field_view and next_composite_child resolve the tag on read.
+                if (!was_dynamic) fail(Code::invalid_structure, 0);
+                expected(parent.type);
+                return parent;
+            default:
+                fail(Code::unsupported_feature, 0);
+        }
+
+        BinaryReader cursor(parent.bytes);
+        const auto count = parse_composite_count(type, cursor, 0);
+        for (std::uint64_t i = 0; i < count; ++i) {
+            spend_work(work, 1, cursor.absolute_position());
+            if (type == ValueType::map) {
+                const auto key = next_composite_child(type, cursor, 2 * i);
+                const auto value = next_composite_child(type, cursor, 2 * i + 1);
+                spend_work(work, key.bytes.size(), key.offset);
+                if (key.type == step.key.type && std::ranges::equal(identity, scalar_identity(key).bytes))
+                    return BorrowedFieldValue{value.type, value.bytes};
+            } else {
+                const auto child = next_composite_child(type, cursor, i);
+                if (child.key != target) continue;
+                if (type == ValueType::union_value) expected(child.type);
+                return BorrowedFieldValue{child.type, child.bytes};
+            }
+        }
+        return std::nullopt;
+    }
+
     std::optional<BorrowedFieldValue> nested_at_borrowed(BorrowedFieldValue value, std::uint64_t index) const {
         checkpoint(0);
         const auto actual = unwrap_borrowed(value.type, value.bytes, 0);
@@ -5106,6 +5186,46 @@ FieldValueView DocumentReader::load_value_view(
         payload = *payload.subview(state_->type_width, actual.bytes.size());
     }
     return FieldValueView{actual.type, std::move(payload)};
+}
+
+DocumentResult<std::optional<FieldValueView>> DocumentReader::resolve_field_path(
+    std::span<const NestedPathSegment> path) const {
+    using Result = DocumentResult<std::optional<FieldValueView>>;
+    const auto& s = *state_;
+    std::optional<std::size_t> segment;
+    auto result = detail::translate_document_result([&]() -> Result {
+        s.checkpoint();
+        if (s.profile != Profile::standard || s.root != RootKind::fields)
+            fail(Code::unsupported_feature, 13);
+        if (path.empty()) fail(Code::invalid_structure, 0);
+        if (path.size() - 1 > std::min<std::size_t>(s.limits.max_value_depth, 256))
+            fail(Code::resource_limit, s.body);
+        if (const auto problem = validate_all()) return *problem;
+
+        segment = 0;
+        auto work = s.limits.max_canonical_work;
+        s.spend_work(work, 1, 0);
+        const auto* field = s.path_field(path.front(), work);
+        if (!field) return std::optional<FieldValueView>{};
+        auto root = field_view(field->id);
+        if (const auto* issue = std::get_if<DocumentError>(&root)) return *issue;
+        const auto& owner = std::get<std::optional<FieldValueView>>(root);
+        if (!owner) return std::optional<FieldValueView>{};
+
+        bool dynamic = field->type_id == static_cast<unsigned>(ValueType::dynamic);
+        BorrowedFieldValue current{owner->type, owner->payload.bytes()};
+        for (std::size_t i = 1; i < path.size(); ++i) {
+            segment = i;
+            s.spend_work(work, 1, 0);
+            const auto next = s.path_child(current, path[i], dynamic, work);
+            if (!next) return std::optional<FieldValueView>{};
+            current = *next;
+        }
+        s.checkpoint();
+        return std::optional{FieldValueView{current.type, ByteView(owner->payload.owner_, current.bytes)}};
+    });
+    if (auto* issue = std::get_if<DocumentError>(&result)) s.annotate_error(*issue, segment);
+    return result;
 }
 
 DocumentResult<std::optional<FieldValueView>> DocumentReader::field_path_view(

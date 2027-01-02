@@ -40,7 +40,7 @@ test_sources = $(1)
 endif
 
 TEST_TARGETS = test-overflow-store test-field-transaction test-storage-integration test-stream-adapter test-file-source test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
-               test-decimal test-blob-stream test-revisions test-compression test-numeric test-nested-arithmetic test-ordered-delta test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
+               test-decimal test-blob-stream test-revisions test-compression test-numeric test-typed-path test-nested-arithmetic test-ordered-delta test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
 .PHONY: test-suite $(TEST_TARGETS)
 test-suite: $(TEST_TARGETS)
 
@@ -64,6 +64,7 @@ test-blob-stream: $(call test_sources,$(DOCUMENT_SRCS) src/profile_writer.cpp sr
 test-revisions: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
 test-compression: $(call test_sources,src/compression.cpp src/transform.cpp) tests/compression.cpp
 test-numeric: $(call test_sources,$(SCHEMA_SRCS) src/semantic_delta.cpp) tests/numeric.cpp
+test-typed-path: $(call test_sources,$(DOCUMENT_SRCS)) tests/typed_path.cpp
 test-nested-arithmetic: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp) tests/nested_arithmetic.cpp
 test-ordered-delta: $(call test_sources,$(SCHEMA_SRCS) src/semantic_delta.cpp) tests/ordered_delta.cpp
 test-nested-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp) tests/nested_stream.cpp
