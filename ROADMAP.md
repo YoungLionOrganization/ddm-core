@@ -559,7 +559,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.2.5.2 Define operation envelope, typed path and expected condition grammar — [Architecture L2324–L2328](ARCHITECTURE.md#L2324-L2328)
     - [ ] 10.2.5.3 Persist and validate patch reader/writer — [Architecture L2330–L2334](ARCHITECTURE.md#L2330-L2334)
   - [ ] 10.2.6 Implement nested record/list/map/set paths and collection operations — [Architecture L2337–L2341](ARCHITECTURE.md#L2337-L2341)
-    - [ ] 10.2.6.1 Implement root/nested field and collection item path — [Architecture L2343–L2347](ARCHITECTURE.md#L2343-L2347)
+    - [x] 10.2.6.1 Implement root/nested field and collection item path — [DDM-94 evidence](docs/TYPED-FIELD-PATHS.md) — [Architecture L2343–L2347](ARCHITECTURE.md#L2343-L2347)
     - [ ] 10.2.6.2 Implement map key, object, section and schema-record paths — [Architecture L2349–L2353](ARCHITECTURE.md#L2349-L2353)
     - [ ] 10.2.6.3 Implement INSERT/REPLACE/MOVE/COPY/APPEND/MERGE/CLEAR operations — [Architecture L2355–L2359](ARCHITECTURE.md#L2355-L2359)
     - [ ] 10.2.6.4 Implement EXPECTED_TYPE/EXPECTED_VERSION/EXPECTED_HASH guards — [Architecture L2361–L2365](ARCHITECTURE.md#L2361-L2365)

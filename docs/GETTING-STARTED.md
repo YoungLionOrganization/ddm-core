@@ -301,6 +301,10 @@ the target. Serialize writes and control the target directory.
   Use [publish_field_transaction()](FIELD-TRANSACTION-ROLLBACK.md) to mix
   these edits with RECORD leaf replacements and write the validated result
   to a new path. An existing destination stays intact.
+- Use [resolve_field_path()](TYPED-FIELD-PATHS.md) to inspect a typed
+  field or collection path before and after an edit. Check for an error
+  and distinguish an absent target from a present NULL. Each lookup
+  validates the whole document and may retain the full root field.
 - Use [mutate_standard_nested()](NESTED-ARITHMETIC.md) to add or subtract
   an exact INT, UINT or DECIMAL at an existing field or collection path.
   Supply an operand of the same type. Choose `WidthGrowthPolicy::reject`

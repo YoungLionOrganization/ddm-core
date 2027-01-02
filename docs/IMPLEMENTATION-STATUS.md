@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-94 Typed field lookup (10.2.6.1)
+
+At `5e1a72ea617989fea270599489cb1551ef852921b417a1c73c13dab4c398045c`,
+[resolve_field_path](TYPED-FIELD-PATHS.md) reads StandardDDM field
+and collection paths using the editor's selectors. Tests cover retained
+views, exact scalar identity, presence, stale type expectations, limits
+and reuse across edits. Object, section and schema paths remain open.
+
 ### DDM-93 Exact arithmetic at nested paths (10.2.6.5)
 
 At `98e723e5be8f73c18f4e424c0fc3b4c3d8ce0764498e83e31ca3573cc19e6016`,
