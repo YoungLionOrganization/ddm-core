@@ -8,6 +8,10 @@ target_link_libraries(ddm-consumer PRIVATE DDM::Core)
 enable_testing()
 add_test(NAME installed_core COMMAND ddm-consumer)
 
+add_executable(ddm-nested-arithmetic-consumer ../nested_arithmetic.cpp)
+target_link_libraries(ddm-nested-arithmetic-consumer PRIVATE DDM::Core)
+add_test(NAME installed_nested_arithmetic COMMAND ddm-nested-arithmetic-consumer)
+
 add_executable(ddm-ordered-delta-consumer ../ordered_delta.cpp)
 target_link_libraries(ddm-ordered-delta-consumer PRIVATE DDM::Core)
 add_test(NAME installed_ordered_delta COMMAND ddm-ordered-delta-consumer "${CMAKE_CURRENT_BINARY_DIR}/ordered-delta-files")

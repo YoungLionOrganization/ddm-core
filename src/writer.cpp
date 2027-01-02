@@ -2,6 +2,7 @@
 
 #include "ddm/writer.hpp"
 #include "ddm/binary.hpp"
+#include "ddm/decimal.hpp"
 #include "error_boundary.hpp"
 #include "reencode.hpp"
 #include "list_registry.hpp"
@@ -1857,6 +1858,73 @@ std::unique_ptr<MutableNode> parse_mutable_node(
                : parse_typed_input_opt(ctx, input, false, 0, field_id);
 }
 
+// The editor keeps decimal parts separate until the final LEN width is known.
+// Keep the result in that representation so a carry can widen a component.
+void update_number(NestedAstContext& ctx, MutableNode& target, const NestedMutation& edit,
+                   std::optional<std::uint64_t> field) {
+    using Code = DocumentErrorCode;
+    const auto type = target.resolved_type;
+    if (target.raw_type != static_cast<std::uint64_t>(type) ||
+        (type != ValueType::integer && type != ValueType::unsigned_integer && type != ValueType::decimal)) {
+        throw DocumentError{Code::unsupported_feature, 0, field};
+    }
+    if (edit.value.type != type) {
+        throw DocumentError{Code::constraint_violation, 0, field};
+    }
+    const auto operand = parse_typed_input(ctx, edit.value, std::nullopt, field);
+    DecimalLimits limits;
+    limits.integer.context = ctx.limits.context;
+    const auto require_number = [&]<class Status>(Status status) {
+        if (status == Status::none) return;
+        const auto code = status == Status::cancelled ? Code::cancelled
+                        : status == Status::resource_limit ? Code::resource_limit
+                        : Code::constraint_violation;
+        throw DocumentError{code, 0, field};
+    };
+    const auto integer = [&](std::span<const std::byte> bytes) {
+        const auto kind = type == ValueType::unsigned_integer ? IntegerKind::unsigned_integer
+                                                              : IntegerKind::signed_integer;
+        Integer value;
+        require_number(Integer::from_bytes(bytes, kind, value, limits.integer));
+        return value;
+    };
+    const auto store = [&](const Integer& number, std::vector<std::byte>& bytes) {
+        require_number(number.to_bytes(bytes, limits.integer));
+        if (bytes.size() > ctx.limits.max_value_bytes) {
+            throw DocumentError{Code::resource_limit, 0, field};
+        }
+        ctx.charge_mem(bytes.capacity());
+    };
+    const bool add = edit.kind == NestedMutationKind::add;
+    if (type != ValueType::decimal) {
+        const auto left = integer(target.scalar_bytes);
+        const auto right = integer(operand->scalar_bytes);
+        Integer result;
+        require_number(left.apply(add ? IntegerOperation::add : IntegerOperation::subtract,
+                                   right, result, limits.integer));
+        store(result, target.scalar_bytes);
+        return;
+    }
+
+    const auto decimal = [&](const MutableNode& node) {
+        Decimal value;
+        require_number(Decimal::from_parts(integer(node.decimal_coeff), integer(node.decimal_exp),
+                                            value, limits));
+        return value;
+    };
+    const auto left = decimal(target);
+    const auto right = decimal(*operand);
+    Decimal result;
+    require_number(add ? left.add(right, result, limits) : left.subtract(right, result, limits));
+    store(result.coefficient(), target.decimal_coeff);
+    store(result.exponent(), target.decimal_exp);
+    std::uint64_t size = 2u * ctx.info.length_width;
+    if (!detail::checked_add_u64(size, target.decimal_coeff.size(), ctx.limits.max_value_bytes) ||
+        !detail::checked_add_u64(size, target.decimal_exp.size(), ctx.limits.max_value_bytes)) {
+        throw DocumentError{Code::resource_limit, 0, field};
+    }
+}
+
 [[nodiscard]] std::uint64_t measure_mutable_node(
     const MutableNode& node, MetadataWidths target, std::size_t cap_depth,
     std::size_t depth, std::uint64_t budget, MetadataMaxima& maxima, bool& saw_opaque,
@@ -2301,6 +2369,8 @@ DocumentResult<std::vector<std::byte>> mutate_standard_nested(
                         has_slot_type = false;
                         break;
                     }
+                    default:
+                        return DocumentError{Code::unsupported_feature, 0, active_field_id};
                 }
             }
 
@@ -2309,6 +2379,13 @@ DocumentResult<std::vector<std::byte>> mutate_standard_nested(
                 auto replacement = parse_typed_input_opt(
                     ctx, mut.value, has_slot_type, slot_type_id, active_field_id);
                 *cur = std::move(*replacement);
+                continue;
+            }
+
+            // Require an explicit dynamic_inner selector for arithmetic.
+            if (mut.kind == NestedMutationKind::add || mut.kind == NestedMutationKind::subtract) {
+                check_expected(*cur, mut.expected);
+                update_number(ctx, *cur, mut, active_field_id);
                 continue;
             }
 
@@ -2357,6 +2434,8 @@ DocumentResult<std::vector<std::byte>> mutate_standard_nested(
 
             switch (mut.kind) {
                 case NestedMutationKind::replace:
+                case NestedMutationKind::add:
+                case NestedMutationKind::subtract:
                     break;
                 case NestedMutationKind::record_set: {
                     if (cur->resolved_type != ValueType::record) {
@@ -2584,6 +2663,8 @@ DocumentResult<std::vector<std::byte>> mutate_standard_nested(
                     }
                     break;
                 }
+                default:
+                    return DocumentError{Code::unsupported_feature, 0, active_field_id};
             }
         }
 

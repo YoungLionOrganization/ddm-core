@@ -3,7 +3,8 @@
 CXXFLAGS ?= -O2 -Wall -Wextra -Wconversion
 DOCUMENT_SRCS = src/file_source.cpp src/stream_adapter.cpp src/binary.cpp src/document.cpp src/transform.cpp src/compression.cpp
 
-SCHEMA_SRCS = $(DOCUMENT_SRCS) src/integer.cpp src/decimal.cpp src/numeric.cpp src/schema.cpp src/schema_catalog.cpp src/schema_migration.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp
+WRITER_SRCS = src/writer.cpp src/integer.cpp src/decimal.cpp
+SCHEMA_SRCS = $(DOCUMENT_SRCS) src/numeric.cpp src/schema.cpp src/schema_catalog.cpp src/schema_migration.cpp src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp
 
 ifeq ($(DDM_WITH_ZSTD),1)
 CPPFLAGS += -DDDM_WITH_ZSTD
@@ -39,7 +40,7 @@ test_sources = $(1)
 endif
 
 TEST_TARGETS = test-overflow-store test-field-transaction test-storage-integration test-stream-adapter test-file-source test-memory-source test-pipeline test-binary test-document test-transforms test-lazy test-view test-integer \
-               test-decimal test-blob-stream test-revisions test-compression test-numeric test-ordered-delta test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
+               test-decimal test-blob-stream test-revisions test-compression test-numeric test-nested-arithmetic test-ordered-delta test-schema-migration test-extraction test-merge test-relocation test-scalar-stream test-nested-stream
 .PHONY: test-suite $(TEST_TARGETS)
 test-suite: $(TEST_TARGETS)
 
@@ -47,28 +48,29 @@ test-pipeline: $(call test_sources,src/pipeline.cpp src/binary.cpp src/transform
 test-binary: $(call test_sources,src/binary.cpp) tests/binary.cpp
 test-overflow-store: $(call test_sources,src/overflow_store.cpp) tests/overflow_store.cpp
 test-memory-source: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp) tests/memory_source.cpp
-test-storage-integration: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp src/lazy.cpp src/profile_writer.cpp src/blob_stream.cpp src/writer.cpp) tests/storage_integration.cpp
+test-storage-integration: $(call test_sources,$(DOCUMENT_SRCS) src/memory_source.cpp src/lazy.cpp src/profile_writer.cpp src/blob_stream.cpp $(WRITER_SRCS)) tests/storage_integration.cpp
 test-stream-adapter: $(call test_sources,src/stream_adapter.cpp) tests/stream_adapter.cpp
-test-field-transaction: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/field_transaction.cpp
+test-field-transaction: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp src/storage.cpp) tests/field_transaction.cpp
 test-field-transaction: test_argument = field-transaction
 test-file-source: $(call test_sources,src/file_source.cpp) tests/file_source.cpp
 test-file-source: test_argument = file-source.bin
-test-document: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp) tests/document.cpp
+test-document: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp src/storage.cpp) tests/document.cpp
 test-transforms: $(call test_sources,src/transform.cpp) tests/transform.cpp
-test-lazy: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/lazy.cpp) tests/lazy.cpp
-test-view: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp) tests/view.cpp
+test-lazy: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp src/lazy.cpp) tests/lazy.cpp
+test-view: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp) tests/view.cpp
 test-integer: $(call test_sources,src/integer.cpp) tests/integer.cpp
 test-decimal: $(call test_sources,src/integer.cpp src/decimal.cpp) tests/decimal.cpp
 test-blob-stream: $(call test_sources,$(DOCUMENT_SRCS) src/profile_writer.cpp src/blob_stream.cpp) tests/blob_stream.cpp
-test-revisions: $(call test_sources,$(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
+test-revisions: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp src/storage.cpp src/revisions.cpp src/block_manifest.cpp src/mapped_edit.cpp src/schema_catalog.cpp) tests/revisions.cpp
 test-compression: $(call test_sources,src/compression.cpp src/transform.cpp) tests/compression.cpp
 test-numeric: $(call test_sources,$(SCHEMA_SRCS) src/semantic_delta.cpp) tests/numeric.cpp
+test-nested-arithmetic: $(call test_sources,$(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp) tests/nested_arithmetic.cpp
 test-ordered-delta: $(call test_sources,$(SCHEMA_SRCS) src/semantic_delta.cpp) tests/ordered_delta.cpp
-test-nested-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/nested_stream.cpp
-test-scalar-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/scalar_stream.cpp
-test-relocation: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/extraction.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/relocation.cpp
-test-merge: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/merge.cpp
-test-extraction: $(call test_sources,$(DOCUMENT_SRCS) src/extraction.cpp src/storage.cpp src/writer.cpp src/profile_writer.cpp) tests/extraction.cpp
+test-nested-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp) tests/nested_stream.cpp
+test-scalar-stream: $(call test_sources,$(DOCUMENT_SRCS) src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp) tests/scalar_stream.cpp
+test-relocation: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/extraction.cpp src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp) tests/relocation.cpp
+test-merge: $(call test_sources,$(DOCUMENT_SRCS) src/merge.cpp src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp) tests/merge.cpp
+test-extraction: $(call test_sources,$(DOCUMENT_SRCS) src/extraction.cpp src/storage.cpp $(WRITER_SRCS) src/profile_writer.cpp) tests/extraction.cpp
 test-schema-migration: $(call test_sources,$(SCHEMA_SRCS)) tests/schema_migration.cpp
 
 test-document: test_argument = standard.ddm
@@ -108,5 +110,5 @@ fuzz-smoke:
 bench: ddm-bench
 	./ddm-bench
 
-ddm-bench: benchmarks/bench.cpp $(DOCUMENT_SRCS) src/writer.cpp src/profile_writer.cpp src/storage.cpp
+ddm-bench: benchmarks/bench.cpp $(DOCUMENT_SRCS) $(WRITER_SRCS) src/profile_writer.cpp src/storage.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -Iinclude $^ $(LDFLAGS) $(LDLIBS) -o $@

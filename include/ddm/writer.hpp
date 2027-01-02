@@ -265,6 +265,11 @@ enum class NestedMutationKind {
     map_erase,
     set_insert,
     set_erase,
+    // Exact arithmetic on existing built-in INT, UINT or DECIMAL leaves.
+    // value supplies a same-type operand in the input width context.
+    // expected, when present, guards the result of all preceding edits.
+    add,
+    subtract,
 };
 
 struct NestedMutation {
