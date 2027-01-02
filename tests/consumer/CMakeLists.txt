@@ -8,6 +8,10 @@ target_link_libraries(ddm-consumer PRIVATE DDM::Core)
 enable_testing()
 add_test(NAME installed_core COMMAND ddm-consumer)
 
+add_executable(ddm-registry-removal-consumer ../registry_removal.cpp)
+target_link_libraries(ddm-registry-removal-consumer PRIVATE DDM::Core)
+add_test(NAME installed_registry_removal COMMAND ddm-registry-removal-consumer)
+
 add_executable(ddm-registry-edit-consumer ../registry_edit.cpp)
 target_link_libraries(ddm-registry-edit-consumer PRIVATE DDM::Core)
 add_test(NAME installed_registry_edit COMMAND ddm-registry-edit-consumer)

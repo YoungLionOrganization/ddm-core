@@ -169,6 +169,13 @@ struct FieldRename {
     std::span<const FieldRename> renames, std::size_t max_output_bytes = 64 * 1024 * 1024,
     ReadLimits limits = {});
 
+// Remove distinct, unused local IDs from Standard field roots or 1.1
+// Standard/Packed lists. Validate both the source and unchanged body under
+// the surviving registry. Opaque features prevent nonempty removals.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> remove_unused_fields(
+    std::span<const std::byte> source, std::span<const std::uint64_t> ids,
+    std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
+
 // Replace an existing value at a path of registered IDs through RECORDs.
 // Supply encoded leaf bytes in the source width context, including TYPE for
 // a dynamic leaf. Unrelated payloads and the source metadata widths survive.

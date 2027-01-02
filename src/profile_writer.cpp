@@ -990,15 +990,8 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
 
 namespace {
 
-void write_list_registry(ProfileOutput& output, std::span<const FieldDefinition> registry,
-                         MetadataWidths widths, std::size_t header_cap) {
-    output.number(2, detail::list_registry_feature);
-    output.number(1, 1);
-    const auto extent = output.position();
-    output.number(4, 0);
-    const auto start = output.position();
-    output.number(1, detail::list_registry_version);
-    output.number(widths.length, registry.size());
+void write_declarations(ProfileOutput& output, std::span<const FieldDefinition> registry,
+                        MetadataWidths widths, std::size_t header_cap) {
     for (const auto& entry : registry) {
         output.work(1);
         output.number(widths.id, entry.id);
@@ -1011,6 +1004,18 @@ void write_list_registry(ProfileOutput& output, std::span<const FieldDefinition>
     if (output.position() > header_cap) {
         output.fail(DocumentErrorCode::resource_limit);
     }
+}
+
+void write_list_registry(ProfileOutput& output, std::span<const FieldDefinition> registry,
+                         MetadataWidths widths, std::size_t header_cap) {
+    output.number(2, detail::list_registry_feature);
+    output.number(1, 1);
+    const auto extent = output.position();
+    output.number(4, 0);
+    const auto start = output.position();
+    output.number(1, detail::list_registry_version);
+    output.number(widths.length, registry.size());
+    write_declarations(output, registry, widths, header_cap);
     output.patch_number(extent, 4, output.position() - start);
     output.patch_number(14, 2, output.position());
 }
@@ -1327,6 +1332,84 @@ DocumentResult<std::vector<std::byte>> edit_list_registry(
         output.append(source.subspan(static_cast<std::size_t>(info.header_bytes)));
         // The normal parser checks duplicate IDs, names and custom references
         // in the final declaration context before any bytes are returned.
+        return output.finish_checked(std::move(limits));
+    });
+}
+
+DocumentResult<std::vector<std::byte>> remove_unused_fields(
+    std::span<const std::byte> source, std::span<const std::uint64_t> ids,
+    std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    using Result = DocumentResult<std::vector<std::byte>>;
+    return detail::translate_document_result([&]() -> Result {
+        detail::context_checkpoint(limits.context);
+        const auto opened = DocumentReader::open_memory(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) return *error;
+        const auto& reader = std::get<DocumentReader>(opened);
+        const auto info = reader.info();
+        const bool fields = info.profile == Profile::standard && info.root == RootKind::fields;
+        const bool list = reader.version() == FormatVersion{1, 1} && info.root == RootKind::list &&
+                          (info.profile == Profile::standard || info.profile == Profile::packed);
+        if ((!fields && !list) || reader.schema_info())
+            return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+        if (const auto error = reader.validate_all()) return *error;
+
+        const auto ceiling = std::min<std::uint64_t>(max_output_bytes, limits.max_file_bytes);
+        ProfileOutput output(static_cast<std::size_t>(ceiling), limits.context);
+        if (ids.empty()) {
+            output.append(source);
+            return std::move(output).take();
+        }
+        // Opaque features may depend on a declaration even if no value uses it.
+        const auto features = reader.features();
+        for (const auto& feature : features) {
+            output.work();
+            if (!feature.required || (feature.id != detail::type_registry_feature &&
+                                      feature.id != detail::list_registry_feature))
+                return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+        }
+
+        if (ids.size() > limits.max_fields) output.fail(Code::resource_limit);
+        const auto original = reader.field_registry();
+        // Each slot occupies at least three bytes in the validated 16-bit header.
+        auto [status, lease] = OperationContext::AllocationLease::acquire(
+            limits.context, original.size() * (sizeof(FieldDefinition) + 1));
+        detail::require_status(status);
+        std::vector<unsigned char> removed(original.size());
+        for (const auto id : ids) {
+            output.work();
+            const auto* entry = reader.field_definition(id);
+            if (!entry) return DocumentError{Code::invalid_structure, 0, id};
+            const auto index = static_cast<std::size_t>(entry - original.data());
+            if (removed[index]) return DocumentError{Code::invalid_structure, 0, id};
+            removed[index] = 1;
+        }
+        std::vector<FieldDefinition> keep;
+        keep.reserve(original.size() - ids.size());
+        for (std::size_t i = 0; i < original.size(); ++i) {
+            output.work();
+            if (removed[i]) continue;
+            const auto& field = original[i];
+            keep.push_back({field.id, field.name, static_cast<ValueType>(field.type_id)});
+        }
+
+        const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                    info.ref_width, info.offset_width};
+        output.bootstrap(info.profile, info.root, widths, reader.version());
+        if (fields) {
+            output.patch_number(detail::bootstrap_size, widths.length, keep.size());
+            write_declarations(output, keep, widths, limits.max_header_bytes);
+            output.patch_number(14, 2, output.position());
+        }
+        for (const auto& feature : features) {
+            if (feature.id != detail::list_registry_feature)
+                output.feature_envelopes(std::span{&feature, 1});
+            else if (!keep.empty())
+                write_list_registry(output, keep, widths, limits.max_header_bytes);
+        }
+        // The unchanged body must still resolve every ID, including RECORD
+        // members below dynamic values. Validate it before charging output.
+        output.append(source.subspan(static_cast<std::size_t>(info.header_bytes)));
         return output.finish_checked(std::move(limits));
     });
 }
