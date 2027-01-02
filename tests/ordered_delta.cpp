@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+#include <ddm/semantic_delta.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+using namespace ddm;
+using B = std::byte;
+using Bytes = std::vector<B>;
+using Code = DocumentErrorCode;
+using Op = FieldDeltaKind;
+using Guard = FieldExpectation;
+
+void check(bool ok, int line) {
+    if (!ok) {
+        std::cerr << "ordered delta check failed at line " << line << '\n';
+        std::abort();
+    }
+}
+#define CHECK(condition) check((condition), __LINE__)
+
+void rejected(const DocumentResult<Bytes>& result, Code code,
+              std::optional<std::size_t> step = {}, std::optional<std::uint64_t> field = {}) {
+    const auto* problem = std::get_if<DocumentError>(&result);
+    CHECK(problem && problem->code == code && problem->path.logical_index == step);
+    if (field) CHECK(problem->field_id == field && problem->path.field_id == field);
+}
+
+void arithmetic() {
+    // ddm-conformance fixtures/standard-field.md, STD-FIELD-001.
+    constexpr unsigned char input[]{
+        0x44, 0x44, 0x4D, 0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 0, 42, 0, 3, 0,
+        1, 5, 4, 0, 'n', 'a', 'm', 'e', 2, 3, 3, 0, 'a', 'g', 'e',
+        3, 5, 5, 0, 's', 'c', 'o', 'p', 'e', 3, 0, 1, 3, 0, 'A', 'l', 'i',
+        2, 1, 0, 20, 3, 4, 0, 'r', 'e', 'a', 'd'};
+    const auto bytes = std::as_bytes(std::span{input});
+    const Bytes base(bytes.begin(), bytes.end());
+    constexpr std::array padded{B{20}, B{0}};
+    constexpr std::array increase{B{236}};
+    constexpr std::array grown{B{0}, B{1}};
+    constexpr std::array one{B{1}};
+    const std::array edits{
+        FieldDelta{2, Op::add, increase, Guard::equal, padded},
+        FieldDelta{2, Op::subtract, one, Guard::equal, grown}};
+    auto expected = base;
+    expected[53] = B{255};
+    CHECK(std::get<Bytes>(apply_ordered_field_delta(base, edits)) == expected);
+    auto wide = base;
+    wide[51] = B{2};
+    wide[53] = B{0};
+    wide.insert(wide.begin() + 54, B{1});
+    CHECK(std::get<Bytes>(apply_ordered_field_delta(base, std::span{edits}.first(1))) == wide);
+    rejected(apply_ordered_field_delta(base, std::array{edits[1], edits[0]}), Code::constraint_violation, 0, 2);
+    rejected(apply_ordered_field_delta(base, std::array{edits[0], edits[0]}), Code::constraint_violation, 1, 2);
+    const std::array underflow{edits[0], edits[1], FieldDelta{2, Op::subtract, grown}};
+    rejected(apply_ordered_field_delta(base, underflow), Code::constraint_violation, 2, 2);
+    rejected(apply_ordered_field_delta(base, edits, {}, {.max_file_bytes = base.size()}),
+             Code::resource_limit, 0);
+    constexpr std::array bad{B{0xff}};
+    const std::array malformed{edits[0], FieldDelta{1, Op::set, bad}, FieldDelta{1, Op::set, {}}};
+    rejected(apply_ordered_field_delta(base, malformed), Code::invalid_utf8, 1);
+    rejected(apply_ordered_field_delta(base, std::array{edits[0], FieldDelta{9, Op::remove}}),
+             Code::invalid_structure, 1, 9);
+
+    if (aes_gcm_available()) {
+        const auto from = std::get<Sha256Digest>(sha256(base));
+        const auto to = std::get<Sha256Digest>(sha256(expected));
+        CHECK(std::get<Bytes>(apply_ordered_field_delta(base, edits,
+            {.expected_base = from, .expected_target = to})) == expected);
+        rejected(apply_ordered_field_delta(base, edits, {.expected_base = to}), Code::integrity_failure);
+        rejected(apply_ordered_field_delta(base, edits, {.expected_target = from}), Code::integrity_failure);
+    } else {
+        rejected(apply_ordered_field_delta(base, edits, {.expected_base = Sha256Digest{}}),
+                 Code::provider_unavailable);
+        rejected(apply_ordered_field_delta(base, edits, {.expected_target = Sha256Digest{}}),
+                 Code::provider_unavailable);
+    }
+    CHECK(std::ranges::equal(base, bytes));
+}
+
+void presence_and_limits() {
+    // ddm-conformance fixtures/standard-bytes-fields.md, StandardDDM 1.1.
+    constexpr unsigned char input[]{
+        0x44, 0x44, 0x4D, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 32, 0,
+        2, 1, 6, 4, 'd', 'a', 't', 'a', 2, 6, 5, 'e', 'm', 'p', 't', 'y',
+        2, 1, 5, 0, 0xff, 'a', 'b', 'c', 2, 0};
+    const auto bytes = std::as_bytes(std::span{input});
+    const Bytes base(bytes.begin(), bytes.end());
+    constexpr std::array value{B{0x42}};
+    const std::array edits{
+        FieldDelta{2, Op::remove, {}, Guard::equal, {}},
+        FieldDelta{2, Op::set, {}, Guard::missing},
+        FieldDelta{2, Op::set, value, Guard::equal, {}}};
+    const auto target = [](Bytes source) {
+        source.back() = B{1};
+        source.push_back(B{0x42});
+        return source;
+    };
+    CHECK(std::get<Bytes>(apply_ordered_field_delta(base, {})) == base);
+    rejected(apply_ordered_field_delta(base, {}, {.max_staged_bytes = 41}), Code::resource_limit);
+    const auto context = OperationContext::create();
+    const auto exact = apply_ordered_field_delta(base, edits, {.max_operations = 3, .max_staged_bytes = 125},
+                                                 {.context = context});
+    CHECK(std::get<Bytes>(exact) == target(base));
+    const auto usage = context->usage();
+    CHECK(usage.output_bytes == 40 + 42 + 43 && usage.work && usage.allocated_bytes);
+    CHECK(!usage.live_allocated_bytes && !usage.retained_bytes && usage.peak_retained_bytes >= 42);
+    rejected(apply_ordered_field_delta(base, edits, {.max_operations = 2}), Code::resource_limit);
+    rejected(apply_ordered_field_delta(base, edits, {.max_staged_bytes = 124}), Code::resource_limit, 2);
+    rejected(apply_ordered_field_delta(base, std::array{edits[0], edits[2]}), Code::constraint_violation, 1, 2);
+    rejected(apply_ordered_field_delta(base, std::array{edits[0], edits[1], edits[1]}),
+             Code::constraint_violation, 2, 2);
+    const std::array<B, 6> oversize{};
+    rejected(apply_ordered_field_delta(base, std::array{FieldDelta{2, Op::remove}, FieldDelta{1, Op::set, oversize}},
+                                       {}, {.max_value_bytes = 5}), Code::resource_limit, 1, 1);
+    rejected(apply_ordered_field_delta(base, std::array{edits[0], FieldDelta{1, Op::remove, value}}),
+             Code::invalid_structure, 1, 1);
+    rejected(apply_ordered_field_delta(base, std::array{edits[0], FieldDelta{1, Op::remove, {},
+                                                                              static_cast<Guard>(99)}}),
+             Code::unsupported_feature, 1, 1);
+    const auto deny = [&](OperationLimits budget) {
+        const auto limited = OperationContext::create(budget);
+        const auto result = apply_ordered_field_delta(base, edits, {}, {.context = limited});
+        const auto* problem = std::get_if<DocumentError>(&result);
+        CHECK(problem && problem->code == Code::resource_limit && problem->path.logical_index);
+        CHECK(!limited->usage().live_allocated_bytes && !limited->usage().retained_bytes);
+    };
+    deny({.max_output_bytes = 124});
+    deny({.max_retained_bytes = 0});
+    deny({.max_work = usage.work - 1});
+    deny({.max_allocated_bytes = usage.allocated_bytes - 1});
+    context->cancel();
+    rejected(apply_ordered_field_delta(base, edits, {}, {.context = context}), Code::cancelled);
+    CHECK(std::ranges::equal(base, bytes));
+
+    auto extended = base;
+    extended[14] = B{41};
+    extended.insert(extended.begin() + 32, {B{0x62}, B{2}, B{0}, B{2}, B{0}, B{0}, B{0}, B{0}, B{0xff}});
+    CHECK(std::get<Bytes>(apply_ordered_field_delta(extended, edits)) == target(extended));
+}
+}  // namespace
+
+int main() {
+    arithmetic();
+    presence_and_limits();
+}
