@@ -473,6 +473,10 @@ Compaction verifies each intermediate revision in order and publishes only the f
   envelope to describe nested record fields once for the list. Pass the
   same metadata widths used in the framed payloads. Use
   `ddm-inspect element-field FILE INDEX ID` to inspect a nested field.
+- [remove_unused_fields()](UNUSED-FIELDS.md) drops a batch of local
+  field IDs from a Standard field root or a 1.1 Standard or Packed
+  list. A single live ID, even in a nested RECORD, blocks the batch.
+  Opaque optional features also block nonempty requests.
 - [edit_list_registry()](LIST-REGISTRY-EDITS.md) appends declarations
   and renames existing IDs in 1.1 Standard and Packed lists. The body
   and unrelated envelopes stay byte-identical. An optional 0x0001

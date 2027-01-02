@@ -27,6 +27,14 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-97 Unused field removal (4.1.7.1.1)
+
+At `7fc26d2d7221b9f15263149f7cb18357108332944b0aaaae638d9fcbcb25a3db`,
+[remove_unused_fields](UNUSED-FIELDS.md) validates the complete
+source and the unchanged body under the remaining declarations.
+A live root or nested ID blocks the whole batch. Scope creation and
+persistent retirement remain open in 4.1.7.1.
+
 ### DDM-96 Registry edits with opaque metadata (4.1.7.3)
 
 At `13f14776d8ed423fa83c98579e83e2c533f57e2fa1c606bd6dda77017a28ae41`,

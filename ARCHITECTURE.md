@@ -1246,10 +1246,10 @@ Distinguish unknown optional definitions from required ones; preserve opaque dat
 **Acceptance:** observable implementation or documented contract in the surface above, with bounded behavior and relevant positive/negative evidence. For wire changes, include versioned grammar and independent vectors; for planning-only items, record the reviewed decision without pretending code exists.
 
 ##### 4.1.7.1. Add controlled scope creation, retirement and removal APIs
+Evaluate create_scope, retire_field and remove_unused_field. Check live references, record local or independent test evidence and keep the parent open until all siblings are verified.
 
-Evaluate create_scope, retire_field and remove_unused_field; check live references.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.1.7.1.1. Remove unused local field declarations
+Verify complete source and candidate documents, preserving live IDs, body bytes and supported registry metadata.
 
 ##### 4.1.7.2. Add type/schema declaration and registry merge APIs
 
