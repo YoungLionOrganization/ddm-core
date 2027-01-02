@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-96 Registry edits with opaque metadata (4.1.7.3)
+
+At `13f14776d8ed423fa83c98579e83e2c533f57e2fa1c606bd6dda77017a28ae41`,
+[edit_list_registry](LIST-REGISTRY-EDITS.md) appends declarations
+and renames existing fields in 1.1 StandardDDM and PackedDDM lists.
+Tests compare complete documents, including opaque envelopes and
+unchanged list frames. Unsupported required descriptors and optional
+ID collisions block edits. Scope lifecycle and registry merging remain open.
+
 ### DDM-95 Scoped registry lookup (4.1.5.4)
 
 At `ea2013abf29bbf6556029bf613e937eee95321643bde068f547f00d3ab7c4444`,
