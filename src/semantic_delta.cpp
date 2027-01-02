@@ -218,61 +218,59 @@ DocumentResult<std::vector<std::byte>> run_ordered(
     std::span<const std::byte> source, std::span<const Step> changes,
     const OrderedFieldDeltaOptions& options, const ReadLimits& limits) {
     using Bytes = std::vector<std::byte>;
-    return detail::translate_document_result([&]() -> DocumentResult<Bytes> {
-        const auto& context = limits.context;
-        detail::context_checkpoint(context);
-        if (changes.size() > options.max_operations || source.size() > limits.max_file_bytes)
-            return error(Code::resource_limit);
-        if (const auto problem = check_digest(source, options.expected_base, context)) return *problem;
+    const auto& context = limits.context;
+    detail::context_checkpoint(context);
+    if (changes.size() > options.max_operations || source.size() > limits.max_file_bytes)
+        return error(Code::resource_limit);
+    if (const auto problem = check_digest(source, options.expected_base, context)) return *problem;
 
-        // Treat the empty batch as a validated copy. Each nonempty step
-        // sees only the previous private snapshot, never a partially edited one.
-        auto remaining = options.max_staged_bytes;
-        OperationContext::RetainedLease retained;
-        Bytes staged;
-        const auto steps = std::max<std::size_t>(1, changes.size());
-        for (std::size_t i = 0; i < steps; ++i) {
-            const FieldTransactionStep step = changes.empty() ? FieldTransactionStep{} : changes[i];
-            const auto cap = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, limits.max_file_bytes));
-            auto next = apply_step(source, changes.empty() ? nullptr : &step, cap, limits);
-            // Writers check wire validity. Enforce tighter caller limits
-            // on both kinds of private result before advancing.
-            if (const auto* bytes = std::get_if<Bytes>(&next)) {
-                const auto verified = DocumentReader::open_memory(*bytes, limits);
-                if (const auto* problem = std::get_if<DocumentError>(&verified)) {
-                    next = *problem;
-                } else if (auto failure = std::get<DocumentReader>(verified).validate_all()) {
-                    next = std::move(*failure);
-                }
-            }
-            if (auto* problem = std::get_if<DocumentError>(&next)) {
-                if (!changes.empty()) problem->path.logical_index = i;
-                return std::move(*problem);
-            }
-            staged = std::get<Bytes>(std::move(next));
-            remaining -= staged.size();
-            source = staged;
-
-            // The writer's output lease ends at return. Charge the retained
-            // snapshot while the next step reads it and encodes its successor.
-            retained = {};
-            if (i + 1 < changes.size()) {
-                auto [status, lease] = OperationContext::RetainedLease::acquire(context, staged.capacity());
-                if (status != OperationStatus::ok) {
-                    const auto* field = std::get_if<FieldDelta>(&step);
-                    const auto id = field ? field->id : std::get<RecordFieldReplacement>(step).path.back();
-                    auto problem = error(detail::from_operation_status(status), id);
-                    problem.path.logical_index = i;
-                    return problem;
-                }
-                retained = std::move(lease);
+    // Treat the empty batch as a validated copy. Each nonempty step
+    // sees only the previous private snapshot, never a partially edited one.
+    auto remaining = options.max_staged_bytes;
+    OperationContext::RetainedLease retained;
+    Bytes staged;
+    const auto steps = std::max<std::size_t>(1, changes.size());
+    for (std::size_t i = 0; i < steps; ++i) {
+        const FieldTransactionStep step = changes.empty() ? FieldTransactionStep{} : changes[i];
+        const auto cap = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, limits.max_file_bytes));
+        auto next = apply_step(source, changes.empty() ? nullptr : &step, cap, limits);
+        // Writers check wire validity. Enforce tighter caller limits
+        // on both kinds of private result before advancing.
+        if (const auto* bytes = std::get_if<Bytes>(&next)) {
+            const auto verified = DocumentReader::open_memory(*bytes, limits);
+            if (const auto* problem = std::get_if<DocumentError>(&verified)) {
+                next = *problem;
+            } else if (auto failure = std::get<DocumentReader>(verified).validate_all()) {
+                next = std::move(*failure);
             }
         }
-        detail::context_checkpoint(context);
-        if (const auto problem = check_digest(staged, options.expected_target, context)) return *problem;
-        detail::context_checkpoint(context);
-        return staged;
-    });
+        if (auto* problem = std::get_if<DocumentError>(&next)) {
+            if (!changes.empty()) problem->path.logical_index = i;
+            return std::move(*problem);
+        }
+        staged = std::get<Bytes>(std::move(next));
+        remaining -= staged.size();
+        source = staged;
+
+        // The writer's output lease ends at return. Charge the retained
+        // snapshot while the next step reads it and encodes its successor.
+        retained = {};
+        if (i + 1 < changes.size()) {
+            auto [status, lease] = OperationContext::RetainedLease::acquire(context, staged.capacity());
+            if (status != OperationStatus::ok) {
+                const auto* field = std::get_if<FieldDelta>(&step);
+                const auto id = field ? field->id : std::get<RecordFieldReplacement>(step).path.back();
+                auto problem = error(detail::from_operation_status(status), id);
+                problem.path.logical_index = i;
+                return problem;
+            }
+            retained = std::move(lease);
+        }
+    }
+    detail::context_checkpoint(context);
+    if (const auto problem = check_digest(staged, options.expected_target, context)) return *problem;
+    detail::context_checkpoint(context);
+    return staged;
 }
 
 }  // namespace
@@ -286,7 +284,7 @@ DocumentResult<std::vector<std::byte>> apply_field_delta(
 DocumentResult<std::vector<std::byte>> apply_ordered_field_delta(
     std::span<const std::byte> source, std::span<const FieldDelta> changes,
     OrderedFieldDeltaOptions options, ReadLimits limits) {
-    return run_ordered(source, changes, options, limits);
+    return detail::translate_document_result([&] { return run_ordered(source, changes, options, limits); });
 }
 
 std::optional<DocumentError> publish_field_transaction(
@@ -294,7 +292,7 @@ std::optional<DocumentError> publish_field_transaction(
     const std::filesystem::path& target, OrderedFieldDeltaOptions options, ReadLimits limits) {
     return detail::translate_optional_error([&]() -> std::optional<DocumentError> {
         auto candidate = run_ordered(source, changes, options, limits);
-        if (const auto* problem = std::get_if<DocumentError>(&candidate)) return *problem;
+        if (auto* problem = std::get_if<DocumentError>(&candidate)) return std::move(*problem);
         const auto& bytes = std::get<std::vector<std::byte>>(candidate);
         auto [status, lease] = OperationContext::RetainedLease::acquire(limits.context, bytes.capacity());
         detail::require_status(status);
