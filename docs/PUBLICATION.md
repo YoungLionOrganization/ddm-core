@@ -15,6 +15,7 @@ faults and the additional failed writer race after this baseline.
 | publish_document and publish_durable_document | Replace a name after opening the staged document and running full validation. Concurrent explicit replacements can supersede each other. |
 | publish_snapshot and publish_durable_snapshot | Require a fresh name. Concurrent creators can have only one winner while the winning entry remains present. |
 | publish_streamed_container and replace_streamed_section | Write the directory then copy bounded payload pieces. Validate the complete container before replacement. Input streams can advance on failure. |
+| [publish_field_transaction](FIELD-TRANSACTION-ROLLBACK.md) | Validate ordered root and RECORD edits privately, then publish the final snapshot to a fresh name. |
 | create_delta_file_streaming and apply_delta_file | Publish a fresh delta or reconstruction. The latter checks size, digest and document validity before commit. |
 | splice_blob_file and splice_blob_chunks_file | Publish a fresh verified snapshot. A retained source continues to describe its original file. |
 | restore_block_snapshot | Check the block sequence and final document before fresh publication. Individually stored content blocks are opaque to document validation. |

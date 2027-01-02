@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-92 Field transaction publication and rollback (10.2.8.3)
+
+At `abd430c73e4c9fd540ffd3934a6725995f0b75c8a6f2a7dfeca0e58c8e4aa044`,
+[publish_field_transaction](FIELD-TRANSACTION-ROLLBACK.md) applies
+ordered root edits and existing RECORD leaf replacements to a new
+snapshot. Late guards, length overflow and injected write and link
+failures left no partial target. The tests cover create-only publication.
+Persistent semantic operations remain open under WD-012.
+
 ### DDM-91 Ordered root-field transactions (10.2.8.1)
 
 At `497be40d60637740ee20a7154d580a51fe486a66540cb6cdd268d96fafbf4359`,

@@ -568,10 +568,10 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 10.2.7.1 Persist chain ID, base, delta sequence and intermediate target identities — [Architecture L2380–L2384](ARCHITECTURE.md#L2380-L2384)
     - [ ] 10.2.7.2 Implement list/validate/append/open-version operations — [Architecture L2386–L2390](ARCHITECTURE.md#L2386-L2390)
     - [ ] 10.2.7.3 Implement compact and recommend snapshot operations — [Architecture L2392–L2396](ARCHITECTURE.md#L2392-L2396)
-  - [ ] 10.2.8 Add transactional conflict detection and independent semantic vectors — [Architecture L2399–L2403](ARCHITECTURE.md#L2399-L2403)
+  - [x] 10.2.8 Add transactional conflict detection and independent semantic vectors — [DDM-92 evidence](docs/FIELD-TRANSACTION-ROLLBACK.md) — [Architecture L2399–L2403](ARCHITECTURE.md#L2399-L2403)
     - [x] 10.2.8.1 Implement atomic multi-operation batch and explicit ordering — [DDM-91 evidence](docs/ORDERED-FIELD-DELTA.md) — [Architecture L2405–L2409](ARCHITECTURE.md#L2405-L2409)
     - [x] 10.2.8.2 Implement advanced streaming multi-range diff — [DDM-90 evidence](docs/STREAMING-DELTA.md) — [Architecture L2411–L2415](ARCHITECTURE.md#L2411-L2415)
-    - [ ] 10.2.8.3 Verify conflict and rollback against independent vectors — [Architecture L2417–L2421](ARCHITECTURE.md#L2417-L2421)
+    - [x] 10.2.8.3 Verify conflict and rollback against independent vectors — [DDM-92 evidence](docs/FIELD-TRANSACTION-ROLLBACK.md) — [Architecture L2417–L2421](ARCHITECTURE.md#L2417-L2421)
 
 - [ ] 10.3 LazyDDM (0x0E) — bounded access policy — [Architecture L2424–L2426](ARCHITECTURE.md#L2424-L2426)
   - [x] 10.3.1 Use bounded shared cache with LRU/CLOCK and prefetch — baseline evidence: include/ddm/lazy.hpp; src/lazy.cpp; tests/lazy.cpp — [Architecture L2428–L2432](ARCHITECTURE.md#L2428-L2432)

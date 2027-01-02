@@ -298,6 +298,9 @@ the target. Serialize writes and control the target directory.
   Use [apply_ordered_field_delta()](ORDERED-FIELD-DELTA.md) for repeated
   updates whose guards depend on earlier edits. Only the final document
   is returned. Every intermediate document counts toward the staging limit.
+  Use [publish_field_transaction()](FIELD-TRANSACTION-ROLLBACK.md) to mix
+  these edits with RECORD leaf replacements and write the validated result
+  to a new path. An existing destination stays intact.
 - Set `DDM_WITH_ZSTD=ON` and `DDM_WITH_OPENSSL=ON` in CMake to enable
   compressed BlobDDM and SHA-256/AES-256-GCM helpers. The default build
   has no codec dependencies. AES-GCM helpers authenticate before returning

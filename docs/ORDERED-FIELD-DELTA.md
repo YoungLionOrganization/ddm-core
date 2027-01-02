@@ -68,8 +68,8 @@ these operations work in both provider configurations.
   more space than the raw payload alone.
 
 This API adds no persisted operation IDs or semantic patch encoding.
-[WD-012](WIRE-DECISIONS-OPEN.md) and the broader rollback requirements
-of 10.2.8.3 remain open.
+[WD-012](WIRE-DECISIONS-OPEN.md) remains open. For mixed root and RECORD
+edits with create-only publication see [DDM-92](FIELD-TRANSACTION-ROLLBACK.md).
 
 ## Evidence
 
