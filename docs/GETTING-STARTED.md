@@ -515,6 +515,12 @@ owning reader to compare custom scalars across documents. These bytes
 use the stable type identity, namespace and type revision.
 [Type registry wire rules](https://github.com/YoungLionOrganization/ddm-spec/blob/main/FORMAT-1.1.md#document-local-custom-type-registry)
 
+To add types and their first values to an existing StandardDDM 1.1
+field root, use [declare_standard_types()](TYPE-DECLARATIONS.md).
+Pass the expected registry state, target identity and revision, ordered
+type additions and any new fields. A conflict or invalid value prevents
+the entire edit.
+
 ## Insert or delete SchemaDDM records
 
 Include `<ddm/schema.hpp>` and supply complete SchemaDDM files as byte spans.

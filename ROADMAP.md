@@ -288,7 +288,8 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
   - [ ] 4.1.7 Expose validated registry enumeration and editing for all registry kinds — [Architecture L1242–L1246](ARCHITECTURE.md#L1242-L1246)
     - [ ] 4.1.7.1 Add controlled scope creation, retirement and removal APIs — [Architecture L1248–L1249](ARCHITECTURE.md#L1248-L1249)
       - [x] 4.1.7.1.1 Remove unused local field declarations — [DDM-97 evidence](docs/UNUSED-FIELDS.md) — [Architecture L1251–L1252](ARCHITECTURE.md#L1251-L1252)
-    - [ ] 4.1.7.2 Add type/schema declaration and registry merge APIs — [Architecture L1254–L1258](ARCHITECTURE.md#L1254-L1258)
+    - [ ] 4.1.7.2 Add type/schema declaration and registry merge APIs — [Architecture L1254–L1255](ARCHITECTURE.md#L1254-L1255)
+      - [x] 4.1.7.2.1 Declare local types and fields atomically — [DDM-98 evidence](docs/TYPE-DECLARATIONS.md) — [Architecture L1257–L1258](ARCHITECTURE.md#L1257-L1258)
     - [x] 4.1.7.3 Preserve opaque optional metadata and validate required declarations — [DDM-96 evidence](docs/LIST-REGISTRY-EDITS.md) — [Architecture L1260–L1264](ARCHITECTURE.md#L1260-L1264)
   - [ ] 4.1.8 Add registry-level negative and versioned compatibility fixtures — [Architecture L1267–L1271](ARCHITECTURE.md#L1267-L1271)
 

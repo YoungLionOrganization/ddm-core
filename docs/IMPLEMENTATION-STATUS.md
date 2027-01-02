@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-98 Atomic local type declaration (4.1.7.2.1)
+
+At `1673cf0a658c3ebd21aca91cbf6c5579d4c4b8589408ceced287c8c31ae90c0e`,
+[declare_standard_types](TYPE-DECLARATIONS.md) adds local types and
+optional new fields in a StandardDDM 1.1 field root. The writer checks
+the expected registry identity and revision, rejects collisions and
+validates the result including nested values. Schema declaration and
+registry merging remain open in 4.1.7.2.
+
 ### DDM-97 Unused field removal (4.1.7.1.1)
 
 At `7fc26d2d7221b9f15263149f7cb18357108332944b0aaaae638d9fcbcb25a3db`,

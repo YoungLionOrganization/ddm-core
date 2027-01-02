@@ -1252,10 +1252,10 @@ Evaluate create_scope, retire_field and remove_unused_field. Check live referenc
 Verify complete source and candidate documents, preserving live IDs, body bytes and supported registry metadata.
 
 ##### 4.1.7.2. Add type/schema declaration and registry merge APIs
+Check identities and remap collisions explicitly. Commit declarations and values atomically. Record test evidence and keep the parent open until all siblings are complete.
 
-Check identities and remap collisions explicitly; declaration plus value must commit atomically.
-
-**Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
+###### 4.1.7.2.1. Declare local types and fields atomically
+Verify registry identity and revision, type uniqueness and complete StandardDDM 1.1 field roots before and after additions.
 
 ##### 4.1.7.3. Preserve opaque optional metadata and validate required declarations
 
