@@ -105,7 +105,7 @@ void fields() {
     const auto reader = std::get<DocumentReader>(DocumentReader::open_memory(result));
     CHECK(!reader.field_definition(7) && reader.field_definition(8));
     CHECK(std::get<0>(reader.bind_field({PathSegmentKind::field_name, 0, "age"}))->id() == 2);
-    for (std::uint64_t id : {2, 7, 99}) {
+    for (std::uint64_t id : {2u, 7u, 99u}) {
         const std::array ids{seven.front(), id};
         CHECK(std::get<DocumentError>(remove_unused_fields(source, ids)).code == Code::invalid_structure);
     }
@@ -119,7 +119,7 @@ void lists() {
     source[25] = B{3};
     source.insert(source.begin() + 34, {B{7}, B{1}, B{1}, B{'x'}});
     CHECK(std::get<Bytes>(remove_unused_fields(source, seven)) == bytes(registered));
-    for (std::uint64_t id : {5, 9}) {
+    for (std::uint64_t id : {5u, 9u}) {
         const std::array ids{seven.front(), id};
         CHECK(std::get<DocumentError>(remove_unused_fields(source, ids)).code == Code::invalid_structure);
     }
