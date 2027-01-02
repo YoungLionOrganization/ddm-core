@@ -521,6 +521,11 @@ Pass the expected registry state, target identity and revision, ordered
 type additions and any new fields. A conflict or invalid value prevents
 the entire edit.
 
+To import a scalar type table from another StandardDDM 1.1 field
+root, use [merge_standard_types()](SCALAR-REGISTRY-MERGE.md).
+Map every donor type to a free ID or a matching definition. Optionally
+map selected custom scalar fields to fresh field IDs in the same call.
+
 ## Insert or delete SchemaDDM records
 
 Include `<ddm/schema.hpp>` and supply complete SchemaDDM files as byte spans.

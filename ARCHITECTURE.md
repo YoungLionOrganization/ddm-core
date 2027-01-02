@@ -1257,12 +1257,12 @@ Check identities and remap collisions explicitly. Commit declarations and values
 ###### 4.1.7.2.1. Declare local types and fields atomically
 Verify registry identity and revision, type uniqueness and complete StandardDDM 1.1 field roots before and after additions.
 
+###### 4.1.7.2.2. Merge local scalar type registries
+Check explicit ID mappings and scalar identities and verify selected field imports atomically.
+
 ##### 4.1.7.3. Preserve opaque optional metadata and validate required declarations
-
 Reject a rewrite that cannot preserve unknown semantics.
-
 **Verification:** record implementation and relevant independent or local test evidence for this subtask; keep its parent open until all siblings are complete.
-
 
 #### 4.1.8. Add registry-level negative and versioned compatibility fixtures
 

@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-99 Scalar type registry merge (4.1.7.2.2)
+
+At `d75e26f541e809f5423a786b9511e0efe93541482a0f2f8ef281676c2051a670`,
+[merge_standard_types](SCALAR-REGISTRY-MERGE.md) merges a scalar
+type table and selected custom fields between StandardDDM 1.1 field
+roots. It checks registry expectations, explicit ID mappings, scalar
+bases and identity tuples before returning a complete document. Schema
+declarations and broader registry merging remain open in 4.1.7.2.
+
 ### DDM-98 Atomic local type declaration (4.1.7.2.1)
 
 At `1673cf0a658c3ebd21aca91cbf6c5579d4c4b8589408ceced287c8c31ae90c0e`,
