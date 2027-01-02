@@ -27,6 +27,15 @@ The companion revisions inspected are [ddm-spec `741201b`][spec] and
 
 [Format revision](https://github.com/YoungLionOrganization/ddm-spec/tree/54794b8c401d15a8049cd33d59e1c215915940d66041fa10e52fe4c601215eaf) · [Conformance revision](https://github.com/YoungLionOrganization/ddm-conformance/tree/3c84407c7ff62ca948eea58a9975c09ce05c5a8d0960b76dfeb91efb8c39112b) · [Release gate](RELEASING.md)
 
+### DDM-95 Scoped registry lookup (4.1.5.4)
+
+At `ea2013abf29bbf6556029bf613e937eee95321643bde068f547f00d3ab7c4444`,
+[bind_field](FIELD-BINDINGS.md) resolves declarations in a reader
+or an explicit section chain. Bindings keep registry and schema metadata
+alive, expose the custom type identity and distinguish equal local IDs
+in different scopes. Persistent inheritance and cross-document field
+identity remain open under WD-005 and WD-006.
+
 ### DDM-94 Typed field lookup (10.2.6.1)
 
 At `5e1a72ea617989fea270599489cb1551ef852921b417a1c73c13dab4c398045c`,

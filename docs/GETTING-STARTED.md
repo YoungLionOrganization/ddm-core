@@ -462,6 +462,10 @@ Compaction verifies each intermediate revision in order and publishes only the f
 
 ## Edit and inspect logical fields
 
+- [bind_field()](FIELD-BINDINGS.md) resolves a declaration in the current
+  reader or an explicit chain of sections. Supply a local ID or a unique
+  name. Schema columns require an ID. A binding keeps the descriptor
+  available even when no value is stored.
 - `field_registry()` enumerates declarations, including fields that only
   occur inside nested RECORD values. `field_ids(name)` preserves all
   matches when names are reused.

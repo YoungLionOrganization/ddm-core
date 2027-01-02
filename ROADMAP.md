@@ -280,7 +280,7 @@ Track unresolved wire decisions in [WIRE-DECISIONS-OPEN.md](docs/WIRE-DECISIONS-
     - [ ] 4.1.5.3 Implement explicit overrides and inheritance cycle rejection — [Architecture L1196–L1200](ARCHITECTURE.md#L1196-L1200)
       - [ ] 4.1.5.3.1 Validate override precedence — [Architecture L1202–L1204](ARCHITECTURE.md#L1202-L1204)
       - [ ] 4.1.5.3.2 Detect inheritance cycles — [Architecture L1206–L1208](ARCHITECTURE.md#L1206-L1208)
-    - [ ] 4.1.5.4 Expose context-sensitive registry lookup API — [Architecture L1210–L1214](ARCHITECTURE.md#L1210-L1214)
+    - [x] 4.1.5.4 Expose context-sensitive registry lookup API — [DDM-95 evidence](docs/FIELD-BINDINGS.md) — [Architecture L1210–L1214](ARCHITECTURE.md#L1210-L1214)
   - [ ] 4.1.6 Persist registry identity and revision plus aliases and retired IDs — [Architecture L1217–L1221](ARCHITECTURE.md#L1217-L1221)
     - [ ] 4.1.6.1 Persist stable field and type identities across local ID assignments — [Architecture L1223–L1227](ARCHITECTURE.md#L1223-L1227)
     - [ ] 4.1.6.2 Persist retired identities and reject reuse — [Architecture L1229–L1233](ARCHITECTURE.md#L1229-L1233)
