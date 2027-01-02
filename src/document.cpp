@@ -4647,6 +4647,110 @@ const FieldRegistryEntry* DocumentReader::field_definition(std::uint64_t id) con
     return entry == state_->field_index.end() ? nullptr : &state_->definitions[entry->second];
 }
 
+std::uint64_t DocumentReader::FieldBinding::id() const noexcept {
+    return entry_ ? entry_->id : column_->id;
+}
+
+ValueType DocumentReader::FieldBinding::declared_type() const noexcept {
+    return static_cast<ValueType>(entry_ ? entry_->type_id : column_->type_id);
+}
+
+std::optional<ValueType> DocumentReader::FieldBinding::storage_type() const noexcept {
+    if (declared_type() == ValueType::dynamic) return std::nullopt;
+    return scope_->base_type(declared_type());
+}
+
+std::optional<SchemaInfo> DocumentReader::FieldBinding::schema_info() const noexcept {
+    return column_ ? std::optional{scope_->schema_identity} : std::nullopt;
+}
+
+std::optional<TypeRegistryIdentity> DocumentReader::FieldBinding::type_registry() const noexcept {
+    return scope_->type_catalog;
+}
+
+const TypeDefinition* DocumentReader::FieldBinding::custom_type() const noexcept {
+    return scope_->type_definition(static_cast<unsigned>(declared_type()));
+}
+
+bool DocumentReader::FieldBinding::same_declaration(const FieldBinding& other) const noexcept {
+    if (hops_ != other.hops_ || id() != other.id()) return false;
+    // Reopening a child may create a new State. Compare its route back to
+    // the starting reader, which both bindings keep alive through parent.
+    auto* left = scope_.get();
+    auto* right = other.scope_.get();
+    for (std::size_t i = 0; i < hops_; ++i) {
+        if (left->section_id != right->section_id) return false;
+        left = left->parent.get();
+        right = right->parent.get();
+    }
+    return left == right;
+}
+
+DocumentResult<std::optional<DocumentReader::FieldBinding>> DocumentReader::bind_field(
+    const NestedPathSegment& selector, std::span<const std::uint64_t> sections) const {
+    using Result = DocumentResult<std::optional<FieldBinding>>;
+    auto reader = *this;
+    std::size_t opened = 0;
+    auto result = detail::translate_document_result([&]() -> Result {
+        state_->checkpoint();
+        if (selector.kind != PathSegmentKind::field_id && selector.kind != PathSegmentKind::field_name)
+            fail(Code::invalid_structure, 0);
+        auto budget = ValidationBudget::opening(state_->limits);
+        auto work = state_->limits.max_canonical_work;
+        for (const auto id : sections) {
+            const auto& scope = *reader.state_;
+            scope.spend_work(work, 1, 0);
+            if (scope.root != RootKind::sections && scope.root != RootKind::mixed)
+                fail(Code::invalid_structure, 13);
+            const auto found = scope.section_index.find(id);
+            if (found == scope.section_index.end()) return std::optional<FieldBinding>{};
+            const auto& item = scope.sections[found->second];
+            if (!State::known_profile(item.profile)) {
+                DocumentError error{Code::unsupported_feature, item.offset, std::nullopt};
+                error.path.section_chain = {id};
+                return error;
+            }
+            auto next = reader.open_section(id, &budget);
+            if (auto* error = std::get_if<DocumentError>(&next)) return std::move(*error);
+            reader = std::move(std::get<std::optional<DocumentReader>>(next).value());
+            ++opened;
+        }
+
+        const auto& scope = *reader.state_;
+        scope.spend_work(work, 1, 0);
+        if (scope.descriptor_error) return *scope.descriptor_error;
+        if (scope.record_mode()) {
+            if (selector.kind != PathSegmentKind::field_id) fail(Code::unsupported_feature, 0);
+            for (const auto& column : scope.schema) {
+                scope.spend_work(work, 1, 0);
+                if (column.id == selector.id_or_index)
+                    return FieldBinding(reader.state_, opened, nullptr, &column);
+            }
+        } else {
+            if (scope.profile != Profile::standard && scope.profile != Profile::packed)
+                fail(Code::unsupported_feature, 6);
+            if (scope.root != RootKind::fields && scope.root != RootKind::list)
+                fail(Code::invalid_structure, 13);
+            if (const auto* field = scope.path_field(selector, work))
+                return FieldBinding(reader.state_, opened, field, nullptr);
+        }
+        return std::optional<FieldBinding>{};
+    });
+    if (auto* error = std::get_if<DocumentError>(&result)) {
+        reader.state_->annotate_error(*error);
+        if (opened) {
+            return detail::translate_document_result([&]() -> Result {
+                error->path.section_chain.insert(error->path.section_chain.begin(),
+                                                 sections.first(opened).begin(), sections.first(opened).end());
+                for (auto* child = reader.state_.get(); child != state_.get(); child = child->parent.get())
+                    error->offset = child->parent_offset + (child->authenticated_bytes.empty() ? error->offset : 0);
+                return std::move(*error);
+            });
+        }
+    }
+    return result;
+}
+
 std::vector<std::uint64_t> DocumentReader::field_ids(std::string_view name) const {
     std::vector<std::uint64_t> ids;
     for (const auto& entry : field_registry()) {

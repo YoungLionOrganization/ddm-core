@@ -17,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -292,7 +293,41 @@ namespace detail { struct ListScratch; }
 class MemorySource;
 
 class DocumentReader {
+    struct State;
+
 public:
+    // Retains parsed declarations and their ancestor scopes. Pointers returned
+    // by accessors borrow from the binding. No document body access is needed.
+    class FieldBinding {
+    public:
+        [[nodiscard]] std::uint64_t id() const noexcept;
+        [[nodiscard]] ValueType declared_type() const noexcept;
+        // DYNAMIC has no single storage type until an instance is decoded.
+        [[nodiscard]] std::optional<ValueType> storage_type() const noexcept;
+        [[nodiscard]] const FieldRegistryEntry* entry() const noexcept { return entry_; }
+        [[nodiscard]] const SchemaFieldLayout* column() const noexcept { return column_; }
+        [[nodiscard]] std::optional<SchemaInfo> schema_info() const noexcept;
+        [[nodiscard]] std::optional<TypeRegistryIdentity> type_registry() const noexcept;
+        [[nodiscard]] const TypeDefinition* custom_type() const noexcept;
+        // Same starting reader state, ordered section IDs and local field ID.
+        [[nodiscard]] bool same_declaration(const FieldBinding& other) const noexcept;
+
+    private:
+        friend class DocumentReader;
+        FieldBinding(std::shared_ptr<const State> scope, std::size_t hops,
+                     const FieldRegistryEntry* entry, const SchemaFieldLayout* column)
+            : scope_(std::move(scope)), hops_(hops), entry_(entry), column_(column) {}
+        std::shared_ptr<const State> scope_;
+        std::size_t hops_;
+        const FieldRegistryEntry* entry_;
+        const SchemaFieldLayout* column_;
+    };
+
+    // Resolve a declaration by field_id or unique field_name (schema by ID
+    // only). Explicit section IDs are relative to this reader. No inheritance.
+    [[nodiscard]] DocumentResult<std::optional<FieldBinding>> bind_field(
+        const NestedPathSegment& selector, std::span<const std::uint64_t> sections = {}) const;
+
     // Memory input must remain alive and unchanged for every copy of the reader.
     [[nodiscard]] static DocumentResult<DocumentReader>
     open_memory(std::span<const std::byte> bytes, ReadLimits limits = {});
@@ -532,7 +567,6 @@ public:
     [[nodiscard]] std::shared_ptr<OperationContext> operation_context() const noexcept;
 
 private:
-    struct State;
     struct ValidationBudget;
     struct ReferenceCollector;
     friend class LazyReader;

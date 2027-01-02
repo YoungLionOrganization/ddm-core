@@ -185,6 +185,10 @@ if(DDM_BUILD_TESTS)
     target_link_libraries(ddm-test-numeric PRIVATE ddm-core)
     add_test(NAME numeric COMMAND ddm-test-numeric)
 
+    add_executable(ddm-test-field-binding tests/field_binding.cpp)
+    target_link_libraries(ddm-test-field-binding PRIVATE ddm-core)
+    add_test(NAME field-binding COMMAND ddm-test-field-binding)
+
     add_executable(ddm-test-typed-path tests/typed_path.cpp)
     target_link_libraries(ddm-test-typed-path PRIVATE ddm-core)
     add_test(NAME typed-path COMMAND ddm-test-typed-path)
