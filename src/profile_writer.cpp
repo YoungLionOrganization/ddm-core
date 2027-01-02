@@ -990,6 +990,31 @@ DocumentResult<std::vector<std::byte>> encode_schema_records(
 
 namespace {
 
+void write_list_registry(ProfileOutput& output, std::span<const FieldDefinition> registry,
+                         MetadataWidths widths, std::size_t header_cap) {
+    output.number(2, detail::list_registry_feature);
+    output.number(1, 1);
+    const auto extent = output.position();
+    output.number(4, 0);
+    const auto start = output.position();
+    output.number(1, detail::list_registry_version);
+    output.number(widths.length, registry.size());
+    for (const auto& entry : registry) {
+        output.work(1);
+        output.number(widths.id, entry.id);
+        output.number(widths.type, static_cast<unsigned>(entry.type));
+        output.number(widths.length, entry.name.size());
+        if (output.position() > header_cap || entry.name.size() > header_cap - output.position())
+            output.fail(DocumentErrorCode::resource_limit);
+        output.append(std::as_bytes(std::span{entry.name}));
+    }
+    if (output.position() > header_cap) {
+        output.fail(DocumentErrorCode::resource_limit);
+    }
+    output.patch_number(extent, 4, output.position() - start);
+    output.patch_number(14, 2, output.position());
+}
+
 DocumentResult<std::vector<std::byte>> encode_sequence_body(
     Profile profile, SequenceLayout layout, ValueType element_type,
     std::span<const RecordValueInput> values, std::span<const FieldDefinition> registry,
@@ -1017,25 +1042,7 @@ DocumentResult<std::vector<std::byte>> encode_sequence_body(
         output.bootstrap(profile, RootKind::list, widths, version);
         if (!registry.empty()) {
             output.feature_envelopes(preceding_registry);
-            output.number(2, detail::list_registry_feature);
-            output.number(1, 1);
-            const auto extent = output.position();
-            output.number(4, 0);
-            const auto start = output.position();
-            output.number(1, detail::list_registry_version);
-            output.number(widths.length, registry.size());
-            for (const auto& entry : registry) {
-                output.work(1);
-                output.number(widths.id, entry.id);
-                output.number(widths.type, static_cast<unsigned>(entry.type));
-                output.number(widths.length, entry.name.size());
-                output.append(std::as_bytes(std::span{entry.name}));
-            }
-            if (output.position() > detail::max_header_bytes_v1) {
-                output.fail(DocumentErrorCode::resource_limit);
-            }
-            output.patch_number(extent, 4, output.position() - start);
-            output.patch_number(14, 2, output.position());
+            write_list_registry(output, registry, widths, detail::max_header_bytes_v1);
             const std::array reserved{detail::list_registry_feature};
             output.feature_envelopes(features, reserved);
         } else {
@@ -1246,6 +1253,81 @@ DocumentResult<std::vector<std::byte>> encode_registered_sequence(
         }
         return encode_sequence_body(profile, layout, element_type, values, registry, widths, max_output_bytes,
                                     features, std::move(context));
+    });
+}
+
+DocumentResult<std::vector<std::byte>> edit_list_registry(
+    std::span<const std::byte> source, std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames, std::size_t max_output_bytes, ReadLimits limits) {
+    using Code = DocumentErrorCode;
+    using Result = DocumentResult<std::vector<std::byte>>;
+    return detail::translate_document_result([&]() -> Result {
+        detail::context_checkpoint(limits.context);
+        const auto opened = DocumentReader::open_memory(source, limits);
+        if (const auto* error = std::get_if<DocumentError>(&opened)) return *error;
+        const auto& reader = std::get<DocumentReader>(opened);
+        const auto info = reader.info();
+        if (reader.version() != FormatVersion{1, 1} || info.root != RootKind::list ||
+            (info.profile != Profile::standard && info.profile != Profile::packed) || reader.schema_info())
+            return DocumentError{Code::unsupported_feature, 13, std::nullopt};
+        if (const auto error = reader.validate_all()) return *error;
+
+        const auto ceiling = std::min<std::uint64_t>(max_output_bytes, limits.max_file_bytes);
+        ProfileOutput output(static_cast<std::size_t>(ceiling), limits.context);
+        if (declarations.empty() && renames.empty()) {
+            output.append(source);
+            return std::move(output).take();
+        }
+
+        const auto features = reader.features();
+        const auto slot = std::ranges::find(features, detail::list_registry_feature, &FeatureEnvelope::id);
+        if (slot != features.end() && !slot->required)
+            return DocumentError{Code::unsupported_feature, info.header_bytes, std::nullopt};
+
+        const auto original = reader.field_registry();
+        const auto header_cap = std::min(limits.max_header_bytes, detail::max_header_bytes_v1);
+        const auto entry_size = info.id_width + info.type_width + info.length_width;
+        if (declarations.size() > limits.max_fields - original.size() ||
+            declarations.size() > header_cap / entry_size || renames.size() > limits.max_fields)
+            output.fail(Code::resource_limit);
+        const auto count = original.size() + declarations.size();
+        if (count > header_cap / entry_size) output.fail(Code::resource_limit);
+
+        auto [status, lease] = OperationContext::AllocationLease::acquire(
+            limits.context, count * sizeof(FieldDefinition) + original.size());
+        detail::require_status(status);
+        std::vector<FieldDefinition> fields;
+        fields.reserve(count);
+        for (const auto& field : original) {
+            output.work();
+            fields.push_back({field.id, field.name, static_cast<ValueType>(field.type_id)});
+        }
+        std::vector<unsigned char> renamed(original.size());
+        for (const auto& rename : renames) {
+            output.work();
+            const auto* entry = reader.field_definition(rename.id);
+            if (!entry) return DocumentError{Code::invalid_structure, 0, rename.id};
+            const auto index = static_cast<std::size_t>(entry - original.data());
+            if (renamed[index]) return DocumentError{Code::invalid_structure, 0, rename.id};
+            renamed[index] = 1;
+            fields[index].name = rename.name;
+        }
+        fields.insert(fields.end(), declarations.begin(), declarations.end());
+
+        // Split at the existing required envelope, or append a new one.
+        // Copy the mode and all frames verbatim, including noncanonical widths.
+        const auto before = static_cast<std::size_t>(slot - features.begin());
+        const MetadataWidths widths{info.id_width, info.type_width, info.length_width,
+                                    info.ref_width, info.offset_width};
+        output.bootstrap(info.profile, info.root, widths, reader.version());
+        output.feature_envelopes(features.first(before));
+        write_list_registry(output, fields, widths, header_cap);
+        if (slot != features.end()) output.feature_envelopes(features.subspan(before + 1));
+        if (output.position() > header_cap) output.fail(Code::resource_limit);
+        output.append(source.subspan(static_cast<std::size_t>(info.header_bytes)));
+        // The normal parser checks duplicate IDs, names and custom references
+        // in the final declaration context before any bytes are returned.
+        return output.finish_checked(std::move(limits));
     });
 }
 

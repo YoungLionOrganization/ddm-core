@@ -8,6 +8,10 @@ target_link_libraries(ddm-consumer PRIVATE DDM::Core)
 enable_testing()
 add_test(NAME installed_core COMMAND ddm-consumer)
 
+add_executable(ddm-registry-edit-consumer ../registry_edit.cpp)
+target_link_libraries(ddm-registry-edit-consumer PRIVATE DDM::Core)
+add_test(NAME installed_registry_edit COMMAND ddm-registry-edit-consumer)
+
 add_executable(ddm-field-binding-consumer ../field_binding.cpp)
 target_link_libraries(ddm-field-binding-consumer PRIVATE DDM::Core)
 add_test(NAME installed_field_binding COMMAND ddm-field-binding-consumer)

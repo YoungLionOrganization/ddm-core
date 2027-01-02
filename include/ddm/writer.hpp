@@ -161,6 +161,14 @@ struct FieldRename {
     std::span<const FieldRename> renames, std::span<const FieldMutation> changes,
     std::size_t max_output_bytes = 64 * 1024 * 1024, ReadLimits limits = {});
 
+// Edit the required local registry of a 1.1 Standard or Packed list.
+// Append declarations and rename existing IDs without changing the body.
+// An optional 0x0001 envelope cannot be replaced by a required descriptor.
+[[nodiscard]] DocumentResult<std::vector<std::byte>> edit_list_registry(
+    std::span<const std::byte> source, std::span<const FieldDefinition> declarations,
+    std::span<const FieldRename> renames, std::size_t max_output_bytes = 64 * 1024 * 1024,
+    ReadLimits limits = {});
+
 // Replace an existing value at a path of registered IDs through RECORDs.
 // Supply encoded leaf bytes in the source width context, including TYPE for
 // a dynamic leaf. Unrelated payloads and the source metadata widths survive.
